@@ -116,6 +116,14 @@ Without an enabled, active runner, sync uses the caller's credentials as usual.
 After upgrading, restart the supervised runner before requesting delegated sync.
 Replacement machines still enroll independently with `soma login`.
 
+`soma stream tail <name>` and managed `soma archive query <sql>` also use the
+active runner, so remote shells can read hub data without Keychain access.
+Only the requested data crosses the private request files, which are removed
+after retrieval or timeout. Read requests expire after 60 seconds; responses
+are limited to 8 MiB. Explicit token or endpoint overrides remain direct.
+Restart the runner after upgrading to enable delegated reads. Raw archive
+queries (`--raw`) still use the caller's credentials and local DuckDB.
+
 Keychain may require foreground macOS approval. Background reads never prompt:
 if access requires interaction, the runner reports a sanitized OS error and
 retries. Unlocking the screen and allowing the executable to read the Keychain

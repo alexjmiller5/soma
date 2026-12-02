@@ -853,6 +853,185 @@ def test_sync_cli_uses_daemon_without_reading_interactive_credentials(delegated_
     assert not (data / "sync-request.json").exists()
 
 
+def test_tail_cli_uses_runner_and_returns_empty_tail(delegated_runner):
+    data, server, _ = delegated_runner
+    from soma import HttpHub
+
+    hub = HttpHub(f"http://127.0.0.1:{server.server_port}", {"Authorization": "Bearer testtoken"})
+    hub.stream_append("delegated-test", '{"tst":123,"acc":4}')
+    for name, expected in [("delegated-test", {"tst": 123, "acc": 4}), ("empty-test", None)]:
+        result = cli(data, "stream", "tail", name)
+        assert result.returncode == 0, result.stderr
+        assert json.loads(result.stdout) == expected
+        assert "testtoken" not in result.stdout + result.stderr
+    assert not (data / "sync-request.json").exists()
+    assert not (data / "sync-result.json").exists()
+
+
+def test_archive_cli_uses_runner_and_propagates_http_errors(delegated_runner, monkeypatch):
+    data, server, _ = delegated_runner
+    handler = server.RequestHandlerClass
+    original = handler.do_POST
+
+    def post(self):
+        if self.path != "/v1/archive/query":
+            return original(self)
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.headers.get("Authorization") != "Bearer testtoken" or body["sql"] == "denied":
+            return self._deny()
+        self._json({"rows": [{"count": 3}]})
+
+    monkeypatch.setattr(handler, "do_POST", post)
+    result = cli(data, "archive", "query", "SELECT count(*) FROM soma.events")
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {"rows": [{"count": 3}]}
+    result = cli(data, "archive", "query", "denied")
+    assert result.returncode == 1
+    assert "HTTP 403" in result.stderr
+    assert "testtoken" not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("override", ["SOMA_HUB_TOKEN", "SOMA_HUB_URL"])
+def test_read_delegation_respects_explicit_caller_connection(
+    delegated_runner, monkeypatch, override
+):
+    from soma.background import request_read
+
+    data, _, _ = delegated_runner
+    monkeypatch.setenv(
+        override, "https://other.example" if override.endswith("URL") else "own-token"
+    )
+    assert request_read(data, "stream_tail", "example") is None
+    assert not (data / "sync-request.json").exists()
+
+
+def test_read_delegation_disabled_and_old_runner(delegated_runner):
+    from soma import background
+
+    data, _, _ = delegated_runner
+    state = background.read_json(data / "background-status.json")
+    state.pop("read_requests")
+    background.write_json(data / "background-status.json", state)
+    with pytest.raises(ValueError, match="restart"):
+        background.request_read(data, "stream_tail", "example")
+    assert cli(data, "background", "disable").returncode == 0
+    assert background.request_read(data, "stream_tail", "example") is None
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"operation": "stream_append"},
+        {"argument": "../tokens"},
+        {"argument": "x" * 65537},
+        {"expires": 0},
+        {"extra": "untrusted"},
+    ],
+)
+def test_background_read_rejects_unsupported_or_unbounded_requests(change):
+    from soma.background import _validate_read
+
+    request = {
+        "operation": "stream_tail",
+        "argument": "example",
+        "hub_url": "https://hub.example",
+        "expires": time.time() + 60,
+        **change,
+    }
+    with pytest.raises(ValueError, match="invalid background read"):
+        _validate_read(request)
+
+
+def test_concurrent_tail_and_sync_keep_their_own_receipts(delegated_runner):
+    from concurrent.futures import ThreadPoolExecutor
+
+    data, _, _ = delegated_runner
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        tail = pool.submit(cli, data, "stream", "tail", "empty-test")
+        sync = pool.submit(cli, data, "sync")
+        tail, sync = tail.result(), sync.result()
+    assert tail.returncode == sync.returncode == 0, (tail.stderr, sync.stderr)
+    assert json.loads(tail.stdout) is None
+    assert json.loads(sync.stdout)["rejected"] == []
+
+
+def test_read_timeout_cleans_private_request_and_result(delegated_runner, monkeypatch):
+    import signal
+
+    from soma import background
+
+    data, _, runner = delegated_runner
+    write = background.write_json
+
+    def pause(path, value):
+        runner.send_signal(signal.SIGSTOP)
+        write(path, value)
+        assert path.stat().st_mode & 0o777 == 0o600
+
+    monkeypatch.setattr(background, "write_json", pause)
+    try:
+        with pytest.raises(ValueError, match="timed out"):
+            background.request_read(data, "stream_tail", "example", timeout=0.2)
+        assert not (data / "sync-request.json").exists()
+        assert not (data / "sync-result.json").exists()
+    finally:
+        runner.send_signal(signal.SIGCONT)
+
+
+def test_read_keeps_a_simultaneous_local_write_pending(delegated_runner, monkeypatch):
+    import signal
+
+    from soma import background, insert_rows
+
+    data, server, runner = delegated_runner
+    assert cli(data, "table", "create", "read_items", "name:text").returncode == 0
+    assert cli(data, "sync").returncode == 0
+    write = background.write_json
+
+    def insert_during_request(path, value):
+        runner.send_signal(signal.SIGSTOP)
+        try:
+            write(path, value)
+            insert_rows(data / "soma.db", "read_items", [{"id": "new", "name": "Pending"}])
+        finally:
+            runner.send_signal(signal.SIGCONT)
+
+    monkeypatch.setattr(background, "write_json", insert_during_request)
+    assert background.request_read(data, "stream_tail", "empty-test") == {"value": None}
+    wait_for(lambda: execute_sql(server.RequestHandlerClass.hub.path, "SELECT * FROM read_items"))
+
+
+def test_read_failure_after_timeout_does_not_recreate_receipt(delegated_runner, monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from soma import background
+
+    data, server, _ = delegated_runner
+    entered, release = threading.Event(), threading.Event()
+    handler = server.RequestHandlerClass
+    original = handler.do_GET
+
+    def slow_failure(self):
+        if self.path != "/v1/streams/slow-test/tail":
+            return original(self)
+        entered.set()
+        release.wait(5)
+        self._deny()
+
+    monkeypatch.setattr(handler, "do_GET", slow_failure)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(background.request_read, data, "stream_tail", "slow-test", timeout=2)
+        try:
+            assert entered.wait(2)
+            with pytest.raises(ValueError, match="timed out"):
+                future.result(timeout=3)
+        finally:
+            release.set()
+    wait_for(lambda: background.status(data).get("last_error") == "HTTP 403")
+    assert not (data / "sync-result.json").exists()
+
+
 def test_daemon_sync_failure_is_returned_without_credentials(delegated_runner):
     # A daemon failure must not turn into stale success or a CLI credential fallback.
     data, _, _ = delegated_runner

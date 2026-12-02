@@ -2143,6 +2143,15 @@ def _dispatch(args: argparse.Namespace, path: Path) -> int:
         print(json.dumps({"derived": derived, "failed": failed}))
         return 1 if failed else 0
     elif args.command == "stream":
+        if args.stream_command == "tail":
+            from .background import request_read
+
+            result = request_read(path.parent, "stream_tail", args.name)
+            value = (
+                result["value"] if result is not None else hub_from_config().stream_tail(args.name)
+            )
+            print(json.dumps(value, indent=2))
+            return 0
         hub = hub_from_config()
         if args.stream_command == "append":
             print(json.dumps(hub.stream_append(args.name, sys.stdin.read())))
@@ -2164,7 +2173,15 @@ def _dispatch(args: argparse.Namespace, path: Path) -> int:
         if args.raw:
             print(archive_query_duckdb(args.statement, load_config()))
         else:
-            print(json.dumps(hub_from_config().archive_query(args.statement), indent=2))
+            from .background import request_read
+
+            result = request_read(path.parent, "archive_query", args.statement)
+            value = (
+                result["value"]
+                if result is not None
+                else hub_from_config().archive_query(args.statement)
+            )
+            print(json.dumps(value, indent=2))
     elif args.command == "files":
         if args.files_command == "list":
             print(json.dumps(hub_from_config().files_list(args.prefix), indent=2))

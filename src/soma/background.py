@@ -4,6 +4,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -143,13 +144,48 @@ def status(data: Path) -> dict:
 
 def request_sync(data: Path, *, timeout: float = 60) -> dict | None:
     """Ask the enabled runner for a fresh round, without reading its credential."""
+    return _request(data, {}, "sync_requests", timeout)
+
+
+def request_read(data: Path, operation: str, argument: str, *, timeout: float = 60) -> dict | None:
+    """Return a value envelope (including null), or None when delegation is inactive."""
+    from . import load_config
+
+    payload = {
+        "operation": operation,
+        "argument": argument,
+        "hub_url": load_config(data, resolve_auth=False)["hub_url"],
+        "expires": time.time() + timeout,
+    }
+    return _request(data, payload, "read_requests", timeout)
+
+
+def _validate_read(request: dict) -> None:
+    operation, argument = request.get("operation"), request.get("argument")
+    if (
+        set(request) - {"id", "operation", "argument", "hub_url", "expires"}
+        or operation not in {"stream_tail", "archive_query"}
+        or not isinstance(argument, str)
+        or not argument.strip()
+        or len(argument.encode()) > 65536
+        or operation == "stream_tail"
+        and not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", argument)
+        or not isinstance(request.get("expires"), (int, float))
+        or not time.time() < request["expires"] <= time.time() + 120
+    ):
+        raise ValueError("invalid background read request")
+
+
+def _request(data: Path, payload: dict, capability: str, timeout: float) -> dict | None:
     if os.environ.get("SOMA_HUB_TOKEN") or os.environ.get("SOMA_HUB_URL"):
         return None
     current = status(data)
     if not current["enabled"] or not current["running"]:
         return None
-    if read_json(data / "background-status.json").get("sync_requests") != 1:
-        raise ValueError("restart the background sync runner to enable delegated sync")
+    if read_json(data / "background-status.json").get(capability) != 1:
+        raise ValueError("restart the background sync runner to enable delegation")
+    if payload:
+        _validate_read(payload)
     deadline = time.monotonic() + timeout
     request_id = uuid.uuid4().hex
     request = data / "sync-request.json"
@@ -165,7 +201,7 @@ def request_sync(data: Path, *, timeout: float = 60) -> dict | None:
                     raise ValueError("timed out waiting for background sync") from None
                 time.sleep(0.1)
         try:
-            write_json(request, {"id": request_id})
+            write_json(request, {"id": request_id, **payload})
             while time.monotonic() < deadline:
                 reply = read_json(result)
                 if reply.get("id") == request_id:
@@ -184,6 +220,15 @@ def _sync_request(data: Path) -> str | None:
     if request_id and read_json(data / "sync-result.json").get("id") != request_id:
         return request_id
     return None
+
+
+def _reply(data: Path, request_id: str, value: dict) -> None:
+    """Do not retain data for a caller that already timed out or consumed it."""
+    request, result = data / "sync-request.json", data / "sync-result.json"
+    if read_json(request).get("id") == request_id:
+        write_json(result, {"id": request_id, **value})
+        if read_json(request).get("id") != request_id:
+            result.unlink(missing_ok=True)
 
 
 def command(args, data: Path) -> int:
@@ -322,6 +367,7 @@ def run(data: Path, poll_seconds: int) -> int:
         lock.flush()
         current = read_json(data / "background-status.json")
         current["sync_requests"] = 1
+        current["read_requests"] = 1
         saved_status = None
         path = data / "soma.db"
         hub = None
@@ -365,6 +411,7 @@ def run(data: Path, poll_seconds: int) -> int:
                         due = time.monotonic() >= next_sync
                     signalled = remote is not None and remote.take()
                     if request_id or due or ((changed or signalled or again) and hub and idle):
+                        pending_sync = again or changed or signalled
                         again = False
                         current.update(
                             state="authenticating" if hub is None else "syncing",
@@ -383,6 +430,23 @@ def run(data: Path, poll_seconds: int) -> int:
                                 remote.start()
                             current["state"] = "syncing"
                             write_json(data / "background-status.json", current)
+                        if request_id:
+                            request = read_json(data / "sync-request.json")
+                            if "operation" in request:
+                                _validate_read(request)
+                                if request.get("hub_url") != cfg["hub_url"]:
+                                    raise ValueError("background read hub changed")
+                                value = (
+                                    hub.stream_tail(request["argument"])
+                                    if request["operation"] == "stream_tail"
+                                    else hub.archive_query(request["argument"])
+                                )
+                                if len(json.dumps(value).encode()) > 8 * 1024 * 1024:
+                                    raise ValueError("background read result exceeds 8 MiB")
+                                _reply(data, request_id, {"stats": {"value": value}})
+                                again = pending_sync
+                                current["state"] = "idle"
+                                continue
                         init(path)
                         stats = sync(path, hub)
                         current["stats"] = {k: v for k, v in stats.items() if k != "rejected"}
@@ -409,9 +473,7 @@ def run(data: Path, poll_seconds: int) -> int:
                         last_round = time.monotonic()
                         next_sync = last_round + poll_seconds
                         if request_id:
-                            write_json(
-                                data / "sync-result.json", {"id": request_id, "stats": stats}
-                            )
+                            _reply(data, request_id, {"stats": stats})
             except Exception as exc:  # noqa: BLE001 - stay alive through outages
                 # Exception messages/remote bodies can contain credentials or data.
                 http_error = exc if isinstance(exc, urllib.error.HTTPError) else exc.__cause__
@@ -438,11 +500,10 @@ def run(data: Path, poll_seconds: int) -> int:
                 else:
                     error = type(exc).__name__
                 if request_id:
-                    write_json(
-                        data / "sync-result.json",
-                        {"id": request_id, "stats": stats}
-                        if error == "hub rejected rows"
-                        else {"id": request_id, "error": error},
+                    _reply(
+                        data,
+                        request_id,
+                        {"stats": stats} if error == "hub rejected rows" else {"error": error},
                     )
                 current.update(state="retrying", last_error=error)
                 # A server failure's own words (bounded) go to the daemon log only;

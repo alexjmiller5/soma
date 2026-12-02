@@ -64,6 +64,9 @@ reads never provision either store or rewrite saved definitions.
   private request/result files, with serialized callers and a 60-second timeout.
   Explicit endpoint or token environment overrides retain direct sync.
   No credential crosses this local interface.
+  Live stream tails and managed archive queries use the same serialized private
+  request channel, with endpoint binding, expiring requests and an 8 MiB result
+  limit. Raw DuckDB queries retain direct caller authentication.
 - `src/soma/credentials.py` - native macOS Keychain storage; stdlib only.
 - `src/soma/legacy.py` - adopts a pre-rename install on first use: the old
   `<data home>/life-data` dir (`life.db` -> `soma.db`, files already in the new dir
