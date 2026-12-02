@@ -43,3 +43,14 @@ for(const update of [
 ])test('unknown rules, missing dependencies and side effects stay denied: '+update,async()=>{
  const d=db();d.db.exec(update);await expect(scopedOrigin(d,['new'])).rejects.toThrow('insufficient scope');
 });
+
+test('origin eligibility accepts the canonical table selector that excludes history',async()=>{
+ const d=db();
+ d.db.query("UPDATE catalog_properties SET options_sql=? WHERE id='to'").run(options.to.replace("name != 'provenance'","name NOT IN ('provenance', 'history')"));
+ expect((await scopedOrigin(d,['new'])).map(c=>c.name)).toContain('from_kind');
+});
+test('history-excluding selector with appended SQL remains denied',async()=>{
+ const d=db();
+ d.db.query("UPDATE catalog_properties SET options_sql=? WHERE id='to'").run(options.to.replace("name != 'provenance'","name NOT IN ('provenance', 'history')")+' UNION SELECT value FROM secret');
+ await expect(scopedOrigin(d,['new'])).rejects.toThrow('insufficient scope');
+});

@@ -629,3 +629,25 @@ test('narrow inserts of live rows keep a deletion invariant that reads another t
   expect(invalid.status).toBe(200);
   expect(await invalid.json()).toEqual({inserted:['e'],existing:[],rejected:[]});
 });
+
+const manifestRule = "SELECT c.id FROM changed c WHERE c.deleted_at IS NULL AND c.description='Ready' AND NOT EXISTS (SELECT 1 FROM provenance p WHERE p.to_kind='articles' AND p.to_ref=c.id AND p.rel='evidence_of' AND p.deleted_at IS NULL AND json_type(p.detail,'$.members')='array' AND json_array_length(p.detail,'$.members')=(SELECT count(DISTINCT json_extract(j.value,'$.id')) FROM json_each(p.detail,'$.members') j) AND json_array_length(p.detail,'$.members')=(SELECT count(*) FROM details o WHERE o.parent_id=c.id AND o.deleted_at IS NULL) AND NOT EXISTS (SELECT 1 FROM json_each(p.detail,'$.members') j WHERE NOT EXISTS (SELECT 1 FROM details o WHERE o.id=json_extract(j.value,'$.id') AND o.parent_id=c.id AND o.value=json_extract(j.value,'$.value') AND o.deleted_at IS NULL)))";
+test('a canonical retained evidence manifest guards narrow publication without proof reads',async()=>{
+  const db=captureDb();db.db.exec(`${provenanceTable}; CREATE TABLE details(id TEXT PRIMARY KEY,parent_id TEXT,value TEXT,deleted_at TEXT); INSERT INTO details VALUES ('one','b','confirmed',NULL)`);
+  rule(db,manifestRule);
+  const {call}=await setup(['tables:write:articles'],db);
+  const publish=()=>call('/v1/rows/insert','POST',capture({description:'Ready'}));
+  expect((await publish()).status).toBe(200);
+  expect(db.db.query("SELECT id FROM articles WHERE id='b'").get()).toBeNull();
+  const proof=items=>db.db.query("INSERT OR REPLACE INTO provenance(id,to_kind,to_ref,rel,detail) VALUES ('proof','articles','b','evidence_of',?)").run(JSON.stringify({members:items}));
+  proof([{id:'one',value:'confirmed'},{id:'one',value:'confirmed'}]);
+  expect((await (await publish()).json()).rejected).toHaveLength(1);
+  proof([{id:'one',value:'confirmed'}]);
+  expect((await (await publish()).json()).rejected).toEqual([]);
+  expect(db.db.query("SELECT description FROM articles WHERE id='b'").get().description).toBe('Ready');
+  expect((await call('/v1/rows/pull','POST',{table:'provenance',columns:['id'],limit:5})).status).toBe(403);
+});
+for(const sql of [manifestRule+' OR 1=1',manifestRule.replace("p.rel='evidence_of'","p.rel='private'"),manifestRule.replace("o.value=json_extract(j.value,'$.value')","o.value=(SELECT detail FROM provenance LIMIT 1)")]) test('noncanonical proof inspection remains denied: '+sql,async()=>{
+  const db=captureDb();db.db.exec(`${provenanceTable}; CREATE TABLE details(id TEXT PRIMARY KEY,parent_id TEXT,value TEXT,deleted_at TEXT)`);rule(db,sql);
+  const {call}=await setup(['tables:write:articles'],db);
+  expect((await call('/v1/rows/insert','POST',capture())).status).toBe(403);
+});

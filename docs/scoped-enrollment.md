@@ -152,6 +152,14 @@ Eligible rules run unchanged inside the write transaction. A rule that
 fails to compile fails the request closed (400, nothing written). Rejections
 stay generic.
 
+The canonical evidence-manifest template also admits a retained `evidence_of`
+proof for the changed row: its JSON array must have unique IDs and match the
+complete live child-row set, including every mapped value. Eligibility
+reconstructs the entire statement (`evidenceManifest`); extra predicates,
+other provenance relationships and arbitrary proof queries stay denied.
+This does not grant provenance reads or mutations. The ordinary-table screen
+still applies to the child table and every other object in the statement.
+
 `/v1/rows/insert` never changes an existing row, so it also admits a table with
 hub derivations when the request's `columns` list no derived column: the hub
 derives the new rows in the background exactly as after a full writer's insert.

@@ -161,12 +161,26 @@ function sqlWords(sql) {
   }
   return words;
 }
+// A complete manifest guard may inspect only the addressed row's evidence.
+// Reconstruct the entire template; fragments never authorize private SQL.
+function evidenceManifest(sql, table) {
+  const condition = /^SELECT c\.id FROM changed c WHERE c\.deleted_at IS NULL AND c\.([A-Za-z_][A-Za-z0-9_]*)='([A-Za-z_][A-Za-z0-9_]*)' AND NOT EXISTS/.exec(sql);
+  const manifest = /json_type\(p\.detail,'\$\.([A-Za-z_][A-Za-z0-9_]*)'\)='array'/.exec(sql);
+  const rows = /SELECT count\(\*\) FROM ([A-Za-z_][A-Za-z0-9_]*) o WHERE o\.([A-Za-z_][A-Za-z0-9_]*)=c\.id AND o\.deleted_at IS NULL/.exec(sql);
+  const pairs = [...sql.matchAll(/o\.([A-Za-z_][A-Za-z0-9_]*)=json_extract\(j\.value,'\$\.([A-Za-z_][A-Za-z0-9_]*)'\)/g)];
+  if (!condition || !manifest || !rows || !ordinaryName(rows[1]) || !pairs.length || pairs[0][1] !== 'id' || pairs[0][2] !== 'id') return false;
+  const path = '$.' + manifest[1];
+  const matches = pairs.slice(1).map(p=>` AND o.${p[1]}=json_extract(j.value,'$.${p[2]}')`).join('');
+  return sql === `SELECT c.id FROM changed c WHERE c.deleted_at IS NULL AND c.${condition[1]}='${condition[2]}' AND NOT EXISTS (SELECT 1 FROM provenance p WHERE p.to_kind='${table}' AND p.to_ref=c.id AND p.rel='evidence_of' AND p.deleted_at IS NULL AND json_type(p.detail,'${path}')='array' AND json_array_length(p.detail,'${path}')=(SELECT count(DISTINCT json_extract(j.value,'$.id')) FROM json_each(p.detail,'${path}') j) AND json_array_length(p.detail,'${path}')=(SELECT count(*) FROM ${rows[1]} o WHERE o.${rows[2]}=c.id AND o.deleted_at IS NULL) AND NOT EXISTS (SELECT 1 FROM json_each(p.detail,'${path}') j WHERE NOT EXISTS (SELECT 1 FROM ${rows[1]} o WHERE o.id=json_extract(j.value,'$.id') AND o.${rows[2]}=c.id${matches} AND o.deleted_at IS NULL)))`;
+}
 async function publicInvariant(view, rule, table) {
   if (rule.scope !== 'table' || rule.tbl !== table || rule.enforce !== 1 || !supportedRuleSql(rule.sql)) return false;
   const words=sqlWords(rule.sql);
   if (!words) return false;
   const {results}=await view.prepare("SELECT name,type FROM sqlite_master WHERE type IN ('table','view')").all();
+  const manifest = evidenceManifest(rule.sql, table);
   const forbidden=new Set(results.filter(r=>r.name.toLowerCase()!==table.toLowerCase()
+    && !(manifest && r.name==='provenance')
     && (r.type!=='table' || !ordinaryName(r.name))).map(r=>r.name.toLowerCase()));
   return !words.some(w=>schemaWord.test(w) || forbidden.has(w.toLowerCase()));
 }
@@ -213,8 +227,11 @@ export function edgePolicy(rows) {
 // Admit only these complete metadata SELECT shapes; ordinary narrow writes
 // still reject all SQL options and cannot address provenance.
 const originOptions = new Map([
-  ['from_kind', "SELECT DISTINCT derived_by FROM catalog_properties WHERE derived_by IS NOT NULL AND deleted_at IS NULL"],
-  ['to_kind', "SELECT name FROM sqlite_master WHERE type = 'table' AND substr(name, 1, 1) != '_' AND name NOT LIKE 'catalog!_%' ESCAPE '!' AND name NOT LIKE 'sqlite%' AND name != 'provenance'"],
+  ['from_kind', new Set(["SELECT DISTINCT derived_by FROM catalog_properties WHERE derived_by IS NOT NULL AND deleted_at IS NULL"])],
+  ['to_kind', new Set([
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND substr(name, 1, 1) != '_' AND name NOT LIKE 'catalog!_%' ESCAPE '!' AND name NOT LIKE 'sqlite%' AND name != 'provenance'",
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND substr(name, 1, 1) != '_' AND name NOT LIKE 'catalog!_%' ESCAPE '!' AND name NOT LIKE 'sqlite%' AND name NOT IN ('provenance', 'history')",
+  ])],
 ]);
 const originEvidenceRule = new RegExp(`^SELECT p\\.id FROM ${ruleColumn} p WHERE p\\.deleted_at IS NULL AND p\\.${ruleColumn}=${ruleLiteral} AND NOT EXISTS \\(SELECT 1 FROM provenance v WHERE v\\.deleted_at IS NULL AND v\\.to_kind=(${ruleLiteral}) AND v\\.to_ref=p\\.id AND v\\.rel=${ruleLiteral}\\)(?![\\s\\S])`);
 async function originInvariant(view, rule) {
@@ -296,7 +313,7 @@ async function inspectTable(view, table, write, rowIds, origin, livePatch=false,
   if (foreignKeys.length) deny();
   if (!await view.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='catalog_properties'").first()) deny();
   const {results:props}=await view.prepare('SELECT * FROM catalog_properties WHERE tbl=? AND deleted_at IS NULL ORDER BY id').bind(table).all();
-  if (!props.length || props.some(p=>(p.options_sql && !(changeset && supportedRuleSql(p.options_sql)) && !(origin && originOptions.get(p.col) === p.options_sql)) || (p.derived_by && !(livePatch && Array.isArray(patched) && derivationUntouched(p,patched)) && !(Array.isArray(inserted) && !inserted.includes(p.col))) || String(p.default_value ?? '').startsWith('sql:'))) deny();
+  if (!props.length || props.some(p=>(p.options_sql && !(changeset && supportedRuleSql(p.options_sql)) && !(origin && originOptions.get(p.col)?.has(p.options_sql))) || (p.derived_by && !(livePatch && Array.isArray(patched) && derivationUntouched(p,patched)) && !(Array.isArray(inserted) && !inserted.includes(p.col))) || String(p.default_value ?? '').startsWith('sql:'))) deny();
   if(changeset && columns.some(c=>!['id','created_at','updated_at','hub_at'].includes(c.name) && /\b(?:strftime|randomblob)\s*\(/i.test(c.dflt_value ?? '')))deny();
   for (const prop of props) if (prop.ref_table) await scopedTable(view,prop.ref_table);
   if (await view.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='catalog_rules'").first()) {

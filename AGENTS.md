@@ -885,13 +885,13 @@ in `scopes.js` (row pattern rejection, conditional JSON-tag membership,
 same-table uniqueness), or when `publicInvariant` finds that its SQL reads only
 ordinary base tables, with no view, private/schema object, `;` or comment in any
 quoting. Cross-table rules run hub-side without granting the writer those rows.
-They run unchanged in the checked transaction; narrow responses expose only a
+The complete evidence-manifest template in `evidenceManifest` also permits checking a row's retained evidence against an exact, duplicate-free child-row set; arbitrary provenance inspection remains denied. They run unchanged in the checked transaction; narrow responses expose only a
 generic rejection. A rule that fails to compile fails the request
 closed. `provenance:create:<table>` (with `tables:write:<table>`) admits
 insert-only `imported_from`/`evidence_of` edges onto live rows of that table
 through `/v1/rows/insert` (`authorizeEdges`, then `edgePolicy` over
 `scopedOrigin`), with canonical ids `<from_kind>:<from_ref>:<to_kind>:<to_ref>`;
-the contract is in `docs/scoped-enrollment.md`. Column patches additionally admit deletion guards
+the contract is in `docs/scoped-enrollment.md`. Origin eligibility accepts both canonical destination option selectors, including the selector that excludes history; arbitrary option SQL stays denied. Column patches additionally admit deletion guards
 (`SELECT a.id FROM changed a WHERE a.deleted_at IS NOT NULL AND <term>`, one
 `EXISTS (...)` or parenthesized term ending the statement, recognized by
 `closesAtEnd`) and derived tables when the patch touches no derived column or

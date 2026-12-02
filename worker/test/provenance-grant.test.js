@@ -129,3 +129,13 @@ test('a provenance rule reading other edges is never confined to the edge writer
   expect((await call('/v1/rows/insert',body(edge()))).status).toBe(403);
   expect(stored(db)).toEqual([]);
 });
+
+test('current CLI origin catalog permits narrow evidence creation without a provenance read grant',async()=>{
+ const db=edgeDb();
+ db.db.query("UPDATE catalog_properties SET options_sql=? WHERE id='provenance.to_kind'").run(options.to.replace("name != 'provenance'","name NOT IN ('provenance', 'history')"));
+ const call=await setup(grants,db),e=edge();
+ const response=await call('/v1/rows/insert',body(e));
+ expect(response.status).toBe(200);
+ expect(await response.json()).toEqual({inserted:[e.id],existing:[],rejected:[]});
+ expect((await call('/v1/rows/pull',{table:'provenance',columns:['id']})).status).toBe(403);
+});
