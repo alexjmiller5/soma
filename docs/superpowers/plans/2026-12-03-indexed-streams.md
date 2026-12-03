@@ -31,27 +31,27 @@
 **Files:** Create `worker/src/stream-index.js`, `worker/test/stream-index.test.js`; modify `worker/src/index.js`, `worker/test/streams.test.js`.
 **Interfaces:** `archiveIndexed(env,stream,body,key,ingested)`, `enableStreamIndex(env,stream)`, `indexedRecords(env,stream,params)` and scheduled `repairStreamIndexes(env)`.
 
-- [ ] Write failing real D1/R2-fake tests for journal recovery, exact bytes, unique sequences, bootstrap and late inventory.
-- [ ] Run failing tests, implement metadata-only schema and R2 journal protocol, then make tests pass.
-- [ ] Add same-endpoint indexed pages/checkpoints, bounded concurrency and pre-index cursor compatibility; test scope/cursor/byte guards.
-- [ ] Run full Worker suite and focused mutation probes. Update current service contract docs.
+- [x] Write failing real D1/R2-fake tests for journal recovery, exact bytes, unique sequences, bootstrap and late inventory.
+- [x] Run failing tests, implement metadata-only schema and R2 journal protocol, then make tests pass.
+- [x] Add same-endpoint indexed pages/checkpoints, bounded concurrency and pre-index cursor compatibility; test scope/cursor/byte guards.
+- [x] Run full Worker suite and focused mutation probes. Update current service contract docs.
 
 ### Task 2: User interface and client reducer
 
 **Files:** Modify `src/soma/__init__.py`, CLI tests; dispatcher `hub.py`, `schedule.py`, `handoffs.py` only if atomic-write helper is shared; add reducer/cache integration tests.
 **Interfaces:** `soma stream index <name>` returns bounded progress; existing stream-page client drains sequence checkpoints. `LocationCalendar` receives a state file and commits complete snapshots atomically.
 
-- [ ] Write failing CLI tests and fake-hub-to-dispatcher tests for incremental polls, futures, restart, partial failure and rollback.
-- [ ] Implement supported CLI operation, reducer/cache with strict state validation and atomic persistence.
-- [ ] Run complete affected suites and mutations; preserve disabled scheduling and task preview behavior.
+- [x] Write failing CLI tests and fake-hub-to-dispatcher tests for incremental polls, futures, restart, partial failure and rollback.
+- [x] Implement supported CLI operation, reducer/cache with strict state validation and atomic persistence.
+- [x] Run complete affected suites and mutations; preserve disabled scheduling and task preview behavior.
 
 ### Task 3: Review and verified rollout
 
-- [ ] Independent whole-change review; fix important findings with failing regressions.
-- [ ] Commit/push all safe source changes, verify service CI at exact head.
-- [ ] Build product packages, bootstrap/reconcile index using native owner CLI, measure cold/warm reads with the dedicated consumer credential.
-- [ ] Pin/install dispatcher via Nix with automatic false; verify loaded code, credential and cache behavior.
-- [ ] Close the consumed design review, publish exact activation candidates/cutoff, keep task open until actual requested runtime outcome is verified.
+- [x] Independent whole-change review; fix important findings with failing regressions.
+- [x] Commit/push all safe source changes, verify service CI at exact head.
+- [x] Build product packages, bootstrap/reconcile index using native owner CLI, measure cold/warm reads with the dedicated consumer credential.
+- [x] Pin/install dispatcher via Nix with automatic false; verify loaded code, credential and cache behavior.
+- [x] Close the consumed design review, publish exact activation candidates/cutoff, keep task open until actual requested runtime outcome is verified.
 
 ## Rulings
 
