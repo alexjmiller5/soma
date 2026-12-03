@@ -1387,3 +1387,7 @@ alarm), the most Apple delivers without throttling. No feed event, receipt or
 retry: the app's next round covers a lost push.
 
 Transient UI definitions are validated by `resolveViewDefinition` through the saved-view compiler. This read operation copies finite JSON before awaiting catalog/schema reads and never provisions views or writes saved configuration, history or pending edits. Hosts supply current calendar bounds and keep stored action revisions separate from ephemeral display/query configuration.
+
+## Session Recovery consumer
+
+Profile `session-recovery-v1` grants projected reads of tasks `id`, `status`, `agent_sessions`, `deleted_at` and `hub_at`. Each enrolled host holds an independent device credential in native secure storage. The consumer owns its recovery data and object storage; it receives no backing database, bucket or operator credentials. Task references are protection inputs, never executable commands.
