@@ -11,7 +11,7 @@ import { pushChecked, queryBudget, checkedReads, readGuards } from "./write.js";
 import {pushConfiguration,pushCapability,pushRegistrationRoute,handlePushRegistration} from './apple-push.js';
 import {handleCreation,creationCapability,hasCreationScope,creationPolicies,creationGrant} from "./creation.js";
 import {captureGateway,captureCapability} from './capture-gateway.js';
-import {intake,intakeCapability} from './intake.js';
+import {intake,intakeCapability,intakeSubject} from './intake.js';
 import {rowsQuery} from './rows-query.js';
 import {consumerConfig, catalogProjection} from './consumer-config.js';
 import { patchChecked } from "./patch.js";
@@ -777,7 +777,7 @@ async function handleSession(request, tenant, env) {
   if (request.method === "GET") {
     const capabilities=sessionCapabilities(tenant.scopes);
     const inbox=intakeCapability(env,tenant.scopes);
-    if(inbox)capabilities.intake=inbox;
+    if(inbox)capabilities.intake={...inbox,subject:await intakeSubject(tenant.hash)};
     const captures=captureCapability(env,tenant.scopes);
     if(captures)capabilities.captures=captures;
     const profiles=!tenant.admin && pushConfiguration(env)?.profiles;

@@ -13,7 +13,8 @@ const policyId=v=>typeof v==='string'&&/^[a-z][a-z0-9-]{0,63}$/.test(v);
 const uuid=v=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v);
 const reserved=new Set(['id','created_at','updated_at','hub_at','deleted_at']);
 const reply=(value,status=200)=>Response.json(value,{status,headers:{'Cache-Control':'no-store'}});
-const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+const canonical=v=>JSON.stringify(v,(_k,value)=>object(value)?Object.fromEntries(Object.keys(value).sort().map(k=>[k,value[k]])):value);
+const same=(a,b)=>canonical(a)===canonical(b);
 const bytes=v=>new TextEncoder().encode(v).length;
 const ready=new WeakSet();
 const LEDGER=`CREATE TABLE IF NOT EXISTS _capture_inbox (
@@ -21,7 +22,8 @@ const LEDGER=`CREATE TABLE IF NOT EXISTS _capture_inbox (
  source_digest TEXT NOT NULL,payload TEXT NOT NULL,plan TEXT NOT NULL,
  complete INTEGER NOT NULL DEFAULT 0,filing TEXT,legacy_client_id TEXT,
  PRIMARY KEY(policy,capture_id))`;
-const subject=hash=>sha256hex(JSON.stringify(['intake-client-v1',hash]));
+export const intakeSubject=hash=>sha256hex(JSON.stringify(['intake-client-v1',hash]));
+const subject=intakeSubject;
 async function ledger(db){if(!db)throw Error('capture unavailable');if(!ready.has(db)){await db.prepare(LEDGER).run();ready.add(db);}}
 
 function binding(value,required,optional=[]){
@@ -72,7 +74,7 @@ async function planFor(policy,id,input){
  const stamp=new Date().toISOString(),rows=[];
  const taskId=(await sha256hex(JSON.stringify(['intake-v1',id,input.capture_id,'task']))).slice(0,32);
  for(const [role,binding] of [['task',policy.tasks],['execution',policy.executions]]){
-  const row={...binding.defaults,id:role==='task'?taskId:(await sha256hex(JSON.stringify(['intake-v1',id,input.capture_id,'execution']))).slice(0,32),created_at:stamp,updated_at:stamp,deleted_at:null};
+  const row={...Object.fromEntries(Object.entries(binding.defaults).map(([k,v])=>[k,typeof v==='boolean'?Number(v):v])),id:role==='task'?taskId:(await sha256hex(JSON.stringify(['intake-v1',id,input.capture_id,'execution']))).slice(0,32),created_at:stamp,updated_at:stamp,deleted_at:null};
   const values=role==='task'?{title:Array.from(input.raw_text.trim().replace(/\s+/gu,' ')).slice(0,120).join(''),notes:input.raw_text,...(binding.columns.due_date?{due_date:day(stamp,policy.calendar)}:{})}
    :{raw_text:input.raw_text,source:input.source??null,created_item:policy.tasks.table+'/'+taskId};
   for(const [key,value] of Object.entries(values))row[binding.columns[key]]=value;
@@ -110,21 +112,24 @@ function filingRequest(value){
   &&value.items.every(i=>object(i)&&Object.keys(i).sort().join(',')==='id,table'&&ordinary(i.table)&&typeof i.id==='string'&&i.id.trim().length>0&&bytes(i.id)<=512);
 }
 async function filingOperation(input,operation,id,tenant,policy){
- const valid=operation==='read'?Object.keys(input).sort().join(',')==='action,capture_id'&&uuid(input.capture_id)
+ const receipt=operation==='read'||input.action==='filing_receipt';
+ const valid=receipt?Object.keys(input).sort().join(',')==='action,capture_id'&&uuid(input.capture_id)
   :Object.keys(input).sort().join(',')==='action,request'&&filingRequest(input.request);
  if(!valid)return reply({error:'invalid filing request'},422);
  await ledger(tenant.authDb);
- const captureId=operation==='read'?input.capture_id:input.request.capture_id;
+ const captureId=receipt?input.capture_id:input.request.capture_id;
  const saved=await tenant.authDb.prepare('SELECT * FROM _capture_inbox WHERE policy=? AND capture_id=?').bind(id,captureId).first();
  if(!saved||(operation==='read'&&saved.client_subject!==await subject(tenant.hash)))return reply({error:'capture not found'},404);
- if(operation==='read')return reply(saved.filing?JSON.parse(saved.filing):{capture_id:captureId,source_digest:saved.source_digest,state:saved.complete?'captured':'received'});
+ if(receipt)return reply(saved.filing?JSON.parse(saved.filing):{capture_id:captureId,source_digest:saved.source_digest,state:saved.complete?'captured':'received'});
  const request=input.request;
  if(request.client_id!==undefined&&request.client_id!==saved.legacy_client_id&&request.client_id!==saved.client_subject)return reply({error:'capture owner differs'},422);
  const result={capture_id:captureId,source_digest:saved.source_digest,state:'filed',actor:request.actor,items:request.items};
  if(saved.filing)return same(JSON.parse(saved.filing),result)?reply(JSON.parse(saved.filing)):reply({error:'filing receipt is immutable'},409);
  if(!saved.complete)return reply({error:'capture incomplete'},422);
  if(request.items.some(i=>!policy.targets.includes(i.table)))return reply({error:'target verification not permitted'},403);
- const plan=JSON.parse(saved.plan),payload=JSON.parse(saved.payload),[taskPlan,logPlan]=plan.rows;
+ const plan=JSON.parse(saved.plan),payload=JSON.parse(saved.payload);
+ if(plan.rows.length!==2)return reply({error:'legacy source requires explicit reconciliation'},422);
+ const [taskPlan,logPlan]=plan.rows;
  const db=queryBudget(tenant.db,750),view=checkedReads(db);
  const read=async(table,key,columns)=>{
   const schema=await scopedTable(view,table);
@@ -144,12 +149,82 @@ async function filingOperation(input,operation,id,tenant,policy){
  return actual?.filing&&same(JSON.parse(actual.filing),result)?reply(JSON.parse(actual.filing)):reply({error:'filing receipt is immutable'},409);
 }
 
+
+const exported=row=>({capture_id:row.capture_id,client_subject:row.client_subject,legacy_client_id:row.legacy_client_id,
+ source_digest:row.source_digest,payload:JSON.parse(row.payload),plan:JSON.parse(row.plan),complete:!!row.complete,filing:row.filing?JSON.parse(row.filing):null});
+async function validSubject(authDb,id,value,env){
+ if(typeof value!=='string'||!/^[0-9a-f]{64}$/.test(value))return false;
+ const {results}=await authDb.prepare('SELECT hash,scopes,enrollment_profile,enrollment_revision FROM _tokens WHERE revoked_at IS NULL').all();
+ for(const row of results){
+  if(!row.scopes.split(',').includes(`intake:submit:${id}`)||await subject(row.hash)!==value)continue;
+  if(row.enrollment_profile){const p=await enrollmentProfile(env,row.enrollment_profile);if(!p||p.revision!==row.enrollment_revision||!same(p.scopes,row.scopes.split(',').sort()))continue;}
+  return true;
+ }
+ return false;
+}
+async function migration(input,id,tenant,env){
+ if(!tenant.admin)return reply({error:'administrative migration required'},403);
+ await ledger(tenant.authDb);
+ if(input.action==='export'){
+  if(Object.keys(input).some(k=>!['action','after','limit'].includes(k))||(input.after!==undefined&&!uuid(input.after))
+   ||(input.limit!==undefined&&(!Number.isInteger(input.limit)||input.limit<1||input.limit>20)))return reply({error:'invalid export'},422);
+  const limit=input.limit??5,{results}=await tenant.authDb.prepare('SELECT * FROM _capture_inbox WHERE policy=? AND capture_id>? ORDER BY capture_id LIMIT ?').bind(id,input.after??'',limit+1).all();
+  return reply({version:1,policy:id,records:results.slice(0,limit).map(exported),next_after:results.length>limit?results[limit-1].capture_id:null});
+ }
+ if(!inboxPolicies(env)[id])return reply({error:'intake unavailable'},503);
+ if(input.action==='bind'){
+  if(Object.keys(input).sort().join(',')!=='action,capture_ids,client_subject'||!Array.isArray(input.capture_ids)||!input.capture_ids.length||input.capture_ids.length>100
+   ||input.capture_ids.some(v=>!uuid(v))||new Set(input.capture_ids).size!==input.capture_ids.length||!await validSubject(tenant.authDb,id,input.client_subject,env))return reply({error:'invalid explicit binding'},422);
+  const plans=[];
+  for(const cid of input.capture_ids){
+   const row=await tenant.authDb.prepare('SELECT client_subject FROM _capture_inbox WHERE policy=? AND capture_id=?').bind(id,cid).first();
+   if(!row||(row.client_subject!==null&&row.client_subject!==input.client_subject))return reply({error:'binding conflict'},409);
+   plans.push(tenant.authDb.prepare(`UPDATE _capture_inbox SET client_subject=? WHERE policy=? AND capture_id=? AND (client_subject IS NULL OR client_subject=?)`)
+    .bind(input.client_subject,id,cid,input.client_subject));
+  }
+  // A concurrent binding must not be overwritten; each conditional update is
+  // asserted inside the same batch and the entire batch rolls back on conflict.
+  const stmts=plans.flatMap((p,i)=>[p,tenant.authDb.prepare(`SELECT CASE WHEN EXISTS(SELECT 1 FROM _capture_inbox WHERE policy=? AND capture_id=? AND client_subject=?) THEN 1 ELSE abs(-9223372036854775808) END`).bind(id,input.capture_ids[i],input.client_subject)]);
+  await tenant.authDb.batch(stmts);return reply({bound:input.capture_ids.length});
+ }
+ if(input.action!=='import'||Object.keys(input).sort().join(',')!=='action,records'||!Array.isArray(input.records)||!input.records.length||input.records.length>20)return reply({error:'invalid import'},422);
+ const seen=new Set(),statements=[];let existing=0;
+ for(const record of input.records){
+  if(!object(record)||Object.keys(record).sort().join(',')!=='capture_id,client_subject,complete,filing,legacy_client_id,payload,plan,source_digest'
+   ||!uuid(record.capture_id)||seen.has(record.capture_id)||record.complete!==true
+   ||!object(record.payload)||Object.keys(record.payload).sort().join(',')!=='capture_id,raw_text,source'
+   ||record.payload.capture_id!==record.capture_id||typeof record.payload.raw_text!=='string'||!record.payload.raw_text.trim()
+   ||bytes(record.payload.raw_text)>131072||new TextDecoder().decode(new TextEncoder().encode(record.payload.raw_text))!==record.payload.raw_text
+   ||(record.payload.source!==null&&(typeof record.payload.source!=='string'||Array.from(record.payload.source).length>64))
+   ||await sha256hex(record.payload.raw_text)!==record.source_digest
+   ||(record.legacy_client_id!==null&&(typeof record.legacy_client_id!=='string'||!record.legacy_client_id||record.legacy_client_id.length>128))
+   ||(record.client_subject!==null&&!await validSubject(tenant.authDb,id,record.client_subject,env))
+   ||!object(record.plan)||Object.keys(record.plan).sort().join(',')!=='bindings,rows'
+   ||!inboxPolicies({CAPTURE_INBOX_POLICIES:JSON.stringify({[id]:record.plan.bindings})})[id]
+   ||!Array.isArray(record.plan.rows)||![0,2].includes(record.plan.rows.length)
+   ||record.plan.rows.some((r,i)=>!object(r)||Object.keys(r).sort().join(',')!=='row,table'||!object(r.row)||typeof r.row.id!=='string'||!r.row.id||r.table!==(i?record.plan.bindings.executions.table:record.plan.bindings.tasks.table)))return reply({error:'invalid migration evidence'},422);
+  if(record.filing!==null){
+   const f=record.filing;
+   if(!object(f)||Object.keys(f).sort().join(',')!=='actor,capture_id,items,source_digest,state'||f.state!=='filed'||f.capture_id!==record.capture_id||f.source_digest!==record.source_digest
+    ||!filingRequest({capture_id:f.capture_id,actor:f.actor,items:f.items})||record.plan.rows.length!==2)return reply({error:'invalid filing evidence'},422);
+  }
+  seen.add(record.capture_id);
+  const before=await tenant.authDb.prepare('SELECT * FROM _capture_inbox WHERE policy=? AND capture_id=?').bind(id,record.capture_id).first();
+  if(before){if(!same(exported(before),record))return reply({error:'migration conflict'},409);existing++;continue;}
+  statements.push(tenant.authDb.prepare('INSERT INTO _capture_inbox(policy,capture_id,client_subject,legacy_client_id,source_digest,payload,plan,complete,filing) VALUES(?,?,?,?,?,?,?,?,?)')
+   .bind(id,record.capture_id,record.client_subject,record.legacy_client_id,record.source_digest,JSON.stringify(record.payload),JSON.stringify(record.plan),1,record.filing===null?null:JSON.stringify(record.filing)));
+ }
+ if(statements.length)await tenant.authDb.batch(statements);
+ return reply({imported:statements.length,existing});
+}
+
 export async function intake(request,tenant,env){
- const url=new URL(request.url),match=/^\/v1\/intake\/([a-z][a-z0-9-]{0,63})$/.exec(url.pathname);
+ const url=new URL(request.url),match=/^\/v1\/intake\/([a-z][a-z0-9-]{0,63})(\/migrate)?$/.exec(url.pathname);
  if(!match||url.search||request.method!=='POST')return reply({error:'invalid intake route'},400);
  const id=match[1];let input;try{input=await bodyJSON(request);}catch{return reply({error:'invalid capture'},400);}
  if(!object(input))return reply({error:'invalid capture'},400);
- const operation=input.action==='receipt'?'read':input.action==='finalize'?'finalize':'submit';
+ if(match[2]){try{return await migration(input,id,tenant,env);}catch{return reply({error:'migration unavailable; reconcile before retry'},503);}}
+ const operation=input.action==='receipt'?'read':['finalize','filing_receipt'].includes(input.action)?'finalize':'submit';
  if(!tenant.hash||!tenant.scopes.includes(`intake:${operation}:${id}`))return reply({error:'insufficient scope'},403);
  if(tenant.enrollmentProfile){const current=await enrollmentProfile(env,tenant.enrollmentProfile.id);if(!current||current.revision!==tenant.enrollmentProfile.revision||!same(current.scopes,[...tenant.scopes].sort()))return reply({error:'profile_changed'},409);}
  const policy=inboxPolicies(env)[id];if(!policy)return reply({error:'intake unavailable'},503);

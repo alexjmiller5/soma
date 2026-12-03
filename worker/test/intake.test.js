@@ -137,3 +137,90 @@ test('profile revision changes and revoked callers cannot use a previously confi
  authDb.db.query("UPDATE _tokens SET revoked_at='2026-01-01T00:00:00.000Z'").run();
  expect((await call(input)).status).toBe(403);
 });
+
+test('administrative export excludes credential hashes; import preserves receipt and never recreates business rows',async()=>{
+ const {call,db}=await setup();await call(input);const task=db.db.query('SELECT id FROM work_items').get();
+ const request={capture_id:id,actor:'original-actor',items:[{table:'work_items',id:task.id}]};await call({action:'finalize',request},'operator-secret');
+ const exported=await call({action:'export'},'root-secret','/v1/intake/fixture/migrate');expect(exported.status).toBe(200);
+ const value=await exported.json();expect(value.records).toHaveLength(1);expect(JSON.stringify(value)).not.toContain(await hashToken('capture-secret'));expect(JSON.stringify(value)).not.toContain('capture-secret');
+ const target=await setup();const record={...value.records[0],client_subject:null};
+ const imported=await target.call({action:'import',records:[record]},'root-secret','/v1/intake/fixture/migrate');expect(imported.status).toBe(200);
+ expect(target.db.db.query('SELECT count(*) n FROM work_items').get().n).toBe(0);expect(target.db.db.query('SELECT count(*) n FROM capture_logs').get().n).toBe(0);
+ expect((await target.call({action:'receipt',capture_id:id})).status).toBe(404);
+ expect(await (await target.call({action:'finalize',request},'operator-secret')).json()).toEqual({capture_id:id,source_digest:await hashToken(input.raw_text),state:'filed',actor:'original-actor',items:request.items});
+});
+
+test('migration refuses devices, unknown owners, incomplete journals and conflicts without partial import',async()=>{
+ const {call,authDb}=await setup();await call(input);
+ const path='/v1/intake/fixture/migrate';expect((await call({action:'export'},'capture-secret',path)).status).toBe(403);
+ const {records}=await (await call({action:'export'},'root-secret',path)).json();
+ expect((await call({action:'import',records:[{...records[0],client_subject:'a'.repeat(64)}]},'root-secret',path)).status).toBe(422);
+ expect((await call({action:'import',records:[{...records[0],complete:false}]},'root-secret',path)).status).toBe(422);
+ expect((await call({action:'import',records:[{...records[0],payload:{...records[0].payload,raw_text:'different'}}]},'root-secret',path)).status).toBe(422);
+ expect(authDb.db.query('SELECT count(*) n FROM _capture_inbox').get().n).toBe(1);
+});
+
+test('explicit imported owner binding uses a live opaque subject and cannot transfer an existing owner',async()=>{
+ const source=await setup();await source.call(input);const exported=await (await source.call({action:'export'},'root-secret','/v1/intake/fixture/migrate')).json();
+ const target=await setup(),record={...exported.records[0],client_subject:null};
+ expect((await target.call({action:'import',records:[record]},'root-secret','/v1/intake/fixture/migrate')).status).toBe(200);
+ const session=async token=>{const r=await worker.fetch(new Request('https://hub.test/v1/session',{headers:{Authorization:'Bearer '+token}}),target.env,{waitUntil(){}});expect(r.status).toBe(200);return r.json();};
+ const other=(await session('other-secret')).capabilities.intake.subject;
+ expect(other).toMatch(/^[a-f0-9]{64}$/);expect(other).not.toBe(await hashToken('other-secret'));
+ const bind={action:'bind',capture_ids:[id],client_subject:other};
+ expect((await target.call(bind,'root-secret','/v1/intake/fixture/migrate')).status).toBe(200);
+ expect((await target.call({action:'receipt',capture_id:id},'other-secret')).status).toBe(200);
+ expect((await target.call({action:'receipt',capture_id:id})).status).toBe(404);
+ const original=(await session('capture-secret')).capabilities.intake.subject;
+ expect((await target.call({...bind,client_subject:original},'root-secret','/v1/intake/fixture/migrate')).status).toBe(409);
+ expect(target.db.db.query('SELECT count(*) n FROM work_items').get().n).toBe(0);
+});
+
+test('immutable filing retries ignore JSON object key order while preserving every reference',async()=>{
+ const {call,db}=await setup();await call(input);const task=db.db.query('SELECT id FROM work_items').get();
+ const request={capture_id:id,actor:'original-actor',items:[{table:'work_items',id:task.id}]};
+ expect((await call({action:'finalize',request},'operator-secret')).status).toBe(200);
+ expect((await call({action:'finalize',request:{items:[{id:task.id,table:'work_items'}],actor:request.actor,capture_id:id}},'operator-secret')).status).toBe(200);
+});
+
+test('migration will not bind history to a credential whose enrollment profile is no longer current',async()=>{
+ const source=await setup();await source.call(input);const {records}=await (await source.call({action:'export'},'root-secret','/v1/intake/fixture/migrate')).json();
+ const target=await setup();await target.call({action:'import',records:[{...records[0],client_subject:null}]},'root-secret','/v1/intake/fixture/migrate');
+ const subject=await hashToken(JSON.stringify(['intake-client-v1',await hashToken('other-secret')]));
+ target.authDb.db.query("UPDATE _tokens SET enrollment_profile='missing',enrollment_revision='stale' WHERE name='other-secret'").run();
+ expect((await target.call({action:'bind',capture_ids:[id],client_subject:subject},'root-secret','/v1/intake/fixture/migrate')).status).toBe(422);
+});
+
+test('boolean defaults survive uncertain DATA commits without becoming unreconcilable',async()=>{
+ const {call,env,db,authDb}=await setup();db.db.exec('ALTER TABLE work_items ADD COLUMN acknowledged INTEGER');db.db.query("INSERT INTO catalog_properties(id,tbl,col,type) VALUES('ack','work_items','acknowledged','bool')").run();
+ const p=structuredClone(policy);p.tasks.defaults.acknowledged=false;env.CAPTURE_INBOX_POLICIES=JSON.stringify({fixture:p});
+ const prepare=authDb.prepare.bind(authDb);let lost=false;
+ authDb.prepare=sql=>{const s=prepare(sql);if(sql.startsWith('UPDATE _capture_inbox SET complete=1')){const run=s.run;s.run=async()=>{if(!lost){lost=true;throw Error('lost after DATA');}return run();};}return s;};
+ expect((await call(input)).status).toBe(503);expect((await call(input)).status).toBe(200);expect(db.db.query('SELECT acknowledged FROM work_items').get().acknowledged).toBe(0);
+});
+
+test('filing operators can reconcile an uncertain outcome without reading the source or borrowing device auth',async()=>{
+ const {call,db}=await setup();await call(input);const task=db.db.query('SELECT id FROM work_items').get();
+ const request={capture_id:id,actor:'original-actor',items:[{table:'work_items',id:task.id}]};
+ expect((await call({action:'filing_receipt',capture_id:id},'operator-secret')).status).toBe(200);
+ await call({action:'finalize',request},'operator-secret');
+ const response=await call({action:'filing_receipt',capture_id:id},'operator-secret');expect(response.status).toBe(200);
+ expect(await response.json()).toEqual({capture_id:id,source_digest:await hashToken(input.raw_text),state:'filed',actor:request.actor,items:request.items});
+ expect((await call({action:'filing_receipt',capture_id:id})).status).toBe(403);
+});
+
+test('migration conflicts leave an entire batch unchanged and exports paginate without omissions',async()=>{
+ const source=await setup();await source.call(input);
+ const second={...input,capture_id:'22222222-3333-4444-5555-666666666666'};await source.call(second);
+ const path='/v1/intake/fixture/migrate';
+ const page=await (await source.call({action:'export',limit:1},'root-secret',path)).json();
+ expect(page.records).toHaveLength(1);expect(page.next_after).toBe(page.records[0].capture_id);
+ const next=await (await source.call({action:'export',limit:1,after:page.next_after},'root-secret',path)).json();
+ expect(next.records).toHaveLength(1);expect(next.next_after).toBeNull();expect(next.records[0].capture_id).not.toBe(page.records[0].capture_id);
+ const target=await setup();const record={...page.records[0],client_subject:null};
+ expect((await target.call({action:'import',records:[record]},'root-secret',path)).status).toBe(200);
+ const newRecord={...next.records[0],client_subject:null};const conflict=structuredClone(record);conflict.plan.rows[0].row.id='conflicting-output';
+ expect((await target.call({action:'import',records:[newRecord,conflict]},'root-secret',path)).status).toBe(409);
+ expect(target.authDb.db.query('SELECT count(*) n FROM _capture_inbox').get().n).toBe(1);
+ expect(target.db.db.query('SELECT count(*) n FROM work_items').get().n).toBe(0);
+});

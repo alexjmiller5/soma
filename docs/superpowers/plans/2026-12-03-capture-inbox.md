@@ -40,17 +40,17 @@ portable scope fixtures.
   use existing checked writes for insert-only output and verified acceptance.
 - [x] Cover lost responses, existing user edits, tombstones, profile changes,
   policy changes, malformed/oversized requests and concurrent submissions.
-- [ ] Run Worker and portable scope tests, mutate guards, commit/push/verify CI.
+- [x] Run Worker and portable scope tests, mutate guards, commit/push/verify CI.
 
 ## 2. Filing and migration
 
-Files: extend `worker/src/intake.js` and its tests; add installed CLI support
-under `src/soma/` with command tests and public contract documentation.
+Files: extend `worker/src/intake.js` and its tests; document supported administrative HTTP operations in `docs/capture-inbox.md`.
+The existing operator HTTP interface avoids a separate CLI installation step.
 
 - [x] Write failing whole-source/target and immutable-finalization tests.
 - [x] Add separate scoped finalization and device-only receipt reads, preserving
   original actor, digest and complete references. Reject missing source evidence.
-- [ ] Write import/export conflict tests before the administrative migration
+- [x] Write import/export conflict tests before the administrative migration
   interface. Require explicit caller mapping and complete source evidence.
 - [ ] Prove import changes no business rows and no general credential can forge
   private receipts. Run full checks and CI; document current public interfaces.

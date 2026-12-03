@@ -1411,3 +1411,10 @@ source evidence and every target's identity/null tombstone in the configured
 allowlist. Actor and complete reference lists are immutable. Profile revisions
 and current policies are checked before each operation. Deployment enables no
 personal policy or consumer grants by itself.
+
+Administrative history export/import and explicit caller binding use
+`/v1/intake/<policy>/migrate`. Only admin may migrate; imports never recreate
+business rows, and unbound history stays device-unreadable. Filing operators use
+`filing_receipt` for immutable digest/actor/reference metadata after uncertain
+outcomes, without device credentials. `docs/capture-inbox.md` owns the public
+request, bounds, authorization and migration contract.
