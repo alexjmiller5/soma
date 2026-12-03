@@ -6,13 +6,14 @@ import {enrollmentProfile} from '../src/enrollment-profile.js';
 
 // The auth registry and route dispatcher are real; only remote storage is local.
 async function setup() {
-  const objects = new Map(), calls = [];
+  const objects = new Map(), calls = [], metadata = new Map();
   const archive = {
-    async put(key, body) {objects.set(key, new Uint8Array(await new Response(body).arrayBuffer()));},
+    async put(key, body, options={}) {if(options.onlyIf&&objects.has(key))return null;objects.set(key, new Uint8Array(await new Response(body).arrayBuffer()));metadata.set(key,options.customMetadata??{});return {};},
+    async delete(key) {objects.delete(key);metadata.delete(key);},
     async get(key) {
       calls.push(key);
       const bytes = objects.get(key);
-      return bytes && {body:bytes, size:bytes.length, text:async()=>new TextDecoder().decode(bytes),
+      return bytes && {body:bytes, customMetadata:metadata.get(key), size:bytes.length, text:async()=>new TextDecoder().decode(bytes),
         arrayBuffer:async()=>bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength)};
     },
     async list({prefix, cursor, limit}) {
@@ -299,4 +300,29 @@ test('replay keeps the ingest time of the landing object it rebuilds',async()=>{
   expect(sent).toEqual([{stream:'sample', ingested_at:at, record:{tst:1}}]);
   const bad = await request('root','/v1/streams/sample/replay?ingested_at=yesterday','POST','[{"tst":1}]');
   expect(bad.status).toBe(400);
+});
+
+test('same records endpoint gains checkpoints after owner bootstrap without broader consumer grants',async()=>{
+  const {request,mint,add}=await setup();
+  const reader=await mint('reader','streams:read:sample');
+  await add('sample','a',' {"tst":1} ');
+  const old=await (await request(reader,'/v1/streams/sample/records')).json();
+  expect(old.checkpoint).toBeUndefined();
+  expect((await request(reader,'/v1/streams/sample/index','POST','{}')).status).toBe(403);
+  expect((await request('root','/v1/streams/sample/index','POST','{}')).status).toBe(200);
+  const first=await (await request(reader,'/v1/streams/sample/records')).json();
+  expect(first.entries).toEqual(old.entries);expect(typeof first.checkpoint).toBe('string');
+  expect((await request('root','/v1/streams/sample/append','POST','{"tst":2}')).status).toBe(200);
+  const next=await (await request(reader,'/v1/streams/sample/records?cursor='+encodeURIComponent(first.checkpoint))).json();
+  expect(next.entries.map(e=>JSON.parse(e.body))).toEqual([{tst:2}]);
+  expect((await request('root','/v1/streams/sample/index','POST','{"unknown":true}')).status).toBe(400);
+});
+
+test('archive-only initial reads remain available when index metadata is unavailable',async()=>{
+  const {request,add,env}=await setup();
+  await add('sample','a','{}');
+  env.AUTH_DB=null;
+  const response=await request('root','/v1/streams/sample/records');
+  expect(response.status).toBe(200);
+  const p=await response.json();expect(p.entries).toHaveLength(1);expect(p.checkpoint).toBeUndefined();
 });

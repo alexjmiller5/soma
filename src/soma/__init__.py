@@ -1146,6 +1146,11 @@ class HttpHub:
     def stream_append(self, name: str, body: str) -> dict:
         return self._post(f"/v1/streams/{name}/append", json.loads(body))
 
+    def stream_index(self, name: str, *, reconcile=False, reset=False) -> dict:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name):
+            raise ValueError("invalid stream name")
+        return self._post(f"/v1/streams/{name}/index", {"reconcile": reconcile, "reset": reset})
+
     def stream_tail(self, name: str):
         return self._get(f"/v1/streams/{name}/tail")
 
@@ -1879,6 +1884,14 @@ def main(argv: list[str] | None = None) -> int:
     s_sub = p_stream.add_subparsers(dest="stream_command", required=True)
     p_sappend = s_sub.add_parser("append", help="append one JSON record from stdin")
     p_sappend.add_argument("name")
+    p_sindex = s_sub.add_parser("index", help="advance one bounded stream-index maintenance step")
+    p_sindex.add_argument("name")
+    p_sindex.add_argument(
+        "--reconcile", action="store_true", help="inventory archived references again"
+    )
+    p_sindex.add_argument(
+        "--reset", action="store_true", help="invalidate checkpoints and rebuild inventory"
+    )
     p_stail = s_sub.add_parser("tail", help="print the latest record")
     p_stail.add_argument("name")
     p_simport = s_sub.add_parser(
@@ -2155,6 +2168,10 @@ def _dispatch(args: argparse.Namespace, path: Path) -> int:
         hub = hub_from_config()
         if args.stream_command == "append":
             print(json.dumps(hub.stream_append(args.name, sys.stdin.read())))
+        elif args.stream_command == "index":
+            print(
+                json.dumps(hub.stream_index(args.name, reconcile=args.reconcile, reset=args.reset))
+            )
         elif args.stream_command == "import":
             raw = sys.stdin.read().strip()
             records = (

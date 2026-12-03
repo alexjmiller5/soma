@@ -1,3 +1,4 @@
+import {archiveIndexed,enableStreamIndex,indexedRecords,repairStreamIndexes} from './stream-index.js';
 // soma hub: the sync service. Speaks the narrow sync protocol over HTTP,
 // keeps the canonical replica in D1, and writes tiered SQL backups to R2.
 //
@@ -25,7 +26,7 @@ import {handleChangesetGovernance,canChangeset,changesetGovernanceLimits} from '
 import {ensureChangesetStorage} from './changeset-store.js';
 import {configuration as governanceConfiguration,limits as governanceLimits} from './governance-preview.js';
 import {ensureProposalStorage} from './governance-proposals.js';
-import { putFile, deleteFile, rehomeFile, fileHeaders, listFiles } from "./files.js";
+import { putFile, deleteFile, rehomeFile, fileHeaders, listFiles, privateStreamKey } from "./files.js";
 import { ensureUsage, notify } from "./usage.js";
 import { changesRoute, markChanged, socketToken, withChangeSignal } from "./changes.js";
 import { backup } from "./backup.js";
@@ -825,7 +826,7 @@ function landingKey(stream, now) {
 
 async function streamAppend(env, stream, body, now) {
   const key = landingKey(stream, now);
-  await env.ARCHIVE.put(key, body, { httpMetadata: { contentType: "application/json" } });
+  await archiveIndexed(env, stream, body, key, now.toISOString());
   // small "latest" pointer so tail is O(1) instead of a full listing
   await env.ARCHIVE.put(`state/${stream}/latest.json`, body, {
     httpMetadata: { contentType: "application/json" },
@@ -919,7 +920,20 @@ async function handleStreams(request, env, url, scopes) {
   const [, , stream, op] = parts;
   if (parts.length !== 4 || !STREAM_NAME.test(stream ?? "")) return json({ error: "bad stream name" }, 400);
 
-  if (op === 'records' && request.method === 'GET') return streamRecords(env,stream,url.searchParams);
+  if (op === 'records' && request.method === 'GET') {
+    return await indexedRecords(env,stream,url.searchParams) ?? streamRecords(env,stream,url.searchParams);
+  }
+  if (op === 'index' && request.method === 'POST') {
+    if (!scopes.some(s=>['admin','full'].includes(s))) return json({error:'forbidden'},403);
+    let options;
+    try {
+      options=await request.json();
+      if (!options || Array.isArray(options) || typeof options!=='object'
+        || Object.entries(options).some(([k,v])=>!['reset','reconcile'].includes(k)||typeof v!=='boolean')) throw Error('invalid');
+    } catch { return json({error:'invalid stream index options'},400); }
+    try { return json(await enableStreamIndex(env,stream,options)); }
+    catch { return json({error:'stream index unavailable'},503); }
+  }
 
   if (op === "append" && request.method === "POST") {
     const body = await request.arrayBuffer();
@@ -982,9 +996,7 @@ async function handleStreams(request, env, url, scopes) {
     }
     const now = new Date();
     const key = `landing/${stream}/${now.toISOString().replace(/[:]/g, "-")}-batch-${crypto.randomUUID().slice(0, 8)}.json`;
-    await env.ARCHIVE.put(key, JSON.stringify(records), {
-      httpMetadata: { contentType: "application/json" },
-    });
+    await archiveIndexed(env, stream, JSON.stringify(records), key, now.toISOString());
     const ingested = now.toISOString();
     for (let i = 0; i < records.length; i += 100) {
       await env.EVENTS.send(
@@ -1008,6 +1020,7 @@ async function handleStreams(request, env, url, scopes) {
 async function handleArchiveGet(request, env, url) {
   let key;
   try { key = fileKey(url.pathname); } catch { return json({ error: "bad key" }, 400); }
+  if(privateStreamKey(key))return json({error:'private_stream_key'},403);
   // HEAD: DuckDB's httpfs sizes files with HEAD before ranged GETs
   if (request.method === "HEAD") {
     const head = await env.ARCHIVE.head(key);
@@ -1085,7 +1098,10 @@ export default {
   scheduled(event, env, ctx) {
     return withChangeSignal(env, ctx, async () => {
       // One Worker, two schedules — dispatch on which trigger fired.
-      if (event.cron === SWEEP_CRON) ctx.waitUntil(logDerive(sweep(env.DB, env)));
+      if (event.cron === SWEEP_CRON) {
+        ctx.waitUntil(logDerive(sweep(env.DB, env)));
+        ctx.waitUntil(repairStreamIndexes(env).catch(()=>console.warn('stream index maintenance pending')));
+      }
       // Awaited, not waitUntil: a failed backup fails the cron run, so the
       // provider's cron history shows it (backup.js also notifies).
       else await backup(env, new Date(event.scheduledTime));

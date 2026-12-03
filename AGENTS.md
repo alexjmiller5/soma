@@ -97,6 +97,11 @@ reads never provision either store or rewrite saved definitions.
   browser flow. `worker/wrangler.jsonc` declares the main data D1, auth D1,
   R2 bindings, the `ChangeSignal` Durable Object and backup cron (those
   declarations ARE the provisioning).
+- `worker/src/stream-index.js` - immutable R2 archival journals and private
+  auth-store object-reference sequences. Existing stream records gain resumable
+  checkpoints after owner bootstrap (`soma stream index`). Generic files cannot
+  mutate landing originals or access private recovery journals. `docs/streams.md`
+  owns checkpoint, maintenance, restore and deployment-drain requirements.
 - `worker/src/changes.js` - instant sync: the `ChangeSignal` Durable Object
   (one per hub) holds a change sequence. Open clients hold a hibernatable
   WebSocket on `GET /v1/changes`; older replicas long-poll the same route. It

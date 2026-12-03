@@ -306,3 +306,17 @@ test('a copy that does not verify is removed and the original kept',async()=>{
   expect([...objects.keys()]).toEqual(['p/a%2Fb']);
   expect(await feed(env)).toEqual([]);
 });
+
+test('stream originals are immutable and recovery journals are private to the service',async()=>{
+  const {request,objects}=await setup('full');
+  objects.set('landing/sample/a.json',{bytes:new TextEncoder().encode('{}'),type:'application/json'});
+  objects.set('_stream-index/pending/sample/a.json',{bytes:new TextEncoder().encode('{}'),type:'application/json'});
+  for(const key of ['landing/sample/a.json','_stream-index/pending/sample/a.json']) {
+    expect((await request('/v1/files/'+key,'PUT','changed','root')).status).toBe(403);
+    expect((await request('/v1/files/'+key,'DELETE',undefined,'root')).status).toBe(403);
+    expect((await rehome(request,{from:key,to:'other/target'},'root')).status).toBe(403);
+  }
+  for(const family of ['files','archive']) expect((await request('/v1/'+family+'/_stream-index/pending/sample/a.json')).status).toBe(403);
+  const list=await (await request('/v1/files?prefix=')).json();
+  expect(list.objects.map(o=>o.key)).toEqual(['landing/sample/a.json']);
+});

@@ -1,9 +1,12 @@
+export const privateStreamKey = key => key.startsWith('_stream-index/');
+const immutableStreamKey = key => key.startsWith('landing/') || privateStreamKey(key);
 // File grants and canonical key checks happen before this storage boundary.
 const reply = (body,status=200) => Response.json(body,{status,headers:{'Cache-Control':'no-store'}});
 const hex = buffer => [...new Uint8Array(buffer)].map(n=>n.toString(16).padStart(2,'0')).join('');
 const checksum = object => object.checksums?.sha256 ? hex(object.checksums.sha256) : null;
 
 export async function putFile(request,archive,key) {
+  if(immutableStreamKey(key))return reply({error:'immutable_stream_key'},403);
   const condition=request.headers.get('If-None-Match');
   const digest=request.headers.get('X-Content-SHA256');
   if ((condition!==null && condition!=='*')
@@ -52,6 +55,7 @@ export function fileHeaders(object) {
 // file grant. Iceberg catalog files need ?catalog=1, since removing a registered
 // table's file breaks the events projection. Every delete lands in the feed.
 export async function deleteFile(url,archive,key,feed,by) {
+  if(immutableStreamKey(key))return reply({error:'immutable_stream_key'},403);
   const names=[...url.searchParams.keys()];
   if (names.length>1 || names.some(n=>n!=='catalog')) return reply({error:'invalid delete request'},400);
   if (key.startsWith('__r2_data_catalog/') && url.searchParams.get('catalog')!=='1') return reply({error:'catalog_key_needs_flag'},403);
@@ -73,6 +77,7 @@ export async function rehomeFile(request,archive,canonical,feed,by) {
   const {from,to}=body ?? {};
   if (!body || Array.isArray(body) || Object.keys(body).sort().join()!=='from,to'
     || typeof from!=='string' || !from || from.length>1024 || !canonical(to)) return reply({error:'invalid rehome request'},400);
+  if(immutableStreamKey(from)||immutableStreamKey(to))return reply({error:'immutable_stream_key'},403);
   const source=await archive.get(from);
   if (!source) return reply({error:'not found'},404);
   const copy=await archive.put(to,source.body,{httpMetadata:source.httpMetadata,customMetadata:source.customMetadata,onlyIf:{etagDoesNotMatch:'*'}});
@@ -98,10 +103,11 @@ export async function listFiles(request,archive,url,readable) {
   if (names.some(n=>!['prefix','cursor','limit'].includes(n)) || new Set(names).size!==names.length
     || !/^\d{1,4}$/.test(limit) || +limit<1 || +limit>1000 || cursor==='' || prefix.length>1024
     || /[\x00-\x1f\x7f]/.test(prefix)) return reply({error:'invalid listing request'},400);
+  if(privateStreamKey(prefix))return reply({error:'private_stream_key'},403);
   if (!readable.some(granted=>prefix.startsWith(granted))) return reply({error:'insufficient scope'},403);
   let page;
   try { page=await archive.list({prefix,limit:+limit,...(cursor===null?{}:{cursor})}); }
   catch { return reply({error:'file_list_failed'},502); }
-  return reply({objects:page.objects.map(o=>({key:o.key,size:o.size,uploaded:o.uploaded.toISOString(),etag:o.httpEtag})),
+  return reply({objects:page.objects.filter(o=>!privateStreamKey(o.key)).map(o=>({key:o.key,size:o.size,uploaded:o.uploaded.toISOString(),etag:o.httpEtag})),
     cursor:page.truncated ? page.cursor : null});
 }
