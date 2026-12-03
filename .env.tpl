@@ -23,6 +23,7 @@ CORS_ORIGINS=op://Soma/Soma ENV/CORS_ORIGINS
 
 # Consumer-access policy (docs/consumer-access.md): JSON objects, {} when unused.
 # Deploy pushes them, so these fields are the declarative source of truth.
+CAPTURE_INBOX_POLICIES=op://Soma/Soma ENV/CAPTURE_INBOX_POLICIES
 ENROLLMENT_PROFILES=op://Soma/Soma ENV/ENROLLMENT_PROFILES
 ROW_CREATION_POLICIES=op://Soma/Soma ENV/ROW_CREATION_POLICIES
 # Capture gateway adapters (docs/scoped-enrollment.md), {} when unused.
