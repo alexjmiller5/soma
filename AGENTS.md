@@ -80,6 +80,8 @@ reads never provision either store or rewrite saved definitions.
   `life-governance-v1` crypto domain tags. Renaming any of them strands existing
   estates, backups or tokens.
 - `src/soma/login.py` - browser enrollment and device-token lifecycle.
+  Named profiles allow 1-512 distinct grants; core and Python enforce the
+  same scope grammar and metadata/patch dependencies.
 - `src/soma/catalog.py` - the catalog engine: typed properties, rules,
   derivations, provenance, check/audit/infer/doc. Pure over a sqlite3
   connection. Whole-estate invariant checks expose current rows as both

@@ -12,7 +12,7 @@ const simple = new RegExp('^(?:tables:read|tables:write|streams:append|backups:r
 const reserved = (table: string) => /^(?:sqlite_|catalog_)/i.test(table) || /^(?:history|provenance|purges)$/i.test(table);
 
 export function validEnrollmentScopes(scopes: unknown): scopes is string[] {
-  if (!Array.isArray(scopes) || !scopes.length || scopes.length > 256
+  if (!Array.isArray(scopes) || !scopes.length || scopes.length > 512
     || new Set(scopes).size !== scopes.length) return false;
   return scopes.every(scope => {
     if (typeof scope !== 'string') return false;

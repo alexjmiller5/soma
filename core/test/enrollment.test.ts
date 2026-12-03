@@ -195,7 +195,8 @@ test('profile expectations are validated even while approval is pending',async()
   expect(()=>h.enrollmentPollResult({reply:{status:401,data:null},expectedFingerprint:fingerprint,expectedProfile:profile})).toThrow();
 });
 
-test('minimal enrollment entry bundles without replica handlers and accepts a real profile session',async()=>{
+test.each([2,277,512])('minimal enrollment entry accepts a real %i-grant Worker profile session',async(count)=>{
+ const expectedProfile={id:'contact-reader-v1',scopes:Array.from({length:count},(_,i)=>`tables:read:contacts:${i===0?'id':`field_${i}`}`)};
  const temp=await mkdtemp(join(tmpdir(),'core-enrollment-profile-'));
  try {
   const entry=join(temp,'entry.ts');
@@ -219,13 +220,13 @@ test('minimal enrollment entry bundles without replica handlers and accepts a re
  } finally {await rm(temp,{recursive:true,force:true});}
 });
 
-test('scoped enrollment accepts 256 distinct grants including metadata without broadening authority',()=>{
- const scopes=Array.from({length:255},(_,i)=>`tables:read:items:${i===0?'id':`field_${i}`}`);
+test.each([256,277,512])('scoped enrollment accepts %i distinct grants including metadata without broadening authority',(count)=>{
+ const scopes=Array.from({length:count-1},(_,i)=>`tables:read:items:${i===0?'id':`field_${i}`}`);
  scopes.push('catalog:read:items:field_1');
  const expected={id:'library',scopes};
  const session={...profiledSession,scopes,enrollmentProfile:{id:'library',revision:'b'.repeat(64)}};
- expect(core.validateDeviceSession(session,expected).scopes).toHaveLength(256);
- for(const invalid of [[...scopes,'tables:read:items:extra'],[...scopes.slice(0,-1),scopes[0]],['catalog:read:items:field_1'],['tables:read:items:id','catalog:read:other:field_1']]){
+ expect(core.validateDeviceSession(session,expected).scopes).toHaveLength(count);
+ for(const invalid of [Array.from({length:513},(_,i)=>`tables:read:items:${i===0?'id':`field_${i}`}`),[...scopes.slice(0,-1),scopes[0]],['catalog:read:items:field_1'],['tables:read:items:id','catalog:read:other:field_1']]){
   expect(()=>core.validateDeviceSession({...session,scopes:invalid},{id:'library',scopes:invalid})).toThrow();
  }
 });

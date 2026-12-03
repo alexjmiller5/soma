@@ -51,7 +51,7 @@ _SYSTEM_COLUMNS = {"id", "created_at", "updated_at", "hub_at", "deleted_at"}
 def valid_profile_scopes(scopes) -> bool:
     if (
         not isinstance(scopes, list)
-        or not 0 < len(scopes) <= 256
+        or not 0 < len(scopes) <= 512
         or not all(isinstance(s, str) for s in scopes)
         or len(set(scopes)) != len(scopes)
     ):

@@ -12,7 +12,7 @@ enroll, is the standard in [consumer-access.md](consumer-access.md).
 `ENROLLMENT_PROFILES` is optional, service-owned JSON keyed by a public profile
 ID. Each value has `label`, `scopes` and optional `config`. IDs match
 `[a-z][a-z0-9-]{0,63}`. Labels follow the existing enrollment label policy.
-A profile has 1-256 distinct grants. `tests/fixtures/enrollment-scopes.json`
+A profile has 1-512 distinct grants. `tests/fixtures/enrollment-scopes.json`
 is the grammar contract, checked by core, the Worker and the Python CLI:
 
 - Column grants `tables:read:<table>:<column>`, `tables:patch:<table>:<column>`
