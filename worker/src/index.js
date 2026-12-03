@@ -11,6 +11,7 @@ import { pushChecked, queryBudget, checkedReads, readGuards } from "./write.js";
 import {pushConfiguration,pushCapability,pushRegistrationRoute,handlePushRegistration} from './apple-push.js';
 import {handleCreation,creationCapability,hasCreationScope,creationPolicies,creationGrant} from "./creation.js";
 import {captureGateway,captureCapability} from './capture-gateway.js';
+import {intake,intakeCapability} from './intake.js';
 import {rowsQuery} from './rows-query.js';
 import {consumerConfig, catalogProjection} from './consumer-config.js';
 import { patchChecked } from "./patch.js";
@@ -775,6 +776,8 @@ const json = (obj, status = 200) =>
 async function handleSession(request, tenant, env) {
   if (request.method === "GET") {
     const capabilities=sessionCapabilities(tenant.scopes);
+    const inbox=intakeCapability(env,tenant.scopes);
+    if(inbox)capabilities.intake=inbox;
     const captures=captureCapability(env,tenant.scopes);
     if(captures)capabilities.captures=captures;
     const profiles=!tenant.admin && pushConfiguration(env)?.profiles;
@@ -1143,6 +1146,7 @@ async function handle(request, env, ctx, url) {
     const broad = ["admin", "full"].some((scope) => tenant.scopes.includes(scope));
     return listFiles(request, tenant.archive, url, broad ? [""] : filePrefixes(tenant.scopes, "read"));
   }
+  if (url.pathname.startsWith('/v1/intake/')) return intake(request,tenant,env);
   if (url.pathname.startsWith('/v1/captures/')) return captureGateway(request,tenant,env);
   if (url.pathname === '/v1/rows/query') return rowsQuery(request,tenant,env);
   if (url.pathname === '/v1/consumer/config') return consumerConfig(request,tenant,env);

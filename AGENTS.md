@@ -1391,3 +1391,23 @@ Transient UI definitions are validated by `resolveViewDefinition` through the sa
 ## Session Recovery consumer
 
 Profile `session-recovery-v1` grants projected reads of tasks `id`, `status`, `agent_sessions`, `deleted_at` and `hub_at`. Each enrolled host holds an independent device credential in native secure storage. The consumer owns its recovery data and object storage; it receives no backing database, bucket or operator credentials. Task references are protection inputs, never executable commands.
+
+## Verbatim capture inbox
+
+`worker/src/intake.js` provides `POST /v1/intake/<policy>` through explicitly
+configured `CAPTURE_INBOX_POLICIES`. It creates verbatim task/execution rows with
+the existing checked catalog writer and no inference. Its private `_capture_inbox`
+ledger lives in AUTH_DB, outside ordinary row/schema/replica interfaces. Output
+bindings, defaults, calendar, identities and the original source are frozen before
+DATA writes. Acceptance requires verified outputs; retries use the original UUID,
+never overwrite user edits or restore tombstones. Uncertain commits reconcile the
+frozen rows, and a mismatch stays held.
+
+Native devices have only policy-specific `intake:submit`/`intake:read` scopes;
+filing operators enroll separately with `intake:finalize`. Profiles never acquire
+SQL, table, admin or replica permissions from these scopes. A receipt read returns
+only an owned digest/state. New filing requires live full inline task/execution
+source evidence and every target's identity/null tombstone in the configured
+allowlist. Actor and complete reference lists are immutable. Profile revisions
+and current policies are checked before each operation. Deployment enables no
+personal policy or consumer grants by itself.
