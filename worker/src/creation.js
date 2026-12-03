@@ -16,6 +16,28 @@ const policyId=v=>typeof v==='string' && /^[a-z][a-z0-9_-]{0,63}$/.test(v);
 const reply=(error,status)=>Response.json({error},{status});
 const now="strftime('%Y-%m-%dT%H:%M:%fZ','now')";
 
+function singletonIdentity(identity, columns) {
+  if(keys(identity,['encoding','prefix']) && identity.encoding==='prefix-source-v1' && text(identity.prefix)) {
+    return {encoding:identity.encoding,prefix:identity.prefix};
+  }
+  if(!keys(identity,['encoding','hosts','column']) || identity.encoding!=='https-source-v1'
+    || !identifier(identity.column) || !columns.includes(identity.column)
+    || !Array.isArray(identity.hosts) || !identity.hosts.length || identity.hosts.length>32
+    || new Set(identity.hosts).size!==identity.hosts.length
+    || identity.hosts.some(host=>typeof host!=='string' || host.length>253
+      || !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?[.])+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(host)))return null;
+  return {encoding:identity.encoding,hosts:[...identity.hosts].sort(),column:identity.column};
+}
+
+function approvedSourceUrl(source, hosts) {
+  if(!text(source) || !source.startsWith('https://') || /[#\\]/.test(source))return false;
+  try {
+    const url=new URL(source);
+    return url.href===source && url.protocol==='https:' && hosts.includes(url.hostname)
+      && !url.username && !url.password && !url.port && url.pathname!=='/';
+  } catch { return false; }
+}
+
 export async function creationPolicies(env) {
   if(!env.ROW_CREATION_POLICIES)return [];
   let values;try{values=JSON.parse(env.ROW_CREATION_POLICIES);}catch{return [];}
@@ -25,16 +47,17 @@ export async function creationPolicies(env) {
     const singleton=v?.occurrenceType==='none';
     const fields=['namespace','sourceKind','occurrenceType','table','columns','origin'];
     if(singleton)fields.push('identity');
+    const identity=singleton && Array.isArray(v.columns) ? singletonIdentity(v.identity,v.columns) : null;
     if(!policyId(id) || !keys(v,fields)
       || typeof v.namespace!=='string' || !uuid.test(v.namespace) || !text(v.sourceKind) || !['integer','string','none'].includes(v.occurrenceType)
-      || (singleton && (!keys(v.identity,['encoding','prefix']) || v.identity.encoding!=='prefix-source-v1' || !text(v.identity.prefix)))
+      || (singleton && !identity)
       || !ordinary(v.table) || !Array.isArray(v.columns) || !v.columns.length || v.columns.length>64
       || v.columns.some(c=>!identifier(c)||forbidden.has(c.toLowerCase())) || new Set(v.columns).size!==v.columns.length
       || !keys(v.origin,['kind','table','relation']) || !(typeof v.origin.kind==='string' && /^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(v.origin.kind))
       || (v.origin.table!==null && !ordinary(v.origin.table)) || !text(v.origin.relation))return [];
     const config={namespace:v.namespace,sourceKind:v.sourceKind,occurrenceType:v.occurrenceType,table:v.table,
       columns:[...v.columns].sort(),origin:{kind:v.origin.kind,table:v.origin.table,relation:v.origin.relation}};
-    if(singleton)config.identity={encoding:v.identity.encoding,prefix:v.identity.prefix};
+    if(singleton)config.identity=identity;
     out.push({id,revision:await sha256hex(JSON.stringify(config)),config});
   }
   return out;
@@ -46,6 +69,9 @@ export async function creationCapability(env,scopes) {
   return policies.length?{protocol:'atomic-origin-v1',policies}:null;
 }
 export async function creationId(policy,sourceId,occurrenceKey) {
+  if(policy.identity?.encoding==='https-source-v1') {
+    return approvedSourceUrl(sourceId,policy.identity.hosts) ? sourceId : null;
+  }
   const namespace=Uint8Array.from(policy.namespace.replaceAll('-','').match(/../g).map(b=>parseInt(b,16)));
   const name=bytes(policy.occurrenceType==='none'
     ? policy.identity.prefix+sourceId
@@ -109,6 +135,8 @@ export async function handleCreation(request,tenant,env) {
     || !text(body.target.id) || !object(body.values) || Object.keys(body.values).some(c=>!p.columns.includes(c))
     || Object.values(body.values).some(v=>(v!==null && !['string','number','boolean'].includes(typeof v)) || (typeof v==='number' && !Number.isFinite(v)))
     || (p.occurrenceType!=='none' && (p.occurrenceType==='integer'?!Number.isSafeInteger(body.occurrenceKey):!text(body.occurrenceKey))))return reply('invalid_creation',400);
+  if(p.identity?.encoding==='https-source-v1'
+    && (body.target.kind!=='generated' || body.values[p.identity.column]!==body.sourceId))return reply('invalid_creation',400);
   if(body.target.kind==='generated' && body.target.id!==await creationId(p,body.sourceId,body.occurrenceKey))return reply('invalid_creation',400);
   const db=queryBudget(tenant.db,750),view=checkedReads(db),id=body.target.id;
   try {

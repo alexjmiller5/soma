@@ -1359,6 +1359,14 @@ Singleton creation policies can use `occurrenceType: "none"` and the generic
 `prefix-source-v1` identity encoding. Such requests omit `occurrenceKey`;
 recurring policy encodings and revisions remain unchanged. Prefixes and
 source registries are deployment state, never consumer-specific constants.
+A singleton `https-source-v1` identity uses the exact approved-host HTTPS source
+URL for both the generated ID and its configured URL field. Configure its
+identity with encoding, hosts (exact lowercase DNS hostnames) and column (a
+permitted destination field). The consumer normalizes URLs before submission.
+The service accepts serialized URLs with a non-root path and no explicit port,
+credentials or fragment. It does not fetch URLs. Adoption and arbitrary row IDs
+are unavailable for this encoding. The host set and URL column participate in
+the policy revision.
 
 
 Transferable extension queries use canonical `prepareReadPlan` and the same view

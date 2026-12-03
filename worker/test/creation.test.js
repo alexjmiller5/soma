@@ -318,3 +318,28 @@ test('identity policy changes revoke old grants and invalid encodings fail close
  expect(await creationPolicies({ROW_CREATION_POLICIES:JSON.stringify({fixture:bad})})).toEqual([]);
  }
 });
+
+test('URL identity creation preserves the source ID with no arbitrary insert or adoption', async()=>{
+ const {env,request}=await setup();
+ const url='https://media.example/episodes/one?a=2&b=3';
+ env.DB.db.exec("ALTER TABLE items ADD COLUMN url TEXT; INSERT INTO catalog_properties(id,tbl,col,type,required) VALUES('item-url','items','url','url',1);");
+ const configured={...singleton,columns:['title','url'],identity:{encoding:'https-source-v1',hosts:['media.example'],column:'url'}};
+ env.ROW_CREATION_POLICIES=JSON.stringify({fixture:configured});
+ const [p]=await creationPolicies(env);expect(p).toBeDefined();
+ const policy={id:p.id,revision:p.revision};
+ const {token}=await (await request('fixture-operator','/v1/tokens/create',{name:'url-creator',scopes:`rows:create:${p.id}:${p.revision}`})).json();
+ const input={policy,sourceId:url,target:{kind:'generated',id:url},updatedAt:T,values:{title:'episode',url}};
+ for(const malformed of [
+  {...input,target:{kind:'adopted',id:url}},
+  {...input,target:{kind:'generated',id:'arbitrary'}},
+  {...input,values:{title:'episode',url:'https://media.example/other'}},
+  ...['https://media.example.evil/path','https://user@media.example/path','https://media.example/path#fragment','https://media.example:8443/path'].map(u=>({...input,sourceId:u,target:{kind:'generated',id:u},values:{title:'episode',url:u}})),
+ ])expect((await request(token,'/v1/rows/create',malformed)).status).toBe(400);
+ expect((await request(token,'/v1/rows/create',input)).status).toBe(200);
+ expect(env.DB.db.query('SELECT id,url FROM items').all()).toEqual([{id:url,url}]);
+ const before=snapshot(env.DB);
+ const retry=await request(token,'/v1/rows/create',{...input,values:{...input.values,title:'changed'}});
+ expect((await retry.json()).kind).toBe('existing');
+ expect(snapshot(env.DB)).toEqual(before);
+ expect((await request(token,'/v1/rows/insert',{table:'items',columns:['id','title'],rows:[{id:'other',title:'no'}]})).status).toBe(403);
+});
