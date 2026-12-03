@@ -52,7 +52,7 @@ The existing operator HTTP interface avoids a separate CLI installation step.
   original actor, digest and complete references. Reject missing source evidence.
 - [x] Write import/export conflict tests before the administrative migration
   interface. Require explicit caller mapping and complete source evidence.
-- [ ] Prove import changes no business rows and no general credential can forge
+- [x] Prove import changes no business rows and no general credential can forge
   private receipts. Run full checks and CI; document current public interfaces.
 
 ## 3. Runtime integration

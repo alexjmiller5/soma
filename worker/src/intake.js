@@ -237,7 +237,7 @@ export async function intake(request,tenant,env){
   const plan=await planFor(policy,id,input),digest=await sha256hex(input.raw_text);
   await tenant.authDb.prepare('INSERT INTO _capture_inbox(policy,capture_id,client_subject,source_digest,payload,plan) VALUES(?,?,?,?,?,?) ON CONFLICT(policy,capture_id) DO NOTHING').bind(id,input.capture_id,await subject(tenant.hash),digest,payload,JSON.stringify(plan)).run();
   const saved=await tenant.authDb.prepare('SELECT * FROM _capture_inbox WHERE policy=? AND capture_id=?').bind(id,input.capture_id).first();
-  if(!saved||saved.client_subject!==await subject(tenant.hash)||saved.payload!==payload)return reply({error:'capture conflict'},409);
+  if(!saved||saved.client_subject!==await subject(tenant.hash)||!same(JSON.parse(saved.payload),JSON.parse(payload)))return reply({error:'capture conflict'},409);
   if(!saved.complete){await deliver(tenant,JSON.parse(saved.plan));await tenant.authDb.prepare('UPDATE _capture_inbox SET complete=1 WHERE policy=? AND capture_id=? AND client_subject=?').bind(id,input.capture_id,await subject(tenant.hash)).run();}
   return reply({status:'accepted',capture_id:input.capture_id,call_id:`intake:${id}:${input.capture_id}`});
  }catch{return reply({error:'capture unavailable; retry the same capture identity'},503);}

@@ -24,7 +24,7 @@ async function setup(){
  for(const [table,cols] of Object.entries({work_items:['label','details','dispatch','status'],capture_logs:['input','surface','target','result']}))
   for(const col of cols)db.db.query('INSERT INTO catalog_properties(id,tbl,col,type,required) VALUES(?,?,?,?,?)').run(table+col,table,col,'text',Number(['label','details','input','target'].includes(col)));
  await ensureAuthReady(authDb);
- for(const [token,scopes] of [['capture-secret',['intake:submit:fixture','intake:read:fixture']],['other-secret',['intake:submit:fixture','intake:read:fixture']],['operator-secret',['intake:finalize:fixture']],['reader-secret',['intake:read:fixture']]])
+ for(const [token,scopes] of [['capture-secret',['intake:submit:fixture','intake:read:fixture']],['other-secret',['intake:submit:fixture','intake:read:fixture']],['operator-secret',['intake:finalize:fixture']],['reader-secret',['intake:read:fixture']],['full-secret',['full']]])
   await authDb.prepare('INSERT INTO _tokens(hash,name,scopes) VALUES(?,?,?)').bind(await hashToken(token),token,scopes.join(',')).run();
  const env={DB:db,AUTH_DB:authDb,HUB_TOKEN:'root-secret',CAPTURE_INBOX_POLICIES:JSON.stringify({fixture:policy})};
  const call=(body,token='capture-secret',path='/v1/intake/fixture')=>worker.fetch(new Request('https://hub.test'+path,{method:'POST',headers:{Authorization:'Bearer '+token},body:JSON.stringify(body)}),env,{waitUntil(){}});
@@ -153,6 +153,7 @@ test('administrative export excludes credential hashes; import preserves receipt
 test('migration refuses devices, unknown owners, incomplete journals and conflicts without partial import',async()=>{
  const {call,authDb}=await setup();await call(input);
  const path='/v1/intake/fixture/migrate';expect((await call({action:'export'},'capture-secret',path)).status).toBe(403);
+ expect((await call({action:'export'},'full-secret',path)).status).toBe(403);
  const {records}=await (await call({action:'export'},'root-secret',path)).json();
  expect((await call({action:'import',records:[{...records[0],client_subject:'a'.repeat(64)}]},'root-secret',path)).status).toBe(422);
  expect((await call({action:'import',records:[{...records[0],complete:false}]},'root-secret',path)).status).toBe(422);
@@ -222,5 +223,14 @@ test('migration conflicts leave an entire batch unchanged and exports paginate w
  const newRecord={...next.records[0],client_subject:null};const conflict=structuredClone(record);conflict.plan.rows[0].row.id='conflicting-output';
  expect((await target.call({action:'import',records:[newRecord,conflict]},'root-secret',path)).status).toBe(409);
  expect(target.authDb.db.query('SELECT count(*) n FROM _capture_inbox').get().n).toBe(1);
+ expect(target.db.db.query('SELECT count(*) n FROM work_items').get().n).toBe(0);
+});
+
+test('an explicitly bound imported capture retries identically despite payload JSON key order',async()=>{
+ const source=await setup();await source.call(input);const path='/v1/intake/fixture/migrate';
+ const {records}=await (await source.call({action:'export'},'root-secret',path)).json();
+ const target=await setup();const record=records[0];record.payload={source:record.payload.source,raw_text:record.payload.raw_text,capture_id:record.capture_id};
+ expect((await target.call({action:'import',records:[record]},'root-secret',path)).status).toBe(200);
+ expect((await target.call(input)).status).toBe(200);
  expect(target.db.db.query('SELECT count(*) n FROM work_items').get().n).toBe(0);
 });
