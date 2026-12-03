@@ -15,6 +15,7 @@ import {intake,intakeCapability,intakeSubject} from './intake.js';
 import {rowsQuery} from './rows-query.js';
 import {consumerConfig, catalogProjection} from './consumer-config.js';
 import { patchChecked } from "./patch.js";
+import { editAuditWriter } from "./edit-audit.js";
 import { PURGES, applyPurges, markersFor, purgeIndex, uncovered } from "./purge.js";
 import { deriveRows, deriveStale, sweep } from "./derive.js";
 import { ident, qident, sha256hex, validatePush, validEditTimestamp } from "./validate.js";
@@ -96,7 +97,7 @@ async function resolveTenant(request, env, ctx) {
   }
   if (!token || !env.HUB_TOKEN) return null;
   if (tokensMatch(token, env.HUB_TOKEN)) {
-    return { db: env.DB, authDb: env.AUTH_DB, archive: env.ARCHIVE, scopes: ["admin"], name: "admin", admin: true, governance:null };
+    return { db: env.DB, authDb: env.AUTH_DB, archive: env.ARCHIVE, scopes: ["admin"], name: "admin", admin: true, governance:null, hash:env.EDIT_AUDIT_KEYS===undefined ? undefined : await hashToken(token) };
   }
   if (!env.AUTH_DB) return null;
   const preview=governanceOperation(request)?.preview;
@@ -126,7 +127,8 @@ async function resolveTenant(request, env, ctx) {
   const governance=row.enrollment_profile || hasCreationScope(row.scopes.split(",")) ? null
     : authority === undefined ? await readGovernanceAuthority(env.AUTH_DB,hash) : governanceAuthority(authority);
   const enrollmentProfile=row.enrollment_profile ? {id:row.enrollment_profile,revision:row.enrollment_revision} : null;
-  return { db: env.DB, authDb: env.AUTH_DB, archive: env.ARCHIVE, scopes: row.scopes.split(","), name: row.name, hash, admin: false, governance, enrollmentProfile };
+  const auditLabel=row.label ?? (row.name.startsWith("device:") ? "Enrolled device" : row.name);
+  return { db: env.DB, authDb: env.AUTH_DB, archive: env.ARCHIVE, scopes: row.scopes.split(","), name: row.name, hash, admin: false, governance, enrollmentProfile, auditLabel };
 }
 
 // Decode exactly once and reject ambiguous separators/escape sequences. The same
@@ -628,13 +630,13 @@ const ROUTES = {
     // The hub logs its own event for an accepted edit; a marker that covers
     // the row removes it again, old value included.
     if (!policy && table !== PURGES && accepted.length) {
-      await applyPurges(db, markersFor(purged, table, accepted.map((row) => row.id)));
+      await applyPurges(db, markersFor(purged, table, accepted.map((row) => row.id)),env);
     }
     if (table === PURGES && accepted.length) {
       const { results } = await db
         .prepare(`SELECT * FROM ${PURGES} WHERE id IN (SELECT value FROM json_each(?))`)
         .bind(JSON.stringify(accepted.map((row) => row.id))).all();
-      await applyPurges(db, results ?? []);
+      await applyPurges(db, results ?? [],env);
     }
     // Ambiguous history rolls back the entire request, including rows filtered
     // by the timestamp gate, and supplies no committed arrival cursor.
@@ -655,15 +657,15 @@ const ROUTES = {
     return { upserted: accepted.length, rejected, hub_at: hubAt };
   },
 
-  "/v1/rows/patch": async (body, db, env, ctx, policy) => {
-    const receipt=await patchChecked(db,body,policy);
+  "/v1/rows/patch": async (body, db, env, ctx, policy, tenant) => {
+    const receipt=await patchChecked(db,body,policy,tenant ? await editAuditWriter(env,tenant) : null);
     if (!(receipt instanceof Response) && !policy && ctx && env) {
       ctx.waitUntil(logDerive(deriveStale(queryBudget(db,200),env,body.table,[{id:body.id}])));
     }
     return receipt;
   },
 
-  "/v1/rows/insert": async (body, db, env, ctx, policy) => {
+  "/v1/rows/insert": async (body, db, env, ctx, policy, tenant) => {
     if (!body || Object.hasOwn(body, "history")) return json({error:"history attachments are not supported by rows/insert"},400);
     if (!Array.isArray(body.columns) || !body.columns.includes("id") || !Array.isArray(body.rows)) {
       return json({error:"rows/insert requires columns including id and a rows list"},400);
@@ -675,7 +677,7 @@ const ROUTES = {
     const table = ident(body.table), columns = body.columns.map(ident);
     const rows = body.rows.map(row=>Object.fromEntries(columns.filter(col=>Object.hasOwn(row,col)).map(col=>[col,row[col]])));
     const stamping = await hasHubAt(db,table);
-    const out = await pushChecked(db,table,rows,(t,c,s)=>upsertSql(t,c,s,true),stamping,[],true,policy);
+    const out = await pushChecked(db,table,rows,(t,c,s)=>upsertSql(t,c,s,true),stamping,[],true,policy,tenant ? await editAuditWriter(env,tenant) : null);
     // A narrow insert leaves derived columns unwritten; the hub fills them as for any insert.
     if (table !== "provenance" && out.accepted.length && ctx && env) ctx.waitUntil(logDerive(deriveStale(queryBudget(db,200),env,table,out.accepted)));
     return {inserted:out.accepted.map(row=>row.id),existing:out.existing ?? [],rejected:out.rejected};
@@ -1180,7 +1182,8 @@ async function handle(request, env, ctx, url) {
         return out instanceof Response ? out : json(out);
       }
       if (url.pathname === '/v1/rows/patch') {
-        const out=await patchChecked(tenant.db,body,scopedPatchTable);
+        assertGenericBody(body);
+        const out=await patchChecked(tenant.db,body,scopedPatchTable,await editAuditWriter(env,tenant));
         return out instanceof Response ? out : json(out);
       }
       if (!Array.isArray(body.columns) || !body.columns.includes('id') || !Array.isArray(body.rows)) {
@@ -1190,7 +1193,7 @@ async function handle(request, env, ctx, url) {
       const policy = body.table === 'provenance' ? edgePolicy(body.rows)
         : url.pathname === '/v1/rows/insert' ? scopedInsertTable(body.columns) : scopedTable;
       await policy(tenant.db,body.table,true,body.rows.map(row=>row?.id));
-      const out = await ROUTES[url.pathname](body,tenant.db,env,ctx,policy);
+      const out = await ROUTES[url.pathname](body,tenant.db,env,ctx,policy,tenant);
       return out instanceof Response ? out : json(scopedResult(out));
     }
     if (url.pathname.startsWith("/v1/files/")) {
@@ -1266,7 +1269,7 @@ async function handle(request, env, ctx, url) {
     await (REPLICA_READS.has(url.pathname) ? readReady(tenant.db) : ready(tenant.db));
     const body=await request.json();
     assertGenericBody(body);
-    const out = await ROUTES[url.pathname](body, tenant.db, env, ctx);
+    const out = await ROUTES[url.pathname](body, tenant.db, env, ctx, null, tenant);
     return out instanceof Response ? out : json(out);
   } catch (e) {
     if (e instanceof ScopeDenied) return json({error:"insufficient scope"},403);

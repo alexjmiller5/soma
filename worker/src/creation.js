@@ -3,6 +3,7 @@ import { checkedReads, prepareChecked, readGuards, enforcedRules, queryBudget } 
 import { qident, sha256hex, validEditTimestamp, validatePush } from './validate.js';
 import { scopedTable, scopedOrigin, ScopeDenied } from './scopes.js';
 import { markChanged } from './changes.js';
+import { editAuditWriter } from './edit-audit.js';
 
 const object=v=>v!==null && typeof v==='object' && !Array.isArray(v);
 const keys=(v,names)=>object(v) && Object.keys(v).sort().join(',')===[...names].sort().join(',');
@@ -110,7 +111,7 @@ async function plan(db,view,table,row,exact=false) {
   // A trusted-looking trigger must not suppress creation without a receipt.
   const assertion=db.prepare(`SELECT CASE WHEN EXISTS (SELECT 1 FROM ${qident(table)} WHERE id=? AND updated_at=?)
     THEN 1 ELSE abs(-9223372036854775808) END AS life_write_conflict`).bind(row.id,row.updated_at);
-  return {...prepared,assertion};
+  return {...prepared,assertion,transitions};
 }
 
 export async function handleCreation(request,tenant,env) {
@@ -168,6 +169,7 @@ export async function handleCreation(request,tenant,env) {
       return /INT/i.test(type) || !/CHAR|CLOB|TEXT/i.test(type);
     }))return reply('creation_unavailable',503);
     if(await view.prepare('SELECT id FROM provenance WHERE id=?').bind(originId).first())return reply('creation_rejected',422);
+    const audit=await editAuditWriter(env,tenant);
     // Guard complete trigger/schema topology before any validation/default work.
     await view.prepare("SELECT name,sql FROM sqlite_master WHERE type IN ('table','trigger') AND name NOT LIKE '_cf_%' AND name NOT GLOB '_life_write_*' ORDER BY name").all();
     const stamp=new Date().toISOString();
@@ -175,7 +177,8 @@ export async function handleCreation(request,tenant,env) {
     const origin=await plan(db,view,'provenance',{id:originId,from_kind:p.origin.kind,from_ref:body.sourceId,to_kind:p.table,to_ref:id,field:null,
       rel:p.origin.relation,asserted_by:p.namespace,updated_at:stamp,deleted_at:null},true);
     const guards=readGuards(db,view.reads),begin=[...guards,...target.begin,...origin.begin];
-    const receipts=await db.batch([...begin,...target.statements,...origin.statements,target.assertion,origin.assertion,...origin.end,...target.end]);
+    const auditStatements=audit ? await audit(db,p.table,target.transitions,[{id,...body.values}],'create') : [];
+    const receipts=await db.batch([...begin,...target.statements,...origin.statements,target.assertion,origin.assertion,...auditStatements,...origin.end,...target.end]);
     const created=receipts[begin.length]?.results?.[0];
     if(!created || created.id!==id)throw new Error('creation_unavailable');
     markChanged([p.table,'provenance']);

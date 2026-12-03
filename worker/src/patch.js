@@ -9,9 +9,12 @@ const now = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
 
 /** One existing-row mutation with a client revision and transactional read guards.
  * Receipts come from the committing batch, never a later unguarded row read. */
-export async function patchChecked(db, body, policy = null) {
-  const plan=await preparePatch(db,body,policy);
-  return plan instanceof Response ? plan : commitPreparedPatch(plan);
+export async function patchChecked(db, body, policy = null, audit = null) {
+  const operationId=audit ? crypto.randomUUID() : null;
+  const plan=await preparePatch(db,body,policy,{operationId});
+  if(plan instanceof Response)return plan;
+  const after=audit ? await audit(plan.db,plan.table,plan.transitions,[{id:body.id,...body.values}],'patch',operationId) : [];
+  return commitPreparedPatch(plan,{after});
 }
 
 // Planning captures the same read guards for both preview and commit. The

@@ -311,10 +311,10 @@ export function queryBudget(db, maximum) {
 
 const rejectAll = (rows, rule, message) => ({accepted:[],rejected:rows.map(row=>({id:row.id,col:null,rule,message}))});
 
-export async function pushChecked(db, table, rows, upsertSql, stamping, history = [], insertOnly = false, policy = null) {
+export async function pushChecked(db, table, rows, upsertSql, stamping, history = [], insertOnly = false, policy = null, audit = null) {
   // Include rollback-only isolation probes in the same request budget.
   db = queryBudget(db,750);
-  const attempt = (rows, probe=false) => pushAttempt(db,table,rows,upsertSql,stamping,history,probe,insertOnly,policy);
+  const attempt = (rows, probe=false) => pushAttempt(db,table,rows,upsertSql,stamping,history,probe,insertOnly,policy,audit);
   try {
     return history.length ? await pushAtomicHistory(rows,attempt) : await pushGroup(rows,attempt);
   } catch (e) {
@@ -380,7 +380,7 @@ async function pushGroup(rows, attempt) {
   }
 }
 
-async function pushAttempt(db, table, rows, upsertSql, stamping, history, probe, insertOnly, policy) {
+async function pushAttempt(db, table, rows, upsertSql, stamping, history, probe, insertOnly, policy, audit) {
   if (!rows.length) return {accepted:[],rejected:[]};
   const view=checkedReads(db);
   if (policy) await policy(view,table,true,rows.map(row=>row.id));
@@ -403,9 +403,10 @@ async function pushAttempt(db, table, rows, upsertSql, stamping, history, probe,
   const statements=groups.map(({cols,rows})=>db.prepare(upsertSql(table,cols,stamping))
     .bind(JSON.stringify(rows)));
   try {
-    const receipts = await commitChecked(db,view.reads,table,rules,statements,new Date().toISOString(),log,expected,props,transitions,probe);
+    const auditStatements=audit && !probe ? await audit(db,table,transitions,rows,'insert') : [];
+    const receipts = await commitChecked(db,view.reads,table,rules,[...statements,...auditStatements],new Date().toISOString(),log,expected,props,transitions,probe);
     if (insertOnly) {
-      const inserted = new Set(receipts.flatMap(r=>(r.results ?? []).map(row=>row.id)));
+      const inserted = new Set(receipts.slice(0,statements.length).flatMap(r=>(r.results ?? []).map(row=>row.id)));
       // A trigger can suppress an INSERT. Absence of a receipt is not proof
       // that the ID exists, nor permission to acknowledge a creation.
       for (const row of accepted) if (!inserted.has(row.id)) rejected.push({id:row.id,col:null,

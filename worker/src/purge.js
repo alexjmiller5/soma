@@ -6,6 +6,7 @@ import { redactReceipts } from './governance-store.js';
 import {ScopeDenied} from './scopes.js';
 import {purgeChangesets} from './changeset-store.js';
 import {markChanged} from './changes.js';
+import {purgeEditAudit} from './edit-audit.js';
 
 export const PURGES = "purges";
 
@@ -45,7 +46,7 @@ export const markersFor = (index, table, ids) =>
     .map(([col, purged_at]) => ({ tbl: table, row_id: id, col, purged_at })));
 
 // Hard-delete what each live marker covers, stamped at or before purged_at.
-export async function applyPurges(db, markers) {
+export async function applyPurges(db, markers, env) {
   const live = markers.filter((m) => !m.deleted_at);
   if (!live.length) return;
   if(live.some(m=>typeof m.tbl==='string' && /_governance_/i.test(m.tbl)))throw new ScopeDenied();
@@ -63,7 +64,7 @@ export async function applyPurges(db, markers) {
   const hasProposals=await exists(db,'_governance_proposals');
   const hasInvalidations=await exists(db,'_governance_invalidations');
   const hasChangesets=await exists(db,'_governance_changesets');
-  const stmts = [];
+  const stmts = await purgeEditAudit(db,env,live);
   for (const { tbl, row_id, col, purged_at } of live) {
     if(hasChangesets)stmts.push(...purgeChangesets(db,tbl,row_id));
     if(hasInvalidations)stmts.push(db.prepare(`INSERT INTO _governance_invalidations(tbl,row_id,version) VALUES (?,?,?)

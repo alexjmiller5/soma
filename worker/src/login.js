@@ -6,6 +6,7 @@ import {
   authorityStatement,
 } from "./auth.js";
 import {enrollmentProfile} from './enrollment-profile.js';
+import {readEditAudit} from './edit-audit.js';
 import {pushConfiguration,ensurePush,pushEnrollmentStatement} from './apple-push.js';
 
 const HTML_HEADERS = {
@@ -205,6 +206,7 @@ export async function handleLogin(request, env, ctx, url) {
   const identity = await accessIdentity(ctx, env);
   if (!identity)
     return json({ error: "Cloudflare Access login required" }, 403);
+  if (url.pathname === "/login/edit-audit" && request.method === "GET") return readEditAudit(env,url);
   if (url.pathname === "/login" && request.method === "GET") {
     const values = queryValues(url);
     if (!values || !validFingerprint(values.key) || !validLabel(values.name)) {
