@@ -1259,6 +1259,7 @@ storage credentials never leave this service.
 |---|---|
 | Flighty Sync | `raw/flighty/` |
 | Page Archiver | `captures/pages/` |
+| Public Event Archiver pilot | `captures/event-pilot/` |
 | Screentime Dashboard | `raw/screentime/` |
 | Music Sync | `raw/spotify-pull/`, `raw/spotify-capture/` |
 | People Sync | `photos/people/`, `photos/records/`, `profiles/` |
@@ -1280,10 +1281,12 @@ consumer reads them, never in this repo.
 | Media Center poller | profile `media-center-poller-v2` (46 exact grants: column reads, `feed_since` patches, item writes with `provenance:create:<table>`; definition in media-center `docs/poller-profile.json`) | Media Center ENV `SOMA_HUB_TOKEN` (Modal secret) |
 | Media Center capture worker | profile `media-center-capture-v1`, separate from the poller. Nine projected podcast reads, four field patches, and one revision-bound HTTPS URL create policy. No whole-table write or replica access. | Media Center capture worker only, via its own scoped enrollment |
 | Media Center apps | profile `media-center`, one enrollment per device | device Keychain |
+| Public Event Archiver pilot | profile `public-event-archiver-v1` (read `public_event_archive_sources` and `public_event_page_captures`, write `public_event_page_captures`, read/write `captures/event-pilot/`, consume only the isolated public-event subscription) | isolated consumer Keychain |
 | Music Sync | profile `music-sync-writer-v1` (broad read/write: catalog, derive, `provenance`) | Music Sync ENV `SOMA_HUB_TOKEN` (Modal secret) |
 | Screentime Dashboard | profile `screentime-dashboard-archive-v1` | Screentime Dashboard ENV `SOMA_HUB_TOKEN` (Worker secret) |
 | Synapse | profile `synapse-workspace-v2` (158 exact grants: whole-table reads of the tables whose rows it reads, column and `catalog:read` grants for its prompt columns (catalog projection), source notes/execution and saved-target identity/revision/tombstone field reads for filing verification, `tables:write` on its 12 capture/log tables, `raw/synapse-executions/` files; grant rationale in synapse AGENTS.md), enrolled headless with `soma login --profile ... --start/--claim` | `synapse-state` workspace `default`, copy in Synapse ENV `SOMA_HUB_TOKEN` |
 | Reflex | profile `reflex-v2` | Reflex ENV |
+| Shared Album Reminders scoped creation | profile `shared-album-reminders-v2` (exact successor create policy; projected task reads of `id,deleted_at,due_date,hub_at,title`) | consumer's native Keychain |
 | Agent Dispatch | profiles `agent-dispatch-v1` (task/subscription access) and `agent-dispatch-v2` (same access plus exactly `streams:read:location`); both carry `subscriptions:consume` on its `tasks.dispatch` subscription, `tables:read:tasks` as subscription consumers require, column reads `id,updated_at,hub_at,dispatch,notes` and patches of `dispatch,notes`; enrolled headless with `soma login --profile ... --start/--claim` | the always-on Mac's login Keychain |
 | Birthdays, Circle, Strava Sync | profiles `birthdays-reader-v1`, `birthdays-editor-v1`, `circle-reader`, `strava-sync-v1` | each app's own storage |
 | Circle push server | profile `circle-push-v1` (21 exact read-only grants for the two location streams and projected arrival reminders, hangouts, people and person locations) | Circle's native secure storage |
