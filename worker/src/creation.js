@@ -177,7 +177,7 @@ export async function handleCreation(request,tenant,env) {
     const origin=await plan(db,view,'provenance',{id:originId,from_kind:p.origin.kind,from_ref:body.sourceId,to_kind:p.table,to_ref:id,field:null,
       rel:p.origin.relation,asserted_by:p.namespace,updated_at:stamp,deleted_at:null},true);
     const guards=readGuards(db,view.reads),begin=[...guards,...target.begin,...origin.begin];
-    const auditStatements=audit ? await audit(db,p.table,target.transitions,[{id,...body.values}],'create') : [];
+    const auditStatements=audit ? await audit.direct(db,p.table,target.transitions,[{id,...body.values}],'create') : [];
     const receipts=await db.batch([...begin,...target.statements,...origin.statements,target.assertion,origin.assertion,...auditStatements,...origin.end,...target.end]);
     const created=receipts[begin.length]?.results?.[0];
     if(!created || created.id!==id)throw new Error('creation_unavailable');

@@ -13,7 +13,7 @@ export async function patchChecked(db, body, policy = null, audit = null) {
   const operationId=audit ? crypto.randomUUID() : null;
   const plan=await preparePatch(db,body,policy,{operationId});
   if(plan instanceof Response)return plan;
-  const after=audit ? await audit(plan.db,plan.table,plan.transitions,[{id:body.id,...body.values}],'patch',operationId) : [];
+  const after=audit ? await audit.direct(plan.db,plan.table,plan.transitions,[{id:body.id,...body.values}],'patch',operationId) : [];
   return commitPreparedPatch(plan,{after});
 }
 

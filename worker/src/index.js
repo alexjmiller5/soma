@@ -614,7 +614,7 @@ const ROUTES = {
     return pullPage(body, results ?? [], includeId);
   },
 
-  "/v1/rows/push": async (body, db, env, ctx, policy) => {
+  "/v1/rows/push": async (body, db, env, ctx, policy, tenant) => {
     const table = ident(body.table); // before any SQL is built from it
     const columns = body.columns.map(ident);
     // The same sparse payload must reach validation and SQL: unlisted keys
@@ -624,9 +624,18 @@ const ROUTES = {
       columns.filter((col) => Object.hasOwn(row, col)).map((col) => [col, row[col]])
     )));
     const stamping = await hasHubAt(db, table);
+    const ordinary=table!==PURGES && !/^(?:_|catalog_|history$|provenance$)/i.test(table);
+    let writer;
+    const audit=tenant && ordinary && env.EDIT_AUDIT_KEYS!==undefined ? {
+      async sync(target,transitions) {
+        if (!transitions.length) return [];
+        writer ??= editAuditWriter(env,tenant);
+        return (await writer).sync(target,transitions);
+      },
+    } : null;
     const { accepted, rejected } = await pushChecked(db, table,
       rows.filter(row => validEditTimestamp(row.updated_at)), upsertSql, stamping,
-      uncovered(purged, "history", body.history ?? []), false, policy);
+      uncovered(purged, "history", body.history ?? []), false, policy, audit);
     // The hub logs its own event for an accepted edit; a marker that covers
     // the row removes it again, old value included.
     if (!policy && table !== PURGES && accepted.length) {

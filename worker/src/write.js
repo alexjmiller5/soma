@@ -273,17 +273,48 @@ export async function prepareChecked(db, table, rules, statements, now, history 
   return {begin:[...begin,...log.begin],statements,checks,end:[...log.end,...end]};
 }
 
-// A trusted service can compose prepared table plans into ONE batch. Preparing
-// a plan never executes its statements; every participating read guard belongs
-// before all plan setup and mutations. Ordinary single-table callers retain the
-// same execution path and expose receipts only after the whole batch commits.
-export async function commitChecked(db, reads, table, rules, statements, now, history = null, expected = [], props = [], transitions = [], probe = false) {
+// Pre-encrypted candidates are consumed at the exact SQLite-transition event,
+// not after the last revision of a row. Both helper tables and receipts roll
+// back with the checked batch. A stale or suppressed write fires no hook.
+function prepareSyncAudit(db, table, records) {
+  if (!records.length) return {begin:[],end:[]};
+  const name='_life_write_audit_'+crypto.randomUUID().replaceAll('-','');
+  const pending=qident(name);
+  const chunks=jsonChunks(records);
+  if (!chunks) throw new Error('life_write_budget');
+  const begin=[db.prepare(`CREATE TABLE ${pending} (
+    row_id, revision TEXT, id TEXT, key_id TEXT, row_tag TEXT, iv TEXT, ciphertext TEXT,
+    PRIMARY KEY(row_id,revision)
+  )`)];
+  for(const chunk of chunks) begin.push(db.prepare(`INSERT INTO ${pending}
+    SELECT json_extract(value,'$.rowId'),json_extract(value,'$.revision'),json_extract(value,'$.id'),
+      json_extract(value,'$.keyId'),json_extract(value,'$.rowTag'),json_extract(value,'$.iv'),json_extract(value,'$.ciphertext')
+    FROM json_each(?)`).bind(chunk));
+  const end=[];
+  for(const event of ['INSERT','UPDATE']) {
+    const trigger=qident(name+'_'+event.toLowerCase());
+    begin.push(db.prepare(`CREATE TRIGGER ${trigger} AFTER ${event} ON ${qident(table)} BEGIN
+      INSERT INTO _governance_edit_audit(id,key_id,row_tag,iv,ciphertext)
+        SELECT id,key_id,row_tag,iv,ciphertext FROM ${pending}
+        WHERE row_id IS NEW.id COLLATE BINARY AND revision=NEW.updated_at;
+      DELETE FROM ${pending} WHERE row_id IS NEW.id COLLATE BINARY AND revision=NEW.updated_at;
+    END`));
+    end.push(db.prepare(`DROP TRIGGER ${trigger}`));
+  }
+  end.push(db.prepare(`DROP TABLE ${pending}`));
+  return {begin,end};
+}
+
+// Every participating read guard runs before the plan setup and mutations.
+export async function commitChecked(db, reads, table, rules, statements, now, history = null, expected = [], props = [], transitions = [], probe = false, syncAudit = []) {
   const guards=readGuards(db,reads);
   const plan=await prepareChecked(db,table,rules,statements,now,history,expected,props,transitions,probe);
+  const capture=prepareSyncAudit(db,table,syncAudit);
+  const offset=guards.length+plan.begin.length+capture.begin.length;
   try {
-    const result = await db.batch([...guards,...plan.begin,...plan.statements,...plan.end]);
+    const result = await db.batch([...guards,...plan.begin,...capture.begin,...plan.statements,...capture.end,...plan.end]);
     if (!probe && transitions.length) markChanged([table]);
-    return result.slice(guards.length+plan.begin.length,guards.length+plan.begin.length+plan.statements.length);
+    return result.slice(offset,offset+plan.statements.length);
   }
   catch (e) {
     if (probe && String(e).includes('life_probe_complete')) return;
@@ -403,8 +434,9 @@ async function pushAttempt(db, table, rows, upsertSql, stamping, history, probe,
   const statements=groups.map(({cols,rows})=>db.prepare(upsertSql(table,cols,stamping))
     .bind(JSON.stringify(rows)));
   try {
-    const auditStatements=audit && !probe ? await audit(db,table,transitions,rows,'insert') : [];
-    const receipts = await commitChecked(db,view.reads,table,rules,[...statements,...auditStatements],new Date().toISOString(),log,expected,props,transitions,probe);
+    const auditStatements=audit && !probe && insertOnly ? await audit.direct(db,table,transitions,rows,'insert') : [];
+    const syncAudit=audit && !probe && !insertOnly ? await audit.sync(table,transitions) : [];
+    const receipts = await commitChecked(db,view.reads,table,rules,[...statements,...auditStatements],new Date().toISOString(),log,expected,props,transitions,probe,syncAudit);
     if (insertOnly) {
       const inserted = new Set(receipts.slice(0,statements.length).flatMap(r=>(r.results ?? []).map(row=>row.id)));
       // A trigger can suppress an INSERT. Absence of a receipt is not proof

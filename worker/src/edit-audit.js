@@ -77,11 +77,12 @@ export async function editAuditWriter(env,tenant) {
   }
   const actor=await credentialId(tenant.authDb,tenant.hash);
   const key=ring.keys.get(ring.active);
-  return async (db,table,transitions,input,type,operationId=null)=>{
+  const seal=async (table,transitions,input,type,operationId=null)=>{
     const writable=new Map(input.map(row=>[row.id,Object.keys(row)]));
-    const out=[];
-    for (const {before,after} of transitions) {
-      const columns=(writable.get(after.id) ?? []).filter(col=>!ignoredFields.has(col) &&
+    const records=[];
+    for (const {before,after,touched} of transitions) {
+      const supplied=type==='sync-upload' ? touched : writable.get(after.id) ?? [];
+      const columns=supplied.filter(col=>(!ignoredFields.has(col) || type==='sync-upload' && col==='deleted_at') &&
         (before ? !Object.is(before[col],after[col]) : after[col]!=null)).sort();
       if (type==='patch' && !columns.length) continue;
       const id=crypto.randomUUID();
@@ -91,11 +92,18 @@ export async function editAuditWriter(env,tenant) {
         updatedAt:after.updated_at,recordedAt:new Date().toISOString(),
         ...(operationId ? {historyOperation:operationId} : {})};
       const ciphertext=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:associated(id,ring.active,rowTag)},key.cipher,bytes(receipt));
-      out.push(db.prepare(`INSERT INTO _governance_edit_audit(id,key_id,row_tag,iv,ciphertext)
-        SELECT ?,?,?,?,? WHERE EXISTS (SELECT 1 FROM ${qident(table)} WHERE id=? AND updated_at=?)`)
-        .bind(id,ring.active,rowTag,b64(iv),b64(new Uint8Array(ciphertext)),after.id,after.updated_at));
+      records.push({id,rowId:after.id,revision:after.updated_at,keyId:ring.active,rowTag,iv:b64(iv),ciphertext:b64(new Uint8Array(ciphertext))});
     }
-    return out;
+    return records;
+  };
+  return {
+    sync:(table,transitions)=>seal(table,transitions,[],'sync-upload'),
+    direct:async (db,table,transitions,input,type,operationId=null)=>{
+      const records=await seal(table,transitions,input,type,operationId);
+      return records.map(r=>db.prepare(`INSERT INTO _governance_edit_audit(id,key_id,row_tag,iv,ciphertext)
+        SELECT ?,?,?,?,? WHERE EXISTS (SELECT 1 FROM ${qident(table)} WHERE id=? AND updated_at=?)`)
+        .bind(r.id,r.keyId,r.rowTag,r.iv,r.ciphertext,r.rowId,r.revision));
+    },
   };
 }
 

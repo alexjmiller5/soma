@@ -127,3 +127,57 @@ test('policy-bound direct creation records the original writer and does not attr
   const {receipts}=await (await owner()).json();
   expect(receipts).toEqual([expect.objectContaining({type:'create',columns:['title'],rowId:id})]);
 });
+
+test('sync uploader receipts distinguish committed revisions from stale acknowledgments',async()=>{
+  const {DB,request,owner,mint}=fixture();
+  const uploader=await mint('replica-uploader');
+  const other=await mint('replay-uploader');
+  const first='2026-01-02T00:00:00.000Z',second='2026-01-03T00:00:00.000Z';
+  const rows=[{id:'existing-record',title:'first',updated_at:first},
+    {id:'existing-record',title:'second',updated_at:second},
+    {id:'new-from-sync',title:'created',updated_at:second}];
+  const body={table:'items',columns:['id','title','updated_at'],rows};
+  expect((await request('/v1/rows/push',body,uploader)).status).toBe(200);
+  expect((await request('/v1/rows/push',body,other)).status).toBe(200);
+  const {receipts}=await (await owner()).json();
+  expect(receipts).toHaveLength(3);
+  expect(receipts.filter(r=>r.rowId==='existing-record').map(r=>r.updatedAt).sort()).toEqual([first,second]);
+  expect(receipts.every(r=>r.type==='sync-upload' && r.credentialLabel==='replica-uploader')).toBe(true);
+  expect(DB.db.query("SELECT count(*) AS n FROM sqlite_master WHERE name GLOB '_life_write_*'").get().n).toBe(0);
+});
+
+test('a sync receipt failure rolls back the entire row batch',async()=>{
+  const {DB,request,owner,insert}=fixture();
+  expect((await insert()).status).toBe(200);
+  let attemptedReceipt=false;
+  const batch=DB.batch.bind(DB);
+  DB.batch=async statements=>{
+    try { return await batch(statements); }
+    catch (error) {
+      attemptedReceipt ||= String(error).includes('fixture receipt failure');
+      throw error;
+    }
+  };
+  const prepare=DB.prepare.bind(DB);
+  DB.prepare=sql=>prepare(sql.startsWith('CREATE TRIGGER "_life_write_audit_')
+    ? sql.replace('DELETE FROM', "SELECT RAISE(ABORT,'fixture receipt failure'); DELETE FROM")
+    : sql);
+  const rows=[{id:'existing-record',title:'attempted update',updated_at:'2026-01-02T00:00:00.000Z'},
+    {id:'new-from-sync',title:'attempted insert',updated_at:stamp}];
+  const body={table:'items',columns:['id','title','updated_at'],rows};
+  expect((await request('/v1/rows/push',body)).status).toBe(500);
+  expect(attemptedReceipt).toBe(true);
+  expect(DB.db.query("SELECT title FROM items WHERE id='existing-record'").get().title).toBe('fixture-before');
+  expect(DB.db.query("SELECT id FROM items WHERE id='new-from-sync'").get()).toBeNull();
+  expect((await (await owner()).json()).receipts).toHaveLength(1);
+  expect(DB.db.query("SELECT count(*) AS n FROM sqlite_master WHERE name GLOB '_life_write_*'").get().n).toBe(0);
+});
+
+test('a full replica batch seals every committed row revision',async()=>{
+  const {DB,request}=fixture();
+  const rows=Array.from({length:500},(_,index)=>({id:`sync-${index}`,title:'fixture',updated_at:stamp}));
+  const response=await request('/v1/rows/push',{table:'items',columns:['id','title','updated_at'],rows});
+  expect(response.status).toBe(200);
+  expect((await response.json()).upserted).toBe(500);
+  expect(DB.db.query('SELECT count(*) AS n FROM _governance_edit_audit').get().n).toBe(500);
+});
