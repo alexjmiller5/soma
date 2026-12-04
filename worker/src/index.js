@@ -627,10 +627,10 @@ const ROUTES = {
     const ordinary=table!==PURGES && !/^(?:_|catalog_|history$|provenance$)/i.test(table);
     let writer;
     const audit=tenant && ordinary && env.EDIT_AUDIT_KEYS!==undefined ? {
-      async sync(target,transitions) {
-        if (!transitions.length) return [];
+      async sync(target,transitions,events) {
+        if (!transitions.length && !events.length) return null;
         writer ??= editAuditWriter(env,tenant);
-        return (await writer).sync(target,transitions);
+        return (await writer).sync(target,transitions,events);
       },
     } : null;
     const { accepted, rejected } = await pushChecked(db, table,

@@ -181,3 +181,56 @@ test('a full replica batch seals every committed row revision',async()=>{
   expect((await response.json()).upserted).toBe(500);
   expect(DB.db.query('SELECT count(*) AS n FROM _governance_edit_audit').get().n).toBe(500);
 });
+
+const importedEvent={id:'original-replica-event',tbl:'items',row_id:'existing-record',col:'title',
+  old:'fixture-old',new:'fixture-offline',origin:'claimed-offline-writer',
+  created_at:'2025-12-30T00:00:00.000Z',updated_at:'2025-12-30T00:00:00.000Z'};
+const historyPush={table:'items',columns:['id','title','updated_at'],
+  rows:[{id:'existing-record',title:'fixture-offline',updated_at:importedEvent.updated_at}],
+  history:[importedEvent]};
+
+test('a stale push records a newly imported history event once and a purge removes its receipt',async()=>{
+  const {DB,request,owner,insert}=fixture();
+  expect((await insert()).status).toBe(200);
+  DB.db.exec('CREATE TABLE purges(id TEXT PRIMARY KEY,tbl TEXT,row_id TEXT,col TEXT,purged_at TEXT,updated_at TEXT,deleted_at TEXT,hub_at TEXT)');
+  for(let attempt=0;attempt<2;attempt++){
+    const response=await request('/v1/rows/push',historyPush);
+    expect(response.status).toBe(200);
+    expect((await response.json()).rejected).toEqual([]);
+  }
+  expect(DB.db.query("SELECT title FROM items WHERE id='existing-record'").get().title).toBe('fixture-before');
+  expect(DB.db.query('SELECT id FROM history').all()).toEqual([{id:importedEvent.id}]);
+  const {receipts}=await (await owner()).json();
+  expect(receipts).toHaveLength(2);
+  expect(receipts[0]).toMatchObject({type:'history-import',table:'items',rowId:'existing-record',
+    historyEventId:importedEvent.id,columns:['title'],credentialLabel:'Soma operator',updatedAt:importedEvent.updated_at});
+  expect(JSON.stringify(receipts[0])).not.toMatch(/fixture-old|fixture-offline|claimed-offline-writer/);
+  expect(JSON.stringify(DB.db.query('SELECT * FROM _governance_edit_audit').all())).not.toContain(importedEvent.id);
+  const when=new Date(Date.now()+5000).toISOString();
+  const marker={id:'history-purge',tbl:'items',row_id:'existing-record',col:'title',purged_at:when,updated_at:when,deleted_at:null};
+  expect((await request('/v1/rows/push',{table:'purges',columns:Object.keys(marker),rows:[marker]})).status).toBe(200);
+  expect(DB.db.query('SELECT id FROM history WHERE id=?').get(importedEvent.id)).toBeNull();
+  expect((await request('/v1/rows/push',historyPush)).status).toBe(200);
+  expect((await (await owner()).json()).receipts.map(r=>r.rowId)).toEqual(['inserted-record']);
+});
+
+test('history receipt failure rolls back a newly imported event',async()=>{
+  const {DB,request,owner,insert}=fixture();
+  expect((await insert()).status).toBe(200);
+  const prepare=DB.prepare.bind(DB);
+  let receiptAttempted=false;
+  DB.prepare=sql=>{
+    const stmt=prepare(sql);
+    if(sql.startsWith('INSERT INTO _governance_edit_audit(')){
+      const run=stmt.run.bind(stmt);
+      stmt.run=async()=>{await run();receiptAttempted=true;throw Error('fixture history receipt failure');};
+    }
+    return stmt;
+  };
+  expect((await request('/v1/rows/push',historyPush)).status).toBe(500);
+  expect(receiptAttempted).toBe(true);
+  expect(DB.db.query("SELECT title FROM items WHERE id='existing-record'").get().title).toBe('fixture-before');
+  const exists=DB.db.query("SELECT 1 FROM sqlite_master WHERE name='history'").get();
+  expect(exists ? DB.db.query('SELECT id FROM history WHERE id=?').get(importedEvent.id) : null).toBeNull();
+  expect((await (await owner()).json()).receipts).toHaveLength(1);
+});

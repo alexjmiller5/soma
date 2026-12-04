@@ -77,7 +77,16 @@ export async function editAuditWriter(env,tenant) {
   }
   const actor=await credentialId(tenant.authDb,tenant.hash);
   const key=ring.keys.get(ring.active);
-  const seal=async (table,transitions,input,type,operationId=null)=>{
+  const sealReceipt=async ({type,table,rowId,columns,updatedAt,...history})=>{
+    const id=crypto.randomUUID();
+    const rowTag=await lookup(key,table,rowId);
+    const iv=crypto.getRandomValues(new Uint8Array(12));
+    const receipt={id,type,table,rowId,columns,credentialId:actor,credentialLabel:tenant.admin ? 'Soma operator' : tenant.auditLabel,
+      updatedAt,recordedAt:new Date().toISOString(),...history};
+    const ciphertext=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:associated(id,ring.active,rowTag)},key.cipher,bytes(receipt));
+    return {id,rowId,revision:updatedAt,keyId:ring.active,rowTag,iv:b64(iv),ciphertext:b64(new Uint8Array(ciphertext))};
+  };
+  const sealTransitions=async (table,transitions,input,type,operationId=null)=>{
     const writable=new Map(input.map(row=>[row.id,Object.keys(row)]));
     const records=[];
     for (const {before,after,touched} of transitions) {
@@ -85,21 +94,24 @@ export async function editAuditWriter(env,tenant) {
       const columns=supplied.filter(col=>(!ignoredFields.has(col) || type==='sync-upload' && col==='deleted_at') &&
         (before ? !Object.is(before[col],after[col]) : after[col]!=null)).sort();
       if (type==='patch' && !columns.length) continue;
-      const id=crypto.randomUUID();
-      const rowTag=await lookup(key,table,after.id);
-      const iv=crypto.getRandomValues(new Uint8Array(12));
-      const receipt={id,type,table,rowId:after.id,columns,credentialId:actor,credentialLabel:tenant.admin ? 'Soma operator' : tenant.auditLabel,
-        updatedAt:after.updated_at,recordedAt:new Date().toISOString(),
-        ...(operationId ? {historyOperation:operationId} : {})};
-      const ciphertext=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:associated(id,ring.active,rowTag)},key.cipher,bytes(receipt));
-      records.push({id,rowId:after.id,revision:after.updated_at,keyId:ring.active,rowTag,iv:b64(iv),ciphertext:b64(new Uint8Array(ciphertext))});
+      records.push(await sealReceipt({type,table,rowId:after.id,columns,updatedAt:after.updated_at,
+        ...(operationId ? {historyOperation:operationId} : {})}));
     }
     return records;
   };
   return {
-    sync:(table,transitions)=>seal(table,transitions,[],'sync-upload'),
+    async sync(table,transitions,events) {
+      const rows=await sealTransitions(table,transitions,[],'sync-upload');
+      const history=[];
+      for (const event of events) {
+        const record=await sealReceipt({type:'history-import',table,rowId:event.row_id,columns:[event.col],
+          historyEventId:event.id,updatedAt:event.updated_at});
+        history.push({...record,eventId:event.id});
+      }
+      return {rows,history};
+    },
     direct:async (db,table,transitions,input,type,operationId=null)=>{
-      const records=await seal(table,transitions,input,type,operationId);
+      const records=await sealTransitions(table,transitions,input,type,operationId);
       return records.map(r=>db.prepare(`INSERT INTO _governance_edit_audit(id,key_id,row_tag,iv,ciphertext)
         SELECT ?,?,?,?,? WHERE EXISTS (SELECT 1 FROM ${qident(table)} WHERE id=? AND updated_at=?)`)
         .bind(r.id,r.keyId,r.rowTag,r.iv,r.ciphertext,r.rowId,r.revision));

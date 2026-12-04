@@ -1300,7 +1300,9 @@ consumer reads them, never in this repo.
 When the hub has `EDIT_AUDIT_KEYS`, direct insert, policy-bound create, and
 revision-checked patch commit encrypted edit receipts with the data transaction.
 Ordinary replica pushes record each committed row revision in the same D1 batch.
-A sync receipt identifies the authenticated uploader. Offline authorship remains unverified.
+A sync receipt identifies the authenticated uploader. Imports of original history
+events record their event IDs with the same uploader identity. Offline authorship
+remains unverified.
 The existing Cloudflare Access owner browser reads recent receipts at
 `/login/edit-audit`. An API token alone cannot open it. The data database and
 downloadable backups store ciphertext with keyed row lookup values. Receipts
@@ -1312,9 +1314,8 @@ history operation without putting the audit receipt ID into history.
 has a unique identifier and a separate random 32-byte unpadded base64url value.
 Switch `active` to rotate and retain older versions for reads, purges and backup
 recovery. Restore the matching key set separately from a data backup. Explicit
-row or column purges also remove covered receipts. History-only imports, catalog
-and provenance pushes, governed operations and derivations are outside current
-receipt coverage.
+row or column purges also remove covered receipts. Catalog and provenance
+pushes, governed operations and derivations are outside current receipt coverage.
 
 ## Durable change recording
 

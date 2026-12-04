@@ -305,14 +305,26 @@ function prepareSyncAudit(db, table, records) {
   return {begin,end};
 }
 
+function prepareHistoryAudit(db, records) {
+  const chunks=jsonChunks(records);
+  if (!chunks) throw new Error('life_write_budget');
+  // The guarded read established that these IDs were absent before this batch.
+  // Check that each event survived the history insert before storing its receipt.
+  return chunks.map(chunk=>db.prepare(`INSERT INTO _governance_edit_audit(id,key_id,row_tag,iv,ciphertext)
+    SELECT json_extract(incoming.value,'$.id'),json_extract(incoming.value,'$.keyId'),json_extract(incoming.value,'$.rowTag'),
+      json_extract(incoming.value,'$.iv'),json_extract(incoming.value,'$.ciphertext')
+    FROM json_each(?) incoming JOIN history ON history.id=json_extract(incoming.value,'$.eventId')`).bind(chunk));
+}
+
 // Every participating read guard runs before the plan setup and mutations.
-export async function commitChecked(db, reads, table, rules, statements, now, history = null, expected = [], props = [], transitions = [], probe = false, syncAudit = []) {
+export async function commitChecked(db, reads, table, rules, statements, now, history = null, expected = [], props = [], transitions = [], probe = false, syncAudit = null) {
   const guards=readGuards(db,reads);
   const plan=await prepareChecked(db,table,rules,statements,now,history,expected,props,transitions,probe);
-  const capture=prepareSyncAudit(db,table,syncAudit);
+  const capture=prepareSyncAudit(db,table,syncAudit?.rows ?? []);
+  const importedReceipts=prepareHistoryAudit(db,syncAudit?.history ?? []);
   const offset=guards.length+plan.begin.length+capture.begin.length;
   try {
-    const result = await db.batch([...guards,...plan.begin,...capture.begin,...plan.statements,...capture.end,...plan.end]);
+    const result = await db.batch([...guards,...plan.begin,...capture.begin,...plan.statements,...capture.end,...plan.end,...importedReceipts]);
     if (!probe && transitions.length) markChanged([table]);
     return result.slice(offset,offset+plan.statements.length);
   }
@@ -435,7 +447,7 @@ async function pushAttempt(db, table, rows, upsertSql, stamping, history, probe,
     .bind(JSON.stringify(rows)));
   try {
     const auditStatements=audit && !probe && insertOnly ? await audit.direct(db,table,transitions,rows,'insert') : [];
-    const syncAudit=audit && !probe && !insertOnly ? await audit.sync(table,transitions) : [];
+    const syncAudit=audit && !probe && !insertOnly ? await audit.sync(table,transitions,log?.unseen ?? []) : null;
     const receipts = await commitChecked(db,view.reads,table,rules,[...statements,...auditStatements],new Date().toISOString(),log,expected,props,transitions,probe,syncAudit);
     if (insertOnly) {
       const inserted = new Set(receipts.slice(0,statements.length).flatMap(r=>(r.results ?? []).map(row=>row.id)));
