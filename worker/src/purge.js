@@ -64,7 +64,7 @@ export async function applyPurges(db, markers, env) {
   const hasProposals=await exists(db,'_governance_proposals');
   const hasInvalidations=await exists(db,'_governance_invalidations');
   const hasChangesets=await exists(db,'_governance_changesets');
-  const stmts = await purgeEditAudit(db,env,live);
+  const stmts = await purgeEditAudit(db,env,live,hasHistory);
   for (const { tbl, row_id, col, purged_at } of live) {
     if(hasChangesets)stmts.push(...purgeChangesets(db,tbl,row_id));
     if(hasInvalidations)stmts.push(db.prepare(`INSERT INTO _governance_invalidations(tbl,row_id,version) VALUES (?,?,?)

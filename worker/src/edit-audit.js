@@ -134,22 +134,36 @@ export async function readEditAudit(env,url) {
   return Response.json({receipts,next:results.length>50 ? String(results[49].seq) : null},{headers});
 }
 
-export async function purgeEditAudit(db,env,markers) {
+export async function purgeEditAudit(db,env,markers,hasHistory) {
   if (!await hasReceipts(db)) return [];
   const ring=await keyring(env?.EDIT_AUDIT_KEYS);
   if (!ring) throw unavailable();
   const versionIds=await db.prepare('SELECT DISTINCT key_id FROM _governance_edit_audit').all();
   if (versionIds.results.some(row=>!ring.keys.has(row.key_id))) throw unavailable();
-  const ids=new Set();
+  const ids=new Set(), historyChecks=[];
   for (const {tbl,row_id,col,purged_at} of markers) {
     for (const [keyId,key] of ring.keys) {
       const {results}=await db.prepare('SELECT * FROM _governance_edit_audit WHERE key_id=? AND row_tag=?').bind(keyId,await lookup(key,tbl,row_id)).all();
       for (const row of results) {
         const receipt=await open(ring,row);
-        if (receipt.table===tbl && receipt.rowId===row_id && receipt.updatedAt<=purged_at &&
-          (col==null || receipt.columns.includes(col))) ids.add(row.id);
+        if (receipt.table!==tbl || receipt.rowId!==row_id ||
+          (col!=null && !receipt.columns.includes(col))) continue;
+        if (receipt.type==='history-import') {
+          if (hasHistory) historyChecks.push({id:row.id,eventId:receipt.historyEventId,cutoff:purged_at});
+          else ids.add(row.id);
+        } else if (receipt.updatedAt<=purged_at) ids.add(row.id);
       }
     }
   }
-  return ids.size ? [db.prepare('DELETE FROM _governance_edit_audit WHERE id IN (SELECT value FROM json_each(?))').bind(JSON.stringify([...ids]))] : [];
+  const statements=[];
+  if (ids.size) statements.push(db.prepare('DELETE FROM _governance_edit_audit WHERE id IN (SELECT value FROM json_each(?))').bind(JSON.stringify([...ids])));
+  // In the same purge batch, the original history event is deleted by its
+  // creation time. Missing events may have been removed by an earlier purge.
+  if (historyChecks.length) statements.push(db.prepare(`DELETE FROM _governance_edit_audit WHERE id IN (
+    SELECT json_extract(candidate.value,'$.id') FROM json_each(?) candidate WHERE NOT EXISTS (
+      SELECT 1 FROM history WHERE id=json_extract(candidate.value,'$.eventId')
+        AND created_at>json_extract(candidate.value,'$.cutoff')
+    )
+  )`).bind(JSON.stringify(historyChecks)));
+  return statements;
 }

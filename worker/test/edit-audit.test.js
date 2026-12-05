@@ -234,3 +234,20 @@ test('history receipt failure rolls back a newly imported event',async()=>{
   expect(exists ? DB.db.query('SELECT id FROM history WHERE id=?').get(importedEvent.id) : null).toBeNull();
   expect((await (await owner()).json()).receipts).toHaveLength(1);
 });
+
+test('history purge uses the original creation cutoff even when event revisions straddle it',async()=>{
+  const {DB,request,owner}=fixture();
+  DB.db.exec('CREATE TABLE purges(id TEXT PRIMARY KEY,tbl TEXT,row_id TEXT,col TEXT,purged_at TEXT,updated_at TEXT,deleted_at TEXT,hub_at TEXT)');
+  const older={...importedEvent,created_at:'2025-12-27T00:00:00.000Z'};
+  const newer={...importedEvent,id:'later-replica-event'};
+  const input={...historyPush,history:[older,newer]};
+  expect((await request('/v1/rows/push',input)).status).toBe(200);
+  expect((await (await owner()).json()).receipts).toHaveLength(2);
+  const cutoff='2025-12-28T00:00:00.000Z';
+  const marker={id:'history-purge',tbl:'items',row_id:'existing-record',col:'title',
+    purged_at:cutoff,updated_at:stamp,deleted_at:null};
+  expect((await request('/v1/rows/push',{table:'purges',columns:Object.keys(marker),rows:[marker]})).status).toBe(200);
+  expect((await request('/v1/rows/push',input)).status).toBe(200);
+  expect(DB.db.query('SELECT id FROM history').all()).toEqual([{id:newer.id}]);
+  expect((await (await owner()).json()).receipts.map(r=>r.historyEventId)).toEqual([newer.id]);
+});
