@@ -43,6 +43,17 @@ Device receipt request: `{"action":"receipt","capture_id":"<uuid>"}`. Only the
 bound device can read its digest/state or immutable filing receipt, never raw
 source or another device's record.
 
+The same bound device can request cleanup proof with
+`{"action":"cleanup_receipt","capture_id":"<uuid>"}`. A `state:queued`
+response includes `capture_id`, `source_digest`, and the `task` and
+`execution` references (each with `table` and `id`). Soma checks the full
+original text in the committed task and execution, their exact linkage, and
+that the frozen plan requested dispatch for the live task. A task still
+Requested qualifies during agent sign-in. Incomplete captures, archive-only
+imports, and mismatched source rows return no queue proof. This operation
+uses the existing intake read grant. The device independently matches its
+latest native source revision before cleanup.
+
 The separately enrolled filing operator submits:
 
 ```json

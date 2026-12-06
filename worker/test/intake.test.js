@@ -234,3 +234,43 @@ test('an explicitly bound imported capture retries identically despite payload J
  expect((await target.call(input)).status).toBe(200);
  expect(target.db.db.query('SELECT count(*) n FROM work_items').get().n).toBe(0);
 });
+
+test('cleanup proof verifies durable source and a queued task without agent filing',async()=>{
+ const {call,db}=await setup();
+ const read={action:'cleanup_receipt',capture_id:id};
+ expect((await call(read)).status).toBe(404);
+ expect((await call(input)).status).toBe(200);
+ const task=db.db.query('SELECT id,dispatch FROM work_items').get();
+ const log=db.db.query('SELECT id FROM capture_logs').get();
+ expect(task.dispatch).toBe('Requested');
+ const response=await call(read);
+ expect(response.status).toBe(200);
+ expect(await response.json()).toEqual({
+  capture_id:id,source_digest:await hashToken(input.raw_text),state:'queued',
+  task:{table:'work_items',id:task.id},execution:{table:'capture_logs',id:log.id},
+ });
+ expect((await call(read,'other-secret')).status).toBe(404);
+ expect((await call(read,'operator-secret')).status).toBe(403);
+ for(const [sql,state] of [
+  ["UPDATE work_items SET dispatch='Started'",'queued'],
+  ["UPDATE work_items SET dispatch=NULL",'captured'],
+  ["UPDATE work_items SET dispatch='Requested',details='truncated'",'captured'],
+ ]){
+  db.db.exec(sql);expect((await (await call(read)).json()).state).toBe(state);
+ }
+ db.db.query('UPDATE work_items SET details=?').run(input.raw_text);
+ expect((await (await call(read)).json()).state).toBe('queued');
+ db.db.exec("UPDATE capture_logs SET target='work_items/wrong'");
+ expect((await (await call(read)).json()).state).toBe('captured');
+
+});
+
+test('cleanup proof is absent for incomplete and archive-only captures',async()=>{
+ const {call,authDb}=await setup();await call(input);
+ const read={action:'cleanup_receipt',capture_id:id};
+ authDb.db.exec('UPDATE _capture_inbox SET complete=0');
+ expect((await (await call(read)).json()).state).toBe('received');
+ authDb.db.exec("UPDATE _capture_inbox SET complete=1,plan=json_set(plan,'$.rows',json('[]'))");
+ const archive=await (await call(read)).json();
+ expect(archive.state).toBe('captured');expect(archive.task).toBeUndefined();
+});

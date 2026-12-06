@@ -112,7 +112,7 @@ function filingRequest(value){
   &&value.items.every(i=>object(i)&&Object.keys(i).sort().join(',')==='id,table'&&ordinary(i.table)&&typeof i.id==='string'&&i.id.trim().length>0&&bytes(i.id)<=512);
 }
 async function filingOperation(input,operation,id,tenant,policy){
- const receipt=operation==='read'||input.action==='filing_receipt';
+ const receipt=operation==='read'||input.action==='filing_receipt',cleanup=input.action==='cleanup_receipt';
  const valid=receipt?Object.keys(input).sort().join(',')==='action,capture_id'&&uuid(input.capture_id)
   :Object.keys(input).sort().join(',')==='action,request'&&filingRequest(input.request);
  if(!valid)return reply({error:'invalid filing request'},422);
@@ -120,15 +120,21 @@ async function filingOperation(input,operation,id,tenant,policy){
  const captureId=receipt?input.capture_id:input.request.capture_id;
  const saved=await tenant.authDb.prepare('SELECT * FROM _capture_inbox WHERE policy=? AND capture_id=?').bind(id,captureId).first();
  if(!saved||(operation==='read'&&saved.client_subject!==await subject(tenant.hash)))return reply({error:'capture not found'},404);
- if(receipt)return reply(saved.filing?JSON.parse(saved.filing):{capture_id:captureId,source_digest:saved.source_digest,state:saved.complete?'captured':'received'});
+ const base={capture_id:captureId,source_digest:saved.source_digest,state:saved.complete?'captured':'received'};
+ if(receipt&&!cleanup)return reply(saved.filing?JSON.parse(saved.filing):base);
  const request=input.request;
- if(request.client_id!==undefined&&request.client_id!==saved.legacy_client_id&&request.client_id!==saved.client_subject)return reply({error:'capture owner differs'},422);
- const result={capture_id:captureId,source_digest:saved.source_digest,state:'filed',actor:request.actor,items:request.items};
- if(saved.filing)return same(JSON.parse(saved.filing),result)?reply(JSON.parse(saved.filing)):reply({error:'filing receipt is immutable'},409);
- if(!saved.complete)return reply({error:'capture incomplete'},422);
- if(request.items.some(i=>!policy.targets.includes(i.table)))return reply({error:'target verification not permitted'},403);
+ let result;
+ if(cleanup){
+  if(!saved.complete)return reply(base);
+ }else{
+  if(request.client_id!==undefined&&request.client_id!==saved.legacy_client_id&&request.client_id!==saved.client_subject)return reply({error:'capture owner differs'},422);
+  result={...base,state:'filed',actor:request.actor,items:request.items};
+  if(saved.filing)return same(JSON.parse(saved.filing),result)?reply(JSON.parse(saved.filing)):reply({error:'filing receipt is immutable'},409);
+  if(!saved.complete)return reply({error:'capture incomplete'},422);
+  if(request.items.some(i=>!policy.targets.includes(i.table)))return reply({error:'target verification not permitted'},403);
+ }
  const plan=JSON.parse(saved.plan),payload=JSON.parse(saved.payload);
- if(plan.rows.length!==2)return reply({error:'legacy source requires explicit reconciliation'},422);
+ if(plan.rows.length!==2)return cleanup?reply(base):reply({error:'legacy source requires explicit reconciliation'},422);
  const [taskPlan,logPlan]=plan.rows;
  const db=queryBudget(tenant.db,750),view=checkedReads(db);
  const read=async(table,key,columns)=>{
@@ -137,11 +143,17 @@ async function filingOperation(input,operation,id,tenant,policy){
   const row=await view.prepare(`SELECT ${['id','deleted_at',...columns].map(qident).join(',')} FROM ${qident(table)} WHERE id=?`).bind(key).first();
   return row&&String(row.id)===key&&row.deleted_at===null?row:null;
  };
- const task=await read(taskPlan.table,taskPlan.row.id,[plan.bindings.tasks.columns.notes]);
+ const {notes,dispatch}=plan.bindings.tasks.columns;
+ const task=await read(taskPlan.table,taskPlan.row.id,cleanup?[notes,dispatch]:[notes]);
  const c=plan.bindings.executions.columns,log=await read(logPlan.table,logPlan.row.id,[c.raw_text,c.created_item,c.outcome]);
- if(!task||!log||typeof task[plan.bindings.tasks.columns.notes]!=='string'||!task[plan.bindings.tasks.columns.notes].includes(payload.raw_text)
+ if(!task||!log||typeof task[notes]!=='string'||!task[notes].includes(payload.raw_text)
   ||log[c.raw_text]!==payload.raw_text||log[c.created_item]!==taskPlan.table+'/'+taskPlan.row.id||log[c.outcome]!==logPlan.row[c.outcome]
-  ||await sha256hex(payload.raw_text)!==saved.source_digest)return reply({error:'durable source verification failed'},422);
+  ||await sha256hex(payload.raw_text)!==saved.source_digest)return cleanup?reply(base):reply({error:'durable source verification failed'},422);
+ if(cleanup){
+  if(taskPlan.row[dispatch]!=='Requested'||!['Requested','Started','Failed'].includes(task[dispatch]))return reply(base);
+  await db.batch(readGuards(db,view.reads));
+  return reply({...base,state:'queued',task:{table:taskPlan.table,id:task.id},execution:{table:logPlan.table,id:log.id}});
+ }
  for(const item of request.items)if(!await read(item.table,item.id,[]))return reply({error:'filed target is not live'},422);
  await db.batch(readGuards(db,view.reads));
  await tenant.authDb.prepare('UPDATE _capture_inbox SET filing=? WHERE policy=? AND capture_id=? AND filing IS NULL').bind(JSON.stringify(result),id,captureId).run();
@@ -224,7 +236,7 @@ export async function intake(request,tenant,env){
  const id=match[1];let input;try{input=await bodyJSON(request);}catch{return reply({error:'invalid capture'},400);}
  if(!object(input))return reply({error:'invalid capture'},400);
  if(match[2]){try{return await migration(input,id,tenant,env);}catch{return reply({error:'migration unavailable; reconcile before retry'},503);}}
- const operation=input.action==='receipt'?'read':['finalize','filing_receipt'].includes(input.action)?'finalize':'submit';
+ const operation=['receipt','cleanup_receipt'].includes(input.action)?'read':['finalize','filing_receipt'].includes(input.action)?'finalize':'submit';
  if(!tenant.hash||!tenant.scopes.includes(`intake:${operation}:${id}`))return reply({error:'insufficient scope'},403);
  if(tenant.enrollmentProfile){const current=await enrollmentProfile(env,tenant.enrollmentProfile.id);if(!current||current.revision!==tenant.enrollmentProfile.revision||!same(current.scopes,[...tenant.scopes].sort()))return reply({error:'profile_changed'},409);}
  const policy=inboxPolicies(env)[id];if(!policy)return reply({error:'intake unavailable'},503);
