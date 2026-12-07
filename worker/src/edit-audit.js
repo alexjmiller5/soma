@@ -68,10 +68,10 @@ async function credentialId(db,hash) {
   return result.results[0].id;
 }
 
-export async function editAuditWriter(env,tenant) {
+export async function editAuditWriter(env,tenant,{deferSchema=false}={}) {
   if (env?.EDIT_AUDIT_KEYS===undefined) return null;
   const ring=await keyring(env.EDIT_AUDIT_KEYS);
-  if (!dataReady.has(tenant.db)) {
+  if (!deferSchema && !dataReady.has(tenant.db)) {
     await tenant.db.batch(EDIT_AUDIT_SCHEMA.map(sql=>tenant.db.prepare(sql)));
     dataReady.add(tenant.db);
   }
@@ -90,10 +90,10 @@ export async function editAuditWriter(env,tenant) {
     const writable=new Map(input.map(row=>[row.id,Object.keys(row)]));
     const records=[];
     for (const {before,after,touched} of transitions) {
-      const supplied=type==='sync-upload' ? touched : writable.get(after.id) ?? [];
+      const supplied=type==='sync-upload' || type==='governed-approval' ? touched : writable.get(after.id) ?? [];
       const columns=supplied.filter(col=>(!ignoredFields.has(col) || type==='sync-upload' && col==='deleted_at') &&
         (before ? !Object.is(before[col],after[col]) : after[col]!=null)).sort();
-      if (type==='patch' && !columns.length) continue;
+      if ((type==='patch' || type==='governed-approval') && !columns.length) continue;
       records.push(await sealReceipt({type,table,rowId:after.id,columns,updatedAt:after.updated_at,
         ...(operationId ? {historyOperation:operationId} : {})}));
     }
@@ -112,9 +112,11 @@ export async function editAuditWriter(env,tenant) {
     },
     direct:async (db,table,transitions,input,type,operationId=null)=>{
       const records=await sealTransitions(table,transitions,input,type,operationId);
-      return records.map(r=>db.prepare(`INSERT INTO _governance_edit_audit(id,key_id,row_tag,iv,ciphertext)
+      // A governed preview binds the schema. Initialize only inside its checked commit.
+      const setup=deferSchema && records.length ? EDIT_AUDIT_SCHEMA.map(sql=>db.prepare(sql)) : [];
+      return [...setup,...records.map(r=>db.prepare(`INSERT INTO _governance_edit_audit(id,key_id,row_tag,iv,ciphertext)
         SELECT ?,?,?,?,? WHERE EXISTS (SELECT 1 FROM ${qident(table)} WHERE id=? AND updated_at=?)`)
-        .bind(r.id,r.keyId,r.rowTag,r.iv,r.ciphertext,r.rowId,r.revision));
+        .bind(r.id,r.keyId,r.rowTag,r.iv,r.ciphertext,r.rowId,r.revision))];
     },
   };
 }

@@ -451,3 +451,55 @@ test('governance journal identity is server-issued, stable and credential-specif
   expect((await session('user')).capabilities.governance).toMatchObject({deploymentId:'replacement-deployment',sessionId:identity.sessionId});
   expect(first.capabilities.replica_sync).toBe(true);
 });
+
+const enableAudit = f => {
+  f.env.EDIT_AUDIT_KEYS=JSON.stringify({active:'fixture',keys:{fixture:Buffer.alloc(32,11).toString('base64url')}});
+};
+const ownerAudit = f => hub.fetch(new Request('https://hub.test/login/edit-audit'),f.env,{
+  access:{aud:'aud',getIdentity:async()=>({email:'user@example.test'})},waitUntil(){},
+});
+
+test('governed approval commits one encrypted owner receipt linked to its operation and honors purge',async()=>{
+  const f=await fixture();
+  enableAudit(f);
+  const {proposal}=await propose(f,{label:'governed-fixture'});
+  const a=await approval(f,proposal);
+  expect((await (await ownerAudit(f)).json()).receipts).toEqual([]);
+  const approved=await f.call('governance/proposals/approve',a);
+  expect(approved.body.kind).toBe('success');
+  expect((await f.call('governance/proposals/approve',a)).body).toEqual(approved.body);
+  const {receipts}=await (await ownerAudit(f)).json();
+  expect(receipts).toEqual([expect.objectContaining({type:'governed-approval',table:'items',rowId:'r',
+    columns:['label'],credentialLabel:'Synthetic device',historyOperation:approved.body.value.operationId,
+    updatedAt:approved.body.value.revision.updated_at})]);
+  expect(receipts[0].credentialId).toBeString();
+  expect(JSON.stringify(receipts)).not.toContain('governed-fixture');
+  expect(JSON.stringify(f.env.DB.db.query('SELECT * FROM _governance_edit_audit').all())).not.toContain(approved.body.value.operationId);
+  const {applyPurges}=await import('../src/purge.js');
+  await applyPurges(f.env.DB,[{tbl:'items',row_id:'r',col:'label',purged_at:'2099-01-01T00:00:00.000Z'}],f.env);
+  expect((await f.call('governance/proposals/approve',a)).body).toEqual({kind:'purged'});
+  expect((await (await ownerAudit(f)).json()).receipts).toEqual([]);
+});
+
+test('a governed audit storage failure rolls back both the edit and the approval',async()=>{
+  const f=await fixture();
+  enableAudit(f);
+  const {proposal}=await propose(f);
+  const a=await approval(f,proposal);
+  const prepare=f.env.DB.prepare.bind(f.env.DB);
+  let failed=false;
+  f.env.DB.prepare=sql=>{
+    const stmt=prepare(sql);
+    if(sql.startsWith('INSERT INTO _governance_edit_audit(')){
+      const run=stmt.run.bind(stmt);
+      stmt.run=async()=>{await run();failed=true;throw Error('fixture audit failure');};
+    }
+    return stmt;
+  };
+  expect((await f.call('governance/proposals/approve',a)).status).toBe(503);
+  expect(failed).toBe(true);
+  expect(f.row().label).toBe('first');
+  expect(f.env.DB.db.query('SELECT state FROM _governance_proposals WHERE id=?').get(proposal.id).state).toBe('pending');
+  expect(f.env.DB.db.query('SELECT count(*) AS n FROM _governance_history').get().n).toBe(0);
+  expect((await (await ownerAudit(f)).json()).receipts).toEqual([]);
+});

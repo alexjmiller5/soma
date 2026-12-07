@@ -3,6 +3,7 @@ import {configuration,exact,object,nonempty,validTarget,validIntent,issuePreview
 import {ScopeDenied,scopedTable} from './scopes.js';
 import {checkedReads,readGuards,queryBudget} from './write.js';
 import {commitPreparedPatch} from './patch.js';
+import {editAuditWriter} from './edit-audit.js';
 import {ensureProposalStorage,loadProposal,storeProposal} from './governance-proposals.js';
 import {receiptIdentity,readReceipt,receiptStatement} from './governance-store.js';
 import {verifiedEvent,inverseEvidence} from './governance-evidence.js';
@@ -61,7 +62,7 @@ async function proposalPreview(db,tenant,config,body){
   await db.batch(readGuards(db,new Map([...view.reads,...planned.view.reads])));
   return governanceReply(success(planned.preview));
 }
-async function mutate(db,tenant,config,operation,body){
+async function mutate(db,tenant,env,config,operation,body){
   const approve=operation.name==='approveProposal';
   const identity=await receiptIdentity({deploymentId:config.deployment,principalId:tenant.governance.actor.principalId,operation:operation.name,idempotencyKey:body.idempotencyKey},body);
   const existing=await replay(db,tenant,identity,approve);if(existing)return existing;
@@ -99,8 +100,12 @@ async function mutate(db,tenant,config,operation,body){
   }
   try{
     if(approve){
+      const {plan}=planned;
+      const audit=await editAuditWriter(env,tenant,{deferSchema:true});
+      const auditStatements=audit ? await audit.direct(plan.db,plan.table,plan.transitions,[],'governed-approval',operationId) : [];
       const resultSql=`SELECT json_object('kind','success','value',json_object('operationId',?,'proposalId',?,'proposalVersion',?,'target',json(?),'revision',json_object('updated_at',updated_at,'hub_at',${planned.plan.stamping?'hub_at':'NULL'}),'historyEventIds',json((SELECT json_group_array(event_id) FROM (SELECT event_id FROM _governance_history WHERE operation_id=? ORDER BY seq))),'approvedBy',json(?),'committedAt',?)) AS result FROM ${qident(target.table)} WHERE id=?`;
-      const result=await commitPreparedPatch(planned.plan,{after:[
+      const result=await commitPreparedPatch(plan,{after:[
+        ...auditStatements,
         db.prepare("UPDATE _governance_proposals SET state='approved',updated_at=? WHERE id=?").bind(now,body.proposalId),
         receiptStatement(db,identity,target,columns(planned),200,resultSql,[operationId,body.proposalId,body.expectedVersion,JSON.stringify(target),operationId,JSON.stringify(tenant.governance.actor),now,target.rowId]),
       ]});
@@ -181,7 +186,7 @@ export async function handleGovernance(request,tenant,env,operation){
     if(!validArgs(operation.name,body))return governanceFailure(operation,400,'validation_failed');
     if(!await tenant.db.prepare("SELECT 1 FROM sqlite_master WHERE name='_governance_history' AND type='table'").first())return governanceFailure(operation,503);
     await assertGenericState(tenant.db);
-    if(!operation.read){await ensureProposalStorage(tenant.db);return await mutate(tenant.db,tenant,config,operation,body);}
+    if(!operation.read){await ensureProposalStorage(tenant.db);return await mutate(tenant.db,tenant,env,config,operation,body);}
     if(operation.name==='previewChanges'){
       const planned=await issuePreview(tenant.db,tenant,config,body);
       return governanceReply(planned?success(planned.preview):{kind:'unavailable'});
