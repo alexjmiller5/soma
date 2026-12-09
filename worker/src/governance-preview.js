@@ -1,3 +1,4 @@
+import {restrictedColumns} from './restricted-tables.js';
 import {checkedReads,readGuards} from './write.js';
 import {preparePatch,commitPreparedPatch} from './patch.js';
 import {scopedTable,authorizeTable,broadTableAccess,ScopeDenied} from './scopes.js';
@@ -38,7 +39,7 @@ export async function unseal(config,token){
   }catch{return null;}
 }
 export function permits(tenant,target,write=false){
-  return validTarget(target) && (broadTableAccess(tenant.scopes,'read') || authorizeTable(tenant.scopes,'read',target.table))
+  return validTarget(target) && !restrictedColumns(tenant.restricted,target.table) && (broadTableAccess(tenant.scopes,'read') || authorizeTable(tenant.scopes,'read',target.table))
     && (!write || broadTableAccess(tenant.scopes,'write') || authorizeTable(tenant.scopes,'write',target.table));
 }
 export const conflict=(code,column=null,eventIds=[])=>({code,column,eventIds,message:({validation_failed:'The changes do not satisfy current validation.',history_unavailable:'Complete typed history is unavailable.',revision_changed:'The record or its validation dependencies changed.',proposal_changed:'The proposal version is no longer pending.',unavailable:'This operation is unavailable.'})[code]});

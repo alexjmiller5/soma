@@ -1,3 +1,4 @@
+import {restrictedColumns} from './restricted-tables.js';
 import {editAuditWriter} from './edit-audit.js';
 import {prepareChangeset,commitChangeset,validOperations,changesetLimits} from './changeset.js';
 import {checkedReads,readGuards,queryBudget} from './write.js';
@@ -48,6 +49,7 @@ function validArgs(name,b){
 
 async function plan(db,tenant,input,actor=null,operationId=null){
   if(!validInput(input))fail('invalid_changeset');
+  if ([...input.operations,...input.reads].some(({table})=>restrictedColumns(tenant.restricted,table))) throw new ScopeDenied();
   const view=checkedReads(db);await assertGenericState(view);
   const tables=[...new Set(input.operations.map(o=>o.table))].sort(),targets=[];
   // A conservative complete revision set guards every affected table, including
@@ -107,11 +109,14 @@ async function load(view,id){
   if(!row)return null;
   return {...row,proposal:row.payload?{...JSON.parse(row.payload),state:row.state,updatedAt:row.updated_at}:null};
 }
-async function replay(db,identity){const r=await readChangesetReceipt(db,identity);return r?reply(r.body,r.status):null;}
-async function settle(db,identity,targets,status,code){
+async function replay(db,identity,restricted){
+  const r=await readChangesetReceipt(db,identity,restricted);
+  return r?reply(r.body,r.status):null;
+}
+async function settle(db,identity,restricted,targets,status,code){
   const body=error(code,'not_committed');
   try{await db.batch([changesetReceipt(db,identity,status,targets,'SELECT ? AS result',[JSON.stringify(body)])]);}
-  catch(e){const r=await replay(db,identity);if(r)return r;throw e;}
+  catch(e){const r=await replay(db,identity,restricted);if(r)return r;throw e;}
   return reply(body,status);
 }
 function resultSQL(operations){
@@ -135,16 +140,17 @@ export async function handleChangesetGovernance(request,tenant,env,operation){
     if(!await db.prepare("SELECT 1 FROM sqlite_master WHERE name='_governance_changesets' AND type='table'").first())return reply({kind:'unavailable'},503);
     if(body.idempotencyKey){
       identity=await receiptIdentity({deploymentId:config.deployment,principalId:tenant.governance.actor.principalId,operation:operation.name,idempotencyKey:body.idempotencyKey},body);
-      const r=await replay(db,identity);if(r)return r;
+      const r=await replay(db,identity,tenant.restricted);if(r)return r;
     }
     await assertGenericState(db);
     if(name==='preview')return reply(success((await preview(db,tenant,config,body)).value));
     const view=checkedReads(db),loaded=body.proposalId?await load(view,body.proposalId):null;
     if(body.proposalId){
-      if(!loaded || !loaded.proposal)return identity?settle(db,identity,[],404,'unavailable'):reply({kind:'unavailable'});
+      if(!loaded || !loaded.proposal)return identity?settle(db,identity,tenant.restricted,[],404,'unavailable'):reply({kind:'unavailable'});
       targets=JSON.parse(loaded.targets_json);
+      if(targets.some(({table})=>restrictedColumns(tenant.restricted,table))) throw new ScopeDenied();
       if(name==='proposals/get'){await db.batch(readGuards(db,view.reads));return reply(success(loaded.proposal));}
-      if(loaded.version!==body.expectedVersion || loaded.state!=='pending')return identity?settle(db,identity,targets,409,'proposal_changed'):reply({kind:'unavailable'});
+      if(loaded.version!==body.expectedVersion || loaded.state!=='pending')return identity?settle(db,identity,tenant.restricted,targets,409,'proposal_changed'):reply({kind:'unavailable'});
     }
     if(name==='proposals/preview'){
       const p=await preview(db,tenant,config,loaded.proposal.input,{id:loaded.id,version:loaded.version});
@@ -162,12 +168,12 @@ export async function handleChangesetGovernance(request,tenant,env,operation){
     if(!object(binding) || binding.type!=='changeset-preview' || binding.principal!==tenant.governance.actor.principalId || !validInput(binding.input)
       || (approve?!same(binding.proposal,{id:loaded.id,version:loaded.version}):binding.proposal!==null))return reply(error('validation_failed'),400);
     targets=binding.input.operations.map(o=>({table:o.table,id:null}));
-    if(Date.parse(binding.expiresAt)<=Date.now())return settle(db,identity,targets,409,'expired_preview');
+    if(Date.parse(binding.expiresAt)<=Date.now())return settle(db,identity,tenant.restricted,targets,409,'expired_preview');
     const operationId=crypto.randomUUID(),p=await plan(db,tenant,binding.input,approve?tenant.governance.actor:null,approve?operationId:null);
     targets=p.targets;
     if(p.dependencies!==binding.dependencies || !same(p.changes,binding.changes)
       || approve && (p.dependencies!==loaded.proposal.dependencies || !same(binding.input,loaded.proposal.input) || !same(p.changes,loaded.proposal.changes)))
-      return settle(db,identity,targets,409,'revision_changed');
+      return settle(db,identity,tenant.restricted,targets,409,'revision_changed');
     for(const [key,r] of view.reads)p.view.reads.set(key,r);
     const now=new Date().toISOString();
     if(approve){
@@ -175,7 +181,7 @@ export async function handleChangesetGovernance(request,tenant,env,operation){
         [JSON.stringify(binding.input.operations),operationId,loaded.id,loaded.version,JSON.stringify(tenant.governance.actor),now]);
       const audit=await editAuditWriter(env,tenant,{deferSchema:true});
       await commitChangeset(p.prepared,{audit,after:[db.prepare("UPDATE _governance_changesets SET state='approved',updated_at=? WHERE id=?").bind(now,loaded.id),receipt]});
-      return replay(db,identity);
+      return replay(db,identity,tenant.restricted);
     }
     const proposal={id:crypto.randomUUID(),version:crypto.randomUUID(),state:'pending',input:binding.input,changes:p.changes,dependencies:p.dependencies,
       proposedBy:tenant.governance.actor,claimedOrigin:body.claimedOrigin ?? null,createdAt:now,updatedAt:now};
@@ -185,10 +191,10 @@ export async function handleChangesetGovernance(request,tenant,env,operation){
       changesetReceipt(db,identity,200,targets,'SELECT ? AS result',[JSON.stringify(result)])]);
     return reply(result);
   }catch(e){
-    if(identity){const existing=await replay(db,identity);if(existing)return existing;}
-    const message=String(e),conflict=/revision_conflict|life_write_conflict|integer overflow/.test(message),invalid=/validation_failed|life_invariant_|life_property_|invalid_changeset|life_outbox_event_size|changeset_capacity|life_write_budget/.test(message);
-    if(identity && (conflict||invalid))return settle(db,identity,targets,conflict?409:422,conflict?'revision_changed':'validation_failed');
     if(e instanceof ScopeDenied)return reply(operation.read?{kind:'unavailable'}:error('unavailable'),operation.read?200:404);
+    if(identity){const existing=await replay(db,identity,tenant.restricted);if(existing)return existing;}
+    const message=String(e),conflict=/revision_conflict|life_write_conflict|integer overflow/.test(message),invalid=/validation_failed|life_invariant_|life_property_|invalid_changeset|life_outbox_event_size|changeset_capacity|life_write_budget/.test(message);
+    if(identity && (conflict||invalid))return settle(db,identity,tenant.restricted,targets,conflict?409:422,conflict?'revision_changed':'validation_failed');
     return reply(error(conflict?'revision_changed':invalid?'validation_failed':'unavailable'),conflict?409:invalid?422:503);
   }
 }

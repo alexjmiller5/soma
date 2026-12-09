@@ -1,6 +1,7 @@
 import { authorizeTable, broadTableAccess, ScopeDenied } from './scopes.js';
 import { MAX_DELIVERY_BYTES } from './subscription-triggers.js';
 import { changeWaiter } from './changes.js';
+import { restrictedColumns } from './restricted-tables.js';
 
 export const subscriptionReply = (body,status=200) => Response.json(body,{status,headers:{'Cache-Control':'no-store'}});
 export class SubscriptionError extends Error {
@@ -23,7 +24,8 @@ export function subscriptionStatus(sub) {
 export function authorizeSubscription(tenant,sub) {
   if(subscriptionAdmin(tenant)) return;
   if(!tenant.scopes.includes(`subscriptions:consume:${sub.id}`)
-    || !JSON.parse(sub.sources_json).every(source=>broadTableAccess(tenant.scopes,'read') || authorizeTable(tenant.scopes,'read',source.table))) denied();
+    || !JSON.parse(sub.sources_json).every(source=>!restrictedColumns(tenant.restricted,source.table) &&
+      (broadTableAccess(tenant.scopes,'read') || authorizeTable(tenant.scopes,'read',source.table)))) denied();
 }
 export async function loadSubscription(tenant,id) {
   if(!subscriptionAdmin(tenant) && !tenant.scopes.includes(`subscriptions:consume:${id}`)) denied();

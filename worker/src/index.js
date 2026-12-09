@@ -14,6 +14,7 @@ import {handleCreation,creationCapability,hasCreationScope,creationPolicies,crea
 import {captureGateway,captureCapability} from './capture-gateway.js';
 import {intake,intakeCapability,intakeSubject} from './intake.js';
 import {rowsQuery} from './rows-query.js';
+import {restrictedTables,restrictedColumns,restrictedRead,withRestrictedViews,mentionsRestricted} from './restricted-tables.js';
 import {consumerConfig, catalogProjection} from './consumer-config.js';
 import { patchChecked } from "./patch.js";
 import { editAuditWriter } from "./edit-audit.js";
@@ -405,7 +406,16 @@ function pullError(body, maxLimit) {
   return null;
 }
 
-function pullQuery(body, hubAt) {
+function sharedRowSources(table) {
+  switch (table?.toLowerCase()) {
+    case "provenance": return ["from_kind", "to_kind"];
+    case "history":
+    case "purges": return ["tbl"];
+    default: return [];
+  }
+}
+
+function pullQuery(body, hubAt, restricted) {
   const paginated = body.limit !== undefined;
   const columns = body.columns ?? [];
   const includeId = paginated && !columns.includes("id");
@@ -422,6 +432,11 @@ function pullQuery(body, hubAt) {
     : hubAt
       ? [`SELECT ${cols} FROM ${t} WHERE true`, []]
       : [`SELECT ${cols} FROM ${t} WHERE updated_at > ?`, [since]];
+  const sources = sharedRowSources(body.table);
+  for (const source of restricted?.size ? sources : []) {
+    sql += ` AND lower(coalesce(${qident(source)}, '')) NOT IN (SELECT value FROM json_each(?))`;
+    args.push(JSON.stringify([...restricted.keys()]));
+  }
   for (const [col, value] of Object.entries(body.where ?? {})) {
     sql += ` AND ${qident(col)} = ?`;
     args.push(value);
@@ -456,7 +471,7 @@ function pullPage(body, rows, includeId, nextCursor = rows.length === body.limit
 const PULL_BATCH = { items: 50, rows: 5000, bytes: 4 * 1024 * 1024 };
 const COMPOUND_TERMS = 5; // D1: "too many terms in compound SELECT" past five
 
-async function pullBatch(items, db, narrow = false) {
+async function pullBatch(items, db, narrow=false, restricted=new Map(), policyReads=new Map()) {
   if (!Array.isArray(items) || !items.length || items.length > PULL_BATCH.items) {
     return json({ error: `batch must list 1 to ${PULL_BATCH.items} pulls` }, 400);
   }
@@ -470,23 +485,21 @@ async function pullBatch(items, db, narrow = false) {
   if (items.reduce((n, item) => n + item.limit, 0) > PULL_BATCH.rows) {
     return json({ error: `a batch reads at most ${PULL_BATCH.rows} rows` }, 400);
   }
-  let queries, guards = [];
-  if (narrow) {
-    // Each item passes the narrow table check; its guards ride the same batch.
-    const view = checkedReads(db);
-    await prefetchTables(view, items.map((item) => item.table));
-    queries = [];
-    for (const item of items) {
-      const query = await scopedQuery(view, item, PULL_BATCH.rows);
-      if (!query) return json({ error: "invalid row request" }, 400);
-      queries.push(query);
-    }
-    guards = readGuards(db, view.reads);
-  } else {
-    await ensureHubAtIndexes(db);
-    const kinds = await arrivalColumns(db, items.map((item) => item.table));
-    queries = items.map((item) => pullQuery(item, kinds.get(item.table) === "hub_at"));
+  const scoped=item=>narrow || restrictedColumns(restricted,item.table)!==undefined;
+  const projected=items.filter(scoped);
+  const view=checkedReads(db);
+  if(projected.length) await prefetchTables(view,projected.map(item=>item.table));
+  const broad=items.filter(item=>!scoped(item));
+  if(broad.length) await ensureHubAtIndexes(db);
+  const kinds=broad.length ? await arrivalColumns(db,broad.map(item=>item.table)) : new Map();
+  const queries=[];
+  for(const item of items){
+    const query=scoped(item) ? await scopedQuery(view,item,PULL_BATCH.rows)
+      : pullQuery(item,kinds.get(item.table)==="hub_at",restricted);
+    if(!query) return json({ error:"invalid row request" },400);
+    queries.push(query);
   }
+  const guards=readGuards(db,new Map([...policyReads,...view.reads]));
   const pages = (await db.batch([...guards, ...queries.map(({ sql, args }) => db.prepare(sql).bind(...args))])).slice(guards.length);
   const batch = [];
   let bytes = 0;
@@ -620,13 +633,16 @@ const ROUTES = {
     return { applied };
   },
 
-  "/v1/rows/pull": async (body, db) => {
-    if (body.batch !== undefined) return pullBatch(body.batch, db);
+  "/v1/rows/pull": async (body, db, _env, _ctx, _policy, _tenant, restricted, policyReads=new Map()) => {
+    if (body.batch !== undefined) return pullBatch(body.batch,db,false,restricted,policyReads);
     const invalid = pullError(body, 200);
     if (invalid) return json({ error: invalid }, 400);
     await ensureHubAtIndexes(db);
-    const { sql, args, includeId } = pullQuery(body, await hasHubAt(db, body.table));
-    const { results } = await db.prepare(sql).bind(...args).all();
+    const { sql, args, includeId } = pullQuery(body,await hasHubAt(db,body.table),restricted);
+    const statement = db.prepare(sql).bind(...args);
+    const {results} = policyReads.size
+      ? (await db.batch([...readGuards(db,policyReads),statement])).at(-1)
+      : await statement.all();
     return pullPage(body, results ?? [], includeId);
   },
 
@@ -736,7 +752,7 @@ const ROUTES = {
   // Row counts per table, so a client can apply a size rule (skip syncing the
   // biggest tables) without counting anything itself. count(*) reads every row
   // on D1, so the answer is cached in plumbing and recounted at most daily.
-  "/v1/stats": async (_body, db) => {
+  "/v1/stats": async (_body, db, _env, _ctx, _policy, _tenant, restricted=new Map()) => {
     // Counts and the current table list in one round trip: a table created
     // since the daily count is counted now, or no replica's size rule would
     // admit it until tomorrow; a dropped table leaves the answer.
@@ -761,13 +777,13 @@ const ROUTES = {
       ]);
       ({ rows } = await read());
     }
-    rows = rows.filter((r) => names.includes(r.tbl));
+    rows = rows.filter((r) => names.includes(r.tbl) && !restrictedColumns(restricted,r.tbl));
     return {
       computed_at: rows.reduce((m, r) => (r.computed_at > m ? r.computed_at : m), ""),
       tables: Object.fromEntries(rows.map((r) => [r.tbl, r.rows])),
     };
   },
-  "/v1/cursor": async (body, db) => {
+  "/v1/cursor": async (body, db, _env, _ctx, _policy, _tenant, _restricted, policyReads=new Map()) => {
     await ensureHubAtIndexes(db);
     const tables = body.tables ?? [];
     // Two batches, whatever the table count: a replica reads this every round,
@@ -779,7 +795,8 @@ const ROUTES = {
       const kinds = await arrivalColumns(db, [...tables, "_schema_log"]);
       const terms = markTerms(tables, kinds);
       terms.push(kinds.get("_schema_log") ? `SELECT ${tables.length} AS i, coalesce(max(id), 0) AS m, NULL AS n FROM _schema_log` : `SELECT ${tables.length} AS i, 0 AS m, NULL AS n`);
-      return markRows(await db.batch(compound(db, terms)));
+      const guards=readGuards(db,policyReads);
+      return markRows((await db.batch([...guards,...compound(db,terms)])).slice(guards.length));
     };
     let rows;
     try { rows = await read(); } catch (e) {
@@ -800,9 +817,10 @@ const json = (obj, status = 200) =>
     headers: { "Content-Type": "application/json" },
   });
 
-async function handleSession(request, tenant, env) {
+async function handleSession(request, tenant, env, restricted=new Map()) {
   if (request.method === "GET") {
     const capabilities=sessionCapabilities(tenant.scopes);
+    if (restricted.size) capabilities.schema="none";
     const inbox=intakeCapability(env,tenant.scopes);
     if(inbox)capabilities.intake={...inbox,subject:await intakeSubject(tenant.hash)};
     const captures=captureCapability(env,tenant.scopes);
@@ -1164,39 +1182,50 @@ async function handle(request, env, ctx, url) {
 
   const tenant = await authenticate(request, env, ctx);
   if(pushRegistrationRoute(request))return handlePushRegistration(request,tenant,env);
+  let restricted;
+  const policyView=tenant && checkedReads(tenant.db);
+  try {
+    restricted = tenant ? restrictedTables(env,tenant.scopes) : new Map();
+    if (tenant && restricted.size) {
+      const {results} = await policyView.prepare("SELECT name,sql FROM sqlite_master WHERE type='view'").all();
+      restricted = withRestrictedViews(restricted,results);
+    }
+  } catch {
+    return json({error:'policy unavailable'},503);
+  }
   const governance=governanceOperation(request);
   if (governance) {
     if (!tenant) return governanceFailure(governance,401,'permission_denied');
     if (!tenant.governance || (governance.name==='approveProposal'||governance.approve ? !tenant.governance.approve : governance.read ? !tenant.governance.propose&&!tenant.governance.approve : !tenant.governance.propose))
       return governanceFailure(governance,governance.read?200:403,'permission_denied');
-    if(governance.changeset)return handleChangesetGovernance(request,tenant,env,governance);
-    return handleGovernance(request,tenant,env,governance);
+    if(governance.changeset)return handleChangesetGovernance(request,{...tenant,restricted},env,governance);
+    return handleGovernance(request,{...tenant,restricted},env,governance);
   }
   if (!tenant) {
     const session = url.pathname.startsWith("/v1/session");
     return json({ error: session ? "unauthorized" : "forbidden" }, session ? 401 : 403);
   }
-  if (url.pathname === "/v1/session") return handleSession(request, tenant, env);
+  if (url.pathname === "/v1/session") return handleSession(request, tenant, env, restricted);
   if (url.pathname === "/v1/files") {
     const broad = ["admin", "full"].some((scope) => tenant.scopes.includes(scope));
     return listFiles(request, tenant.archive, url, broad ? [""] : filePrefixes(tenant.scopes, "read"));
   }
   if (url.pathname.startsWith('/v1/intake/')) return intake(request,tenant,env);
   if (url.pathname.startsWith('/v1/captures/')) return captureGateway(request,tenant,env);
-  if (url.pathname === '/v1/rows/query') return rowsQuery(request,tenant,env);
+  if (url.pathname === '/v1/rows/query') return rowsQuery(request,tenant,env,restricted);
   if (url.pathname === '/v1/consumer/config') return consumerConfig(request,tenant,env);
-  if (url.pathname === '/v1/catalog/projection') return catalogProjection(request,tenant);
+  if (url.pathname === '/v1/catalog/projection') return catalogProjection(request,tenant,restricted);
   if (url.pathname === '/v1/rows/delete') {
-    try { return await deleteRow(request,tenant,env); }
+    try { return await deleteRow(request,tenant,env,restricted); }
     catch (error) {
       if (error instanceof ScopeDenied) return json({error:'insufficient scope'},403);
       if (String(error).includes('life_write_budget')) return json({error:'write_capacity'},503);
       return json({error:'delete_unavailable'},503);
     }
   }
-  if (url.pathname === "/v1/rows/create") return handleCreation(request,tenant,env);
-  if (url.pathname === "/v1/subscriptions" || url.pathname.startsWith("/v1/subscriptions/")) return handleSubscription(request,tenant);
-  if (["/v1/schema/pull", "/v1/schema/push"].includes(url.pathname) && !hasSchemaAccess(tenant.scopes)) {
+  if (url.pathname === "/v1/rows/create") return handleCreation(request,tenant,env,restricted);
+  if (url.pathname === "/v1/subscriptions" || url.pathname.startsWith("/v1/subscriptions/")) return handleSubscription(request,tenant,restricted);
+  if (["/v1/schema/pull", "/v1/schema/push"].includes(url.pathname) && (restricted.size || !hasSchemaAccess(tenant.scopes))) {
     return json(scopedReplicaUnsupported, 403);
   }
   const rowOperation = request.method === "POST"
@@ -1208,9 +1237,44 @@ async function handle(request, env, ctx, url) {
   }
 
   try {
-    if (optionsRequest) return json(await scopedOptions(url.searchParams,tenant.db,tenant.scopes));
+    if (optionsRequest) {
+      if (url.searchParams.getAll('table').some(table=>restrictedColumns(restricted,table))) throw new ScopeDenied();
+      return json(await scopedOptions(url.searchParams,tenant.db,tenant.scopes));
+    }
+    const direct=restricted.size && request.method==='POST' &&
+      (rowOperation || url.pathname==='/v1/derive' || url.pathname==='/v1/derive/resolve');
+    const directBody=direct ? await request.json() : undefined;
+    if (directBody && typeof directBody.table==='string' && /^catalog_/i.test(directBody.table)) throw new ScopeDenied();
+    if (directBody) {
+      if (url.pathname==='/v1/rows/pull') {
+        const targets = Array.isArray(directBody.batch) ? directBody.batch : [directBody];
+        if (targets.some(item=>typeof item?.table!=='string' || /^(?:_|catalog_)/i.test(item.table))) {
+          throw new ScopeDenied();
+        }
+        const batch=Array.isArray(directBody.batch), items=batch ? directBody.batch : [directBody];
+        const projected=items.filter(item=>restrictedColumns(restricted,item?.table));
+        if (projected.some(item=>!restrictedRead(restricted,tenant.scopes,item.table,item.columns)
+          || (item.since!==undefined && item.since!=='')
+          || !restrictedRead(restricted,tenant.scopes,item.table,['id',...Object.keys(item.where ?? {})]))) {
+          throw new ScopeDenied();
+        }
+        if (projected.length && !narrowRows) {
+          const out=batch ? await pullBatch(items,tenant.db,false,restricted,policyView.reads) : await scopedRows(directBody,tenant.db);
+          return out instanceof Response ? out : json(out);
+        }
+      } else if (restrictedColumns(restricted,directBody.table) ||
+        /^(?:_|history$|purges$)/i.test(directBody.table) ||
+        (Array.isArray(directBody.history) && directBody.history.some(row=>restrictedColumns(restricted,row?.tbl))) ||
+        (directBody.table?.toLowerCase?.()==='provenance' &&
+          [directBody.values,...(Array.isArray(directBody.rows)?directBody.rows:[])].some(row=>
+            restrictedColumns(restricted,row?.from_kind) || restrictedColumns(restricted,row?.to_kind))) ||
+        (Array.isArray(directBody.tables) && directBody.tables.some(table=>
+          restrictedColumns(restricted,table) || /^(?:_|catalog_)/i.test(table)))) {
+        throw new ScopeDenied();
+      }
+    }
     if (narrowRows) {
-      const body = await request.json();
+      const body = direct ? directBody : await request.json();
       if (!body || !(rowOperation === 'read' ? authorizeRead(tenant.scopes,url.pathname,body)
         : authorizeTable(tenant.scopes,rowOperation,body.table)
           || (url.pathname === '/v1/rows/patch' && authorizeRowPatch(tenant.scopes,body))
@@ -1283,16 +1347,26 @@ async function handle(request, env, ctx, url) {
       for (const t of ["catalog_tables", "catalog_properties", "catalog_rules"]) {
         const exists = await tenant.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").bind(t).first();
         const { results } = exists ? await tenant.db.prepare(`SELECT * FROM ${qident(t)} WHERE deleted_at IS NULL ORDER BY id`).all() : { results: [] };
-        out[t.replace("catalog_", "")] = results ?? [];
+        out[t.replace("catalog_", "")] = (results ?? []).filter(row=>
+          !restrictedColumns(restricted,t==="catalog_tables" ? row.id : row.tbl)
+          && !restrictedColumns(restricted,row.ref_table)
+          && !['sql','options_sql','default_value','derived_by'].some(key=>
+            typeof row[key]==='string' && mentionsRestricted(row[key],restricted)));
       }
       const text = JSON.stringify(out);
       const etag = `"${(await sha256hex(text)).slice(0, 32)}"`;
       if (request.headers.get("If-None-Match") === etag) return new Response(null, { status: 304, headers: { ETag: etag } });
       return new Response(text, { headers: { "Content-Type": "application/json", ETag: etag } });
     }
-    if (url.pathname === "/v1/backups" || url.pathname.startsWith("/v1/backups/")) return await handleBackups(request, env, url);
+    if (url.pathname === "/v1/backups" || url.pathname.startsWith("/v1/backups/")) {
+      if (restricted.size && url.pathname.startsWith("/v1/backups/")) throw new ScopeDenied();
+      return await handleBackups(request,env,url);
+    }
     if (url.pathname.startsWith("/v1/streams/")) return await handleStreams(request, env, url, tenant.scopes);
-    if (url.pathname === "/v1/changes" && request.method === "GET") return await changesRoute(env, url, request);
+    if (url.pathname === "/v1/changes" && request.method === "GET") {
+      if (url.searchParams.getAll('table').some(table=>restrictedColumns(restricted,table))) throw new ScopeDenied();
+      return await changesRoute(env, url, request, [...restricted.keys()]);
+    }
     if (
       url.pathname.startsWith("/v1/archive/") &&
       (request.method === "GET" || request.method === "HEAD")
@@ -1308,9 +1382,9 @@ async function handle(request, env, ctx, url) {
     // Replica reads (each page of a cold download is one) skip the write path's
     // governance setup and the audit while the schema is unchanged.
     await (REPLICA_READS.has(url.pathname) ? readReady(tenant.db) : ready(tenant.db));
-    const body=await request.json();
+    const body=direct ? directBody : await request.json();
     assertGenericBody(body);
-    const out = await ROUTES[url.pathname](body, tenant.db, env, ctx, null, tenant);
+    const out = await ROUTES[url.pathname](body, tenant.db, env, ctx, null, tenant, restricted, policyView.reads);
     return out instanceof Response ? out : json(out);
   } catch (e) {
     if (e instanceof ScopeDenied) return json({error:"insufficient scope"},403);

@@ -4,6 +4,7 @@ import {scopedTable,ScopeDenied,broadTableAccess,authorizeTable} from './scopes.
 import {qident} from './validate.js';
 import {hashToken} from './auth.js';
 import {enrollmentProfile} from './enrollment-profile.js';
+import {restrictedRead} from './restricted-tables.js';
 const reply=(data,status=200)=>Response.json(data,{status,headers:{'Cache-Control':'no-store'}});
 const wire=v=>typeof v==='boolean'?Number(v):v;
 const encode=v=>{
@@ -13,7 +14,7 @@ const encode=v=>{
 };
 function decode(text){return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Uint8Array.from(atob(text),c=>c.charCodeAt(0))));}
 
-export async function rowsQuery(request,tenant,env){
+export async function rowsQuery(request,tenant,env,restricted=new Map()){
  if(request.method!=='POST')return reply({error:'method not allowed'},405);
  let query;
  try{
@@ -27,6 +28,7 @@ export async function rowsQuery(request,tenant,env){
  const referenced=new Set([...query.columns,'id',...query.order.map(o=>o.column)]);
  function columns(node){if(!node)return;if(node.and||node.or)(node.and??node.or).forEach(columns);else referenced.add(node.column);}
  columns(query.filter);
+ if(!restrictedRead(restricted,tenant.scopes,query.table,[...referenced]))return reply({error:'insufficient scope'},403);
  if(!broadTableAccess(tenant.scopes,'read')&&!authorizeTable(tenant.scopes,'read',query.table)
    && [...referenced].some(c=>!tenant.scopes.includes(`tables:read:${query.table}:${c}`)))return reply({error:'insufficient scope'},403);
  if(tenant.enrollmentProfile){

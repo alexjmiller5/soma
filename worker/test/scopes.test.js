@@ -651,3 +651,130 @@ for(const sql of [manifestRule+' OR 1=1',manifestRule.replace("p.rel='evidence_o
   const {call}=await setup(['tables:write:articles'],db);
   expect((await call('/v1/rows/insert','POST',capture())).status).toBe(403);
 });
+
+const preferenceTable='workflow_preferences';
+const preferenceColumns=['id','kind','config','deleted_at'];
+const restrictions={RESTRICTED_TABLES:JSON.stringify({[preferenceTable]:preferenceColumns})};
+const preferenceRead={table:preferenceTable,columns:preferenceColumns,since:'',limit:3};
+const preferenceFixture=()=>{
+  const db=rowDb();
+  db.db.exec(`
+    CREATE TABLE workflow_preferences(id TEXT PRIMARY KEY,kind TEXT,config TEXT,created_at TEXT,updated_at TEXT,deleted_at TEXT,hub_at TEXT);
+    INSERT INTO catalog_tables VALUES ('workflow_preferences','table',NULL);
+    INSERT INTO workflow_preferences VALUES ('task-binding','Task Binding','{"v":1}',NULL,'${revision}',NULL,'${revision}');
+    INSERT INTO workflow_preferences VALUES ('season-reminders','Season Reminders','{"v":1,"enabled":false}',NULL,'${revision}',NULL,'${revision}');
+  `);
+  return db;
+};
+
+test('restricted table requires exact projection despite broad grants and case variants',async()=>{
+  const db=preferenceFixture();
+  const broad=['tables:read','tables:write'];
+  const {call:old}=await setup(broad,db,restrictions);
+  const {call:reader}=await setup([...broad,...preferenceColumns.map(c=>`tables:read:${preferenceTable}:${c}`)],db,restrictions);
+  expect((await old('/v1/rows/pull','POST',preferenceRead)).status).toBe(403);
+  const response=await reader('/v1/rows/pull','POST',preferenceRead);
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({rows:[
+    {id:'season-reminders',kind:'Season Reminders',config:'{"v":1,"enabled":false}',deleted_at:null},
+    {id:'task-binding',kind:'Task Binding',config:'{"v":1}',deleted_at:null},
+  ],next_cursor:null});
+  for(const patch of [{table:'WORKFLOW_PREFERENCES'},{columns:['id','updated_at']},{where:{updated_at:revision}},{since:revision}]){
+    expect((await reader('/v1/rows/pull','POST',{...preferenceRead,...patch})).status).toBe(403);
+  }
+  expect((await old('/v1/rows/pull','POST',{batch:[pull('articles'),preferenceRead]})).status).toBe(403);
+  expect((await reader('/v1/rows/pull','POST',{batch:[pull('articles'),preferenceRead]})).status).toBe(200);
+  for(const path of ['/v1/rows/insert','/v1/rows/push','/v1/rows/patch','/v1/derive','/v1/derive/resolve']){
+    expect((await reader(path,'POST',{table:'WORKFLOW_PREFERENCES',columns:['id','config','updated_at'],rows:[{id:'task-binding',config:'{}',updated_at:'2026-11-04T00:00:00.000Z'}],id:'task-binding',values:{config:'{}'}})).status).toBe(403);
+  }
+  expect((await reader('/v1/cursor','POST',{tables:['articles','WORKFLOW_PREFERENCES']})).status).toBe(403);
+  expect((await old('/v1/rows/pull','POST',pull('articles'))).status).toBe(200);
+  expect(db.db.query('SELECT config FROM workflow_preferences WHERE id=?').get('task-binding').config).toBe('{"v":1}');
+});
+
+test('restricted bounded query authorizes its projection, predicates and ordering',async()=>{
+  const db=preferenceFixture(),allow=preferenceColumns.map(c=>`tables:read:${preferenceTable}:${c}`);
+  const {call}=await setup(['tables:read',...allow],db,restrictions);
+  const {call:old}=await setup(['tables:read'],db,restrictions);
+  const query={table:preferenceTable,columns:['id','config'],limit:2};
+  expect((await old('/v1/rows/query','POST',query)).status).toBe(403);
+  expect((await call('/v1/rows/query','POST',query)).status).toBe(200);
+  for(const patch of [{table:'WoRkFlOw_PrEfErEnCeS'},{columns:['id','created_at']},
+    {filter:{column:'updated_at',op:'eq',value:revision}},{order:[{column:'hub_at',direction:'asc'}]}]){
+    expect((await call('/v1/rows/query','POST',{...query,...patch})).status).toBe(403);
+  }
+});
+
+test('owner retains restricted table replica and write access',async()=>{
+  const db=preferenceFixture(),{call}=await setup(['full'],db,restrictions);
+  expect((await call('/v1/rows/pull','POST',preferenceRead)).status).toBe(200);
+  expect((await call('/v1/cursor','POST',{tables:[preferenceTable]})).status).toBe(200);
+  const row={id:'task-binding',config:'{"v":1,"binding":{}}',updated_at:'2026-11-04T00:00:00.000Z'};
+  const pushed=await call('/v1/rows/push','POST',{table:preferenceTable,columns:Object.keys(row),rows:[row]});
+  expect(pushed.status).toBe(200);
+  expect((await pushed.json()).upserted).toBe(1);
+  expect(db.db.query('SELECT config FROM workflow_preferences WHERE id=?').get(row.id).config).toBe(row.config);
+});
+
+test('restricted metadata omits protected catalogs and stats and denies ungranted field metadata',async()=>{
+  const db=preferenceFixture();
+  db.db.exec("INSERT INTO catalog_properties(id,tbl,col,type,options) VALUES ('preferences.kind','workflow_preferences','kind','select','[]')");
+  const {call}=await setup(['tables:read',...preferenceColumns.map(c=>`tables:read:${preferenceTable}:${c}`)],db,restrictions);
+  for(const [path,method,body] of [
+    ['/v1/catalog','GET',undefined],['/v1/stats','POST',{}],
+  ]){
+    const response=await call(path,method,body);
+    expect(response.status).toBe(200);
+    const data=await response.text();
+    expect(data).toContain('articles');
+    expect(data.toLowerCase()).not.toContain(preferenceTable);
+  }
+  expect((await call('/v1/catalog/options?table=workflow_preferences&column=kind')).status).toBe(403);
+  expect((await call('/v1/catalog/projection','POST',{table:preferenceTable,columns:['kind']})).status).toBe(403);
+  const {call:owner}=await setup(['full'],db,restrictions);
+  expect(await (await owner('/v1/catalog')).text()).toContain(preferenceTable);
+});
+
+test('restricted mixed batch fails before a data read',async()=>{
+  const db=preferenceFixture();
+  const {call,env}=await setup(['tables:read'],db,restrictions);
+  const prepare=spyOn(env.DB,'prepare');
+  try{
+    expect((await call('/v1/rows/pull','POST',{batch:[pull('articles'),preferenceRead]})).status).toBe(403);
+    expect(prepare.mock.calls).toEqual([["SELECT name,sql FROM sqlite_master WHERE type='view'"]]);
+  }finally{prepare.mockRestore();}
+});
+
+test('restricted view names follow table authorization even with empty data',async()=>{
+  const db=preferenceFixture();
+  db.db.exec(`
+    CREATE VIEW preference_summary AS SELECT id FROM workflow_preferences WHERE 0;
+    CREATE VIEW preference_navigation AS SELECT id FROM preference_summary;
+    CREATE VIEW article_navigation AS SELECT * FROM articles;
+  `);
+  const {call}=await setup(['tables:read'],db,restrictions);
+  expect((await call('/v1/rows/pull','POST',{table:'preference_navigation',columns:['id'],limit:2})).status).toBe(403);
+  expect((await call('/v1/rows/pull','POST',{table:'article_navigation',columns:['id'],limit:2})).status).toBe(200);
+  expect((await call('/v1/cursor','POST',{tables:['preference_navigation']})).status).toBe(403);
+  expect((await call('/v1/schema/pull','POST',{})).status).toBe(403);
+  expect((await call('/v1/rows/pull','POST',{table:'catalog_tables',columns:['id'],limit:2})).status).toBe(403);
+});
+
+
+test('restricted policy preserves unrelated provenance slices',async()=>{
+  const db=preferenceFixture();
+  db.db.exec(`${provenanceTable};
+    INSERT INTO provenance(id,from_kind,to_kind,rel,hub_at)
+    VALUES ('visible','external','articles','evidence_of','${revision}');`);
+  const {call}=await setup(['tables:read'],db,restrictions);
+  const response=await call('/v1/rows/pull','POST',{
+    table:'provenance',columns:['id'],where:{to_kind:'articles'},since:'',limit:2,
+  });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({rows:[{id:'visible'}],next_cursor:null});
+});
+
+test('restricted deployment reserves full database downloads for owners',async()=>{
+  const {call}=await setup(['backups:read'],preferenceFixture(),restrictions);
+  expect((await call('/v1/backups/daily/data-2026-12-09T00-00-00.sql.gz')).status).toBe(403);
+});

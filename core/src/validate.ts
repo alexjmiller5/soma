@@ -139,7 +139,7 @@ export function validateRow(
 // so a column named `cast` or `order` is legal.
 const SAFE_IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/;
 export function ident(name: string): string {
-  if (!SAFE_IDENT.test(name)) throw new Error(`unsafe identifier: ${name}`);
+  if (typeof name !== "string" || !SAFE_IDENT.test(name)) throw new Error(`unsafe identifier: ${name}`);
   return name;
 }
 

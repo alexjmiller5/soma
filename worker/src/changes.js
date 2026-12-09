@@ -3,8 +3,8 @@
 // clients hold one hibernatable WebSocket and get `{seq, tables}` per burst of
 // commits; older replicas long-poll GET /v1/changes. Either way a remote edit
 // starts their sync round at once instead of on the next poll. The object keeps
-// no per-client state and never retries: a dropped message is covered by the
-// client's next round (every reconnect runs one).
+// table visibility on the socket attachment. A dropped message is covered by
+// the client's next round (every reconnect runs one).
 import { AsyncLocalStorage } from "node:async_hooks";
 import { deliverBackgroundPush, pushConfiguration } from "./apple-push.js";
 
@@ -74,6 +74,11 @@ export class ChangeSignal {
     if (isUpgrade(request)) {
       const [client, server] = Object.values(new WebSocketPair());
       this.state.acceptWebSocket(server);
+      const hidden = request.headers.get("X-Soma-Hidden-Tables");
+      server.serializeAttachment({
+        policy: this.env.RESTRICTED_TABLES ?? null,
+        hidden: hidden ? JSON.parse(hidden) : [],
+      });
       const headers = offered(request).includes(PROTOCOL) ? { "Sec-WebSocket-Protocol": PROTOCOL } : {};
       return new Response(null, { status: 101, webSocket: client, headers });
     }
@@ -99,10 +104,19 @@ export class ChangeSignal {
   }
 
   flush() {
-    const message = JSON.stringify({ seq: this.seq, tables: [...this.pending].sort() });
+    const tables = [...this.pending].sort();
     this.pending = null;
     for (const ws of this.state.getWebSockets()) {
-      try { ws.send(message); } catch { /* a closing socket reconnects and runs a round */ }
+      try {
+        const attachment = ws.deserializeAttachment?.();
+        if ((attachment?.policy ?? null) !== (this.env.RESTRICTED_TABLES ?? null)) {
+          ws.close(1012,"Reconnect for table policy");
+          continue;
+        }
+        const hidden = attachment?.hidden ?? [];
+        const visible = tables.filter(table=>!hidden.includes(table.toLowerCase()));
+        if (visible.length || !tables.length) ws.send(JSON.stringify({seq:this.seq,tables:visible}));
+      } catch { /* a closing socket reconnects and runs a round */ }
     }
     if (pushConfiguration(this.env)) return this.backgroundPush();
   }
@@ -140,9 +154,13 @@ const stub = (env) => env.CHANGES.get(env.CHANGES.idFromName("hub"));
 // GET /v1/changes with `Upgrade: websocket` opens the wake socket. Otherwise
 // GET /v1/changes?since=<seq>&wait=<seconds>: `{seq}` at once when it differs
 // from `since` (or none was given), otherwise when it moves or `wait` runs out.
-export async function changesRoute(env, url, request) {
+export async function changesRoute(env, url, request, hidden=[]) {
   if (!env.CHANGES) return Response.json({ error: "change signal unavailable" }, { status: 501 });
-  if (request && isUpgrade(request)) return stub(env).fetch(request);
+  if (request && isUpgrade(request)) {
+    const headers = new Headers(request.headers);
+    headers.set("X-Soma-Hidden-Tables",JSON.stringify(hidden));
+    return stub(env).fetch(new Request(request,{headers}));
+  }
   const since = url.searchParams.get("since"), wait = url.searchParams.get("wait") ?? "0";
   if ((since !== null && !/^\d+$/.test(since)) || !/^\d+$/.test(wait)) {
     return Response.json({ error: "since and wait must be non-negative integers" }, { status: 400 });

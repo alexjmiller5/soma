@@ -1,3 +1,5 @@
+import {restrictedColumns} from './restricted-tables.js';
+import {ScopeDenied} from './scopes.js';
 // Private proposal and original-key receipt state, never replica content.
 export const CHANGESET_DDL=[
   `CREATE TABLE IF NOT EXISTS _governance_changesets (
@@ -13,9 +15,10 @@ export function changesetReceipt(db,identity,status,targets,sql,args=[]){
   return db.prepare(`INSERT INTO _governance_changeset_receipts VALUES(?,?,?,(SELECT result FROM (${sql})),?)`)
     .bind(identity.key,identity.requestHash,status,...args,JSON.stringify(targets));
 }
-export async function readChangesetReceipt(db,identity){
-  const row=await db.prepare('SELECT request_hash,status,result FROM _governance_changeset_receipts WHERE receipt_key=?').bind(identity.key).first();
+export async function readChangesetReceipt(db,identity,restricted){
+  const row=await db.prepare('SELECT request_hash,status,result,targets_json FROM _governance_changeset_receipts WHERE receipt_key=?').bind(identity.key).first();
   if(!row)return null;
+  if(restricted?.size && JSON.parse(row.targets_json).some(({table})=>restrictedColumns(restricted,table))) throw new ScopeDenied();
   return row.request_hash===identity.requestHash?{status:row.status,body:JSON.parse(row.result)}:{status:409,body:{kind:'error',code:'idempotency_conflict',resolution:'unresolved',conflicts:[]}};
 }
 export function purgeChangesets(db,table,id){

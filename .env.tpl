@@ -20,6 +20,7 @@ APNS_PRIVATE_KEY=op://Soma/Soma ENV/APNS_PRIVATE_KEY
 
 # Exact browser origins allowed to read API responses, comma-separated.
 CORS_ORIGINS=op://Soma/Soma ENV/CORS_ORIGINS
+RESTRICTED_TABLES=op://Soma/Soma ENV/RESTRICTED_TABLES
 
 # Consumer-access policy (docs/consumer-access.md): JSON objects, {} when unused.
 # Deploy pushes them, so these fields are the declarative source of truth.

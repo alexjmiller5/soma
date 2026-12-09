@@ -309,3 +309,20 @@ includes the resolved `{kind,id}` after verified commit. `needs_review`,
 acceptance; query or resubmit the same UUID, never silently create a new one.
 The adapter owns receipt persistence, deduplication and mutation reconciliation;
 Soma adds no queue, receipt database or schedule.
+
+
+## Restricted application tables
+
+The installation-owned `RESTRICTED_TABLES` binding maps a protected table to
+its allowed projection, including `id`. Use an empty object for an installation
+without protected tables. A projected credential needs exact read grants for
+every selected, filtered or ordered column. Broad read and write grants give
+no access to protected rows. Full owners retain replica and backup access.
+
+Protect the table before creating it or copying data. Verify the installed
+policy and deny checks with empty or synthetic data, then confirm the intended
+profile's projection. Keep protected tables independent of public catalog SQL,
+foreign keys, triggers, derivations, virtual tables and subscriptions. View
+dependencies are excluded transitively. Non-owner schema replay and raw backup
+downloads are unavailable while the binding contains restrictions. Public
+provenance and history slices omit rows that reference a protected table.

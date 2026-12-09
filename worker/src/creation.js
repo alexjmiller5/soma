@@ -1,3 +1,4 @@
+import {restrictedColumns} from './restricted-tables.js';
 // One policy-bound initialization. No caller selects edge fields or a writer.
 import { checkedReads, prepareChecked, readGuards, enforcedRules, queryBudget } from './write.js';
 import { qident, sha256hex, validEditTimestamp, validatePush } from './validate.js';
@@ -114,7 +115,7 @@ async function plan(db,view,table,row,exact=false) {
   return {...prepared,assertion,transitions};
 }
 
-export async function handleCreation(request,tenant,env) {
+export async function handleCreation(request,tenant,env,restricted=new Map()) {
   if(request.method!=='POST')return reply('permission_denied',403);
   let raw,body;
   try {
@@ -129,6 +130,7 @@ export async function handleCreation(request,tenant,env) {
   const policy=(await creationPolicies(env)).find(p=>p.id===body.policy.id && p.revision===body.policy.revision && tenant.scopes.includes(creationGrant(p)));
   if(!policy)return reply('permission_denied',403);
   const p=policy.config;
+  if(restrictedColumns(restricted,p.table) || restrictedColumns(restricted,p.origin.table)) return reply('permission_denied',403);
   const fields=['policy','sourceId','target','updatedAt','values'];
   if(p.occurrenceType!=='none')fields.push('occurrenceKey');
   if(!keys(body,fields))return reply('invalid_creation',400);

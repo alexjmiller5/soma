@@ -1,4 +1,5 @@
 import {enrollmentProfile} from './enrollment-profile.js';
+import {restrictedRead} from './restricted-tables.js';
 import {checkedReads,readGuards,queryBudget} from './write.js';
 import {scopedTable,ScopeDenied,publicOptions} from './scopes.js';
 
@@ -17,7 +18,7 @@ export async function consumerConfig(request,tenant,env) {
   return reply({profile:{id:current.id,revision:current.revision},config:current.config});
 }
 
-export async function catalogProjection(request,tenant) {
+export async function catalogProjection(request,tenant,restricted=new Map()) {
   if(request.method!=='POST') return reply({error:'method not allowed'},405);
   let body;
   try {
@@ -39,6 +40,7 @@ export async function catalogProjection(request,tenant) {
     || !identifier(body.table) || !Array.isArray(body.columns) || !body.columns.length
     || body.columns.length>256 || new Set(body.columns).size!==body.columns.length || !body.columns.every(identifier))
     return reply({error:'invalid projection'},400);
+  if(!restrictedRead(restricted,tenant.scopes,body.table,body.columns)) return reply({error:'insufficient scope'},403);
   if(body.columns.some(c=>!tenant.scopes.includes(`catalog:read:${body.table}:${c}`)
     || !tenant.scopes.includes(`tables:read:${body.table}:${c}`))) return reply({error:'insufficient scope'},403);
   try {

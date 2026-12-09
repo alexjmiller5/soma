@@ -179,6 +179,9 @@ test("the cursor reports the schema log mark and tolerates tables the hub lacks"
 class FakeSocket {
   sent = [];
   closed = null;
+  attachment = null;
+  serializeAttachment(value) { this.attachment = value; }
+  deserializeAttachment() { return this.attachment; }
   send(message) { this.sent.push(message); }
   close(code, reason) { this.closed = { code, reason }; }
 }
@@ -385,4 +388,21 @@ test("a purge names the tables it hard-deleted from", async () => {
     rows: [{ id: "m", tbl: "people", row_id: "a", col: null, purged_at: T2, updated_at: T2 }] }, db, env));
   expect((await db.prepare("SELECT id FROM people").all()).results).toEqual([]);
   expect(CHANGES.bodies.map((b) => b.tables)).toEqual([["people"], ["purges"], ["people"]]);
+});
+
+
+test("restricted change sockets preserve visible names and reconnect legacy sockets", async () => {
+  const {state,accepted,loaded}=socketState();
+  const signal=new ChangeSignal(state,{RESTRICTED_TABLES:'{"preferences":["id"]}'});
+  await loaded();
+  const legacy=new FakeSocket();
+  state.acceptWebSocket(legacy);
+  const response=await signal.fetch(new Request("https://change-signal/",{headers:{
+    Upgrade:"websocket","X-Soma-Hidden-Tables":'["preferences"]',
+  }}));
+  expect(response.status).toBe(101);
+  await bumpTables(signal,["tasks","preferences"]);
+  await sleep(150);
+  expect(accepted[1].sent.map(JSON.parse)).toEqual([{seq:1,tables:["tasks"]}]);
+  expect(legacy.closed?.code).toBe(1012);
 });

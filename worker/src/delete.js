@@ -4,16 +4,17 @@ import { ROW_DELETE_RECEIPTS_DDL } from './governance-isolation.js';
 import { commitPreparedPatch, preparePatch, validRowRevision } from './patch.js';
 import { authorizeRowDelete, scopedTable } from './scopes.js';
 import { qident } from './validate.js';
+import { restrictedColumns } from './restricted-tables.js';
 import { checkedReads, queryBudget } from './write.js';
 
 const reply = (error,status) => Response.json({error},{status});
 const initialized = new WeakSet();
 
-export async function deleteRow(request,tenant,env) {
+export async function deleteRow(request,tenant,env,restricted=new Map()) {
   if(request.method!=='POST') return reply('method_not_allowed',405);
   let body;
   try { body=await request.json(); } catch { return reply('invalid_delete',400); }
-  if(!authorizeRowDelete(tenant.scopes,body)) return reply('insufficient scope',403);
+  if(restrictedColumns(restricted,body?.table) || !authorizeRowDelete(tenant.scopes,body)) return reply('insufficient scope',403);
   if(Object.keys(body).sort().join(',')!=='expected_revision,id,idempotency_key,table'
     || typeof body.id!=='string' || !body.id.trim() || !validRowRevision(body.expected_revision)
     || typeof body.idempotency_key!=='string' || !/^[A-Za-z0-9._-]{1,128}$/.test(body.idempotency_key)) {

@@ -151,7 +151,8 @@ async function boundedJson(request,maximum=1_048_576) {
   } finally {await reader.cancel().catch(()=>{});}
 }
 
-export async function handleSubscription(request,tenant) {
+export async function handleSubscription(request,tenant,restricted=new Map()) {
+  tenant={...tenant,restricted};
   try {
     const url=new URL(request.url),match=/^\/v1\/subscriptions(?:\/([0-9a-f-]{36})(?:\/(events|ack))?)?$/.exec(url.pathname);
     if(!match) throw new ScopeDenied('insufficient scope');
