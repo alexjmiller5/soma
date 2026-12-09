@@ -49,6 +49,7 @@ jobs:
           ROW_CREATION_POLICIES: op://Soma/Soma ENV/ROW_CREATION_POLICIES
           EDIT_AUDIT_KEYS: op://Soma/Soma ENV/EDIT_AUDIT_KEYS
           BACKUP_API_TOKEN: op://Soma/Soma ENV/BACKUP_API_TOKEN
+          BACKUP_HEALTHCHECK_URL: op://Soma/Soma ENV/BACKUP_HEALTHCHECK_URL
           CAPTURE_INBOX_POLICIES: op://Soma/Soma ENV/CAPTURE_INBOX_POLICIES
           CAPTURE_ADAPTERS: op://Soma/Soma ENV/CAPTURE_ADAPTERS
           DERIVATIONS: op://Soma/Soma Hub Derivations Config/DERIVATIONS
@@ -58,7 +59,7 @@ jobs:
       - name: Sync service secrets
         working-directory: worker
         run: |
-          bun -e 'import {profileSecrets} from "./src/enrollment-profile.js";const names=["APNS_CONFIG","APNS_PRIVATE_KEY","ROW_CREATION_POLICIES","EDIT_AUDIT_KEYS","BACKUP_API_TOKEN","CAPTURE_ADAPTERS","CAPTURE_INBOX_POLICIES","DERIVATIONS"];const v=Object.fromEntries(names.map(n=>[n,process.env[n]]));Object.assign(v,profileSecrets(process.env.ENROLLMENT_PROFILES));process.stdout.write(JSON.stringify(v))' | bunx wrangler@4 secret bulk
+          bun -e 'import {profileSecrets} from "./src/enrollment-profile.js";const names=["APNS_CONFIG","APNS_PRIVATE_KEY","ROW_CREATION_POLICIES","EDIT_AUDIT_KEYS","BACKUP_API_TOKEN","BACKUP_HEALTHCHECK_URL","CAPTURE_ADAPTERS","CAPTURE_INBOX_POLICIES","DERIVATIONS"];const v=Object.fromEntries(names.map(n=>[n,process.env[n]]));Object.assign(v,profileSecrets(process.env.ENROLLMENT_PROFILES));process.stdout.write(JSON.stringify(v))' | bunx wrangler@4 secret bulk
       # Nonsecret configuration stays a variable; replacing an existing var with
       # a same-named secret is rejected by Cloudflare.
       - working-directory: worker

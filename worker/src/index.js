@@ -40,6 +40,20 @@ import { hasSchemaAccess, scopedReplicaUnsupported, sessionCapabilities, broadTa
 // Must match the trigger in wrangler.jsonc.
 const SWEEP_CRON = "*/15 * * * *";
 
+async function pingBackupHealthcheck(base, suffix = "") {
+  if (!base) return;
+  try {
+    const response = await fetch(base + suffix, {
+      method: "POST",
+      redirect: "error",
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) console.warn("Soma backup Healthchecks ping rejected", response.status);
+  } catch {
+    console.warn("Soma backup Healthchecks ping failed");
+  }
+}
+
 const NOW = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
 const RENAME_TABLE = /^\s*ALTER\s+TABLE\s+\S+\s+RENAME\s+TO\b/i;
 
@@ -1118,7 +1132,15 @@ export default {
       }
       // Awaited, not waitUntil: a failed backup fails the cron run, so the
       // provider's cron history shows it (backup.js also notifies).
-      else await backup(env, new Date(event.scheduledTime));
+      else {
+        try {
+          await backup(env, new Date(event.scheduledTime));
+        } catch (error) {
+          await pingBackupHealthcheck(env.BACKUP_HEALTHCHECK_URL, "/fail");
+          throw error;
+        }
+        await pingBackupHealthcheck(env.BACKUP_HEALTHCHECK_URL);
+      }
     });
   },
 };

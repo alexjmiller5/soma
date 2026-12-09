@@ -33,3 +33,4 @@ CAPTURE_ADAPTERS=op://Soma/Soma ENV/CAPTURE_ADAPTERS
 # The backup cron's Cloudflare token for D1's export API (D1 Write, minted by
 # scripts/provision.py; see worker/src/backup.js).
 BACKUP_API_TOKEN=op://Soma/Soma ENV/BACKUP_API_TOKEN
+BACKUP_HEALTHCHECK_URL=op://Soma/Soma ENV/BACKUP_HEALTHCHECK_URL

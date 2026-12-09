@@ -167,3 +167,38 @@ test("backups:write takes a manual copy of the data database, at most once an ho
   const listed = (await (await call("/v1/backups", { token: await mint("reader", "backups:read") })).json()).backups[0];
   expect(listed).toEqual(backup);
 });
+
+test("the scheduled backup pings Healthchecks after committing dumps and checksums", async () => {
+  const { env } = await setup();
+  const scheduledTime = Date.parse("2026-10-09T09:10:00Z");
+  const ping = "https://heartbeat.example.test/soma";
+  env.BACKUP_HEALTHCHECK_URL = ping;
+  const pinged = [];
+  globalThis.fetch = async (target) => {
+    if (String(target) === ping) {
+      for (const name of ["auth", "life"]) {
+        const key = `daily/${name}-2026-10-09T09-10-00.sql.gz`;
+        expect((await env.BACKUPS.head(key)).size).toBeGreaterThan(0);
+        expect((await env.BACKUPS.head(`${key}.sha256`)).customMetadata.sha256).toMatch(/^[a-f0-9]{64}$/);
+      }
+      pinged.push(target);
+      return new Response("monitor unavailable", { status: 503 });
+    }
+    if (String(target) === "https://signed.test/backup") return new Response("CREATE TABLE example (id INTEGER);");
+    return Response.json({ success: true, result: { status: "complete", result: { signed_url: "https://signed.test/backup" } } });
+  };
+  await worker.scheduled({ cron: "10 9 * * *", scheduledTime }, env, { waitUntil() {} });
+  expect(pinged).toEqual([ping]);
+});
+
+test("the scheduled backup signals failure and preserves its original error", async () => {
+  const { env } = await setup();
+  env.BACKUP_HEALTHCHECK_URL = "https://heartbeat.example.test/soma";
+  const seen = [];
+  globalThis.fetch = async (target) => {
+    if (String(target).startsWith("https://heartbeat.example.test/")) seen.push(String(target));
+    return new Response("unavailable", { status: 503 });
+  };
+  await expect(worker.scheduled({ cron: "10 9 * * *", scheduledTime: Date.parse("2026-10-09T09:10:00Z") }, env, { waitUntil() {} })).rejects.toThrow("D1 export 503");
+  expect(seen).toEqual(["https://heartbeat.example.test/soma/fail"]);
+});

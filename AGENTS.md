@@ -974,6 +974,11 @@ the backup, so a failure fails the run in Cloudflare's cron history; it also
 posts `backup.failed` (critical) into the notification feed, and the first
 success after a failure, or after a newest daily copy older than 26 h, posts
 `backup.recovered`. `POST /v1/backup` (full/admin) runs the same path on demand.
+The scheduled 09:10 UTC run reports its outcome to the dedicated Soma project's
+`soma-hub-backup` Healthchecks check after the dumps and checksums commit.
+The check uses 90 minutes of grace and project email alerts. Store the
+per-check URL as `BACKUP_HEALTHCHECK_URL` in Soma ENV. On-demand copies leave
+the production heartbeat alone.
 Restoring into D1 goes through `scripts/d1-fit-dump.py` (tested by
 `tests/test_d1_fit_dump.py`): the export writes rows over D1's 100 KB statement
 limit as single INSERTs, which `wrangler d1 execute --file` refuses
