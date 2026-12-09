@@ -1271,6 +1271,7 @@ storage credentials never leave this service.
 |---|---|
 | Flighty Sync | `raw/flighty/` |
 | Page Archiver | `captures/pages/` |
+| Iris Files property | `iris-files/` (read and write via enrolled workspace connection) |
 | Public Event Archiver pilot | `captures/event-pilot/` |
 | Screentime Dashboard | `raw/screentime/` |
 | Music Sync | `raw/spotify-pull/`, `raw/spotify-capture/` |
