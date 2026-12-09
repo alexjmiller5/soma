@@ -174,21 +174,21 @@ test("the scheduled backup pings Healthchecks after committing dumps and checksu
   const ping = "https://heartbeat.example.test/soma";
   env.BACKUP_HEALTHCHECK_URL = ping;
   const pinged = [];
-  globalThis.fetch = async (target) => {
+  globalThis.fetch = async (target, options) => {
     if (String(target) === ping) {
       for (const name of ["auth", "life"]) {
         const key = `daily/${name}-2026-10-09T09-10-00.sql.gz`;
         expect((await env.BACKUPS.head(key)).size).toBeGreaterThan(0);
         expect((await env.BACKUPS.head(`${key}.sha256`)).customMetadata.sha256).toMatch(/^[a-f0-9]{64}$/);
       }
-      pinged.push(target);
+      pinged.push({ target, redirect: options.redirect });
       return new Response("monitor unavailable", { status: 503 });
     }
     if (String(target) === "https://signed.test/backup") return new Response("CREATE TABLE example (id INTEGER);");
     return Response.json({ success: true, result: { status: "complete", result: { signed_url: "https://signed.test/backup" } } });
   };
   await worker.scheduled({ cron: "10 9 * * *", scheduledTime }, env, { waitUntil() {} });
-  expect(pinged).toEqual([ping]);
+  expect(pinged).toEqual([{ target: ping, redirect: "manual" }]);
 });
 
 test("the scheduled backup signals failure and preserves its original error", async () => {

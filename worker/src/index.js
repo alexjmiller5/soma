@@ -45,7 +45,8 @@ async function pingBackupHealthcheck(base, suffix = "") {
   try {
     const response = await fetch(base + suffix, {
       method: "POST",
-      redirect: "error",
+      // Do not follow redirects. Older Workers reject the "error" mode.
+      redirect: "manual",
       signal: AbortSignal.timeout(5000),
     });
     if (!response.ok) console.warn("Soma backup Healthchecks ping rejected", response.status);
