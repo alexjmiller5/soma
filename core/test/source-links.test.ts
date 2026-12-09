@@ -78,3 +78,29 @@ test('record links never discard trailing line terminators from the input identi
     expect(await resolve(db, `items/local-id${suffix}`)).toEqual({});
   }
 });
+
+test('explicit redirects keep old record paths and source URLs working after a move', async () => {
+  const db=await local();
+  await db.run('CREATE TABLE archive (id TEXT PRIMARY KEY, name TEXT, deleted_at TEXT)');
+  await db.run("INSERT INTO archive VALUES ('moved-id','Moved',NULL)");
+  await db.run("INSERT INTO catalog_tables(id,display) VALUES ('archive','name'),('record_redirects',NULL)");
+  await db.run('CREATE TABLE record_redirects (id TEXT PRIMARY KEY, source_table TEXT, source_row TEXT, target_table TEXT, target_row TEXT, deleted_at TEXT)');
+  await db.run("INSERT INTO record_redirects VALUES ('redirect','items','local-id','archive','moved-id',NULL)");
+  expect(await resolve(db,'items/local-id')).toEqual({destination:{table:'items',row:'local-id'}});
+  await db.run("UPDATE items SET deleted_at='trash' WHERE id='local-id'");
+  for (const link of ['items/local-id', 'iris://table/items/row/local-id', 'https://notion.so/'+source]) {
+    expect(await resolve(db,link)).toEqual({destination:{table:'archive',row:'moved-id'}});
+  }
+  await db.run("UPDATE archive SET deleted_at='trash' WHERE id='moved-id'");
+  expect(await resolve(db,'items/local-id')).toEqual({});
+  await db.run("UPDATE record_redirects SET deleted_at='trash'");
+  expect(await resolve(db,'items/local-id')).toEqual({destination:{table:'items',row:'local-id'}});
+});
+
+test('conflicting redirects fail without selecting a coincidental destination', async () => {
+  const db=await local();
+  await db.run("INSERT INTO catalog_tables(id,display) VALUES ('record_redirects',NULL)");
+  await db.run('CREATE TABLE record_redirects (id TEXT PRIMARY KEY, source_table TEXT, source_row TEXT, target_table TEXT, target_row TEXT, deleted_at TEXT)');
+  await db.run("INSERT INTO record_redirects VALUES ('one','items','gone','items','local-id',NULL),('two','items','gone','items','other',NULL)");
+  await expect(resolve(db,'items/gone')).rejects.toThrow(/multiple/i);
+});

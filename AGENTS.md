@@ -134,6 +134,10 @@ reads never provision either store or rewrite saved definitions.
   catalog tables and exact row IDs, and supported Notion URLs through live,
   whole-record `imported_from` provenance. It never infers a destination from
   coincidental row IDs. Missing mappings stay external; ambiguous mappings fail.
+  A cataloged `record_redirects` table can preserve an absent or tombstoned
+  row's address after a move. Its columns are `source_table`, `source_row`,
+  `target_table`, and `target_row`. A live source wins. A redirect must
+  point directly to a live target, and conflicting destinations fail closed.
   Hosts re-read the returned destination through their usual navigation guards.
 - `core/src/references.ts` owns incoming catalog relations. `referenceSources`
   lists metadata without scanning data; `referencedBy` reads one bounded local

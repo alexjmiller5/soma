@@ -13,6 +13,29 @@ function notionPage(url: string): string | undefined {
   return last?.match(/(?:^|-)([a-f0-9]{32}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/i)?.[1].replaceAll('-', '').toLowerCase();
 }
 
+// A move may retain a tombstone for history, but live rows always keep their identity.
+async function resolveRecord(db: SqlDriver, table: string, row: string): Promise<SourceLinkResult> {
+  const catalog = await readCatalog(db);
+  const listed = (name: string) => catalog.tables.some(candidate => candidate.id === name);
+  const supportsMoves = listed('record_redirects');
+  const record = listed(table) && (await db.all(
+    `SELECT id${supportsMoves ? ',deleted_at' : ''} FROM ${qident(table)} WHERE id COLLATE BINARY = ? LIMIT 1`, [row]
+  ))[0];
+  const original = record && record.id === row ? { destination: { table, row } } : {};
+  if ((record && record.deleted_at == null) || !supportsMoves) return original;
+  const fields = new Set((await db.all("SELECT name FROM pragma_table_info('record_redirects')")).map(column => column.name));
+  if (!['source_table','source_row','target_table','target_row','deleted_at'].every(field => fields.has(field))) return original;
+  const redirects = await db.all(`SELECT DISTINCT target_table,target_row FROM record_redirects
+    WHERE source_table COLLATE BINARY = ? AND source_row COLLATE BINARY = ? AND deleted_at IS NULL LIMIT 2`, [table,row]);
+  if (!redirects.length) return original;
+  if (redirects.length > 1) throw Error('This record has multiple move destinations.');
+  const { target_table, target_row } = redirects[0];
+  if (typeof target_table !== 'string' || typeof target_row !== 'string' || !listed(target_table)) return {};
+  const target = (await db.all(`SELECT id FROM ${qident(target_table)}
+    WHERE id COLLATE BINARY = ? AND deleted_at IS NULL LIMIT 1`, [target_row]))[0];
+  return target?.id === target_row ? { destination: { table: target_table, row: target_row } } : {};
+}
+
 export async function resolveSourceLink(db: SqlDriver, args: SourceLinkArgs): Promise<SourceLinkResult> {
   if (!args || typeof args !== 'object' || Array.isArray(args) || typeof args.url !== 'string' || Object.keys(args).some(key => key !== 'url')) throw Error('Invalid source link');
   // An explicit local identity is not a URL or a provenance inference. Keep
@@ -30,10 +53,7 @@ export async function resolveSourceLink(db: SqlDriver, args: SourceLinkArgs): Pr
     : null;
   if (direct) return db.transaction(async () => {
     const [, table, row] = direct;
-    const catalog = await readCatalog(db);
-    if (!catalog.tables.some(candidate => candidate.id === table)) return {};
-    const records = await db.all(`SELECT id FROM ${qident(table)} WHERE id COLLATE BINARY = ? LIMIT 1`, [row]);
-    return records[0]?.id === row ? {destination:{table,row}} : {};
+    return resolveRecord(db, table, row);
   });
   const page = notionPage(args.url);
   if (!page) return {};
@@ -48,9 +68,6 @@ export async function resolveSourceLink(db: SqlDriver, args: SourceLinkArgs): Pr
     if (edges.length > 1) throw Error('This source has multiple imported destinations. Open the original link or review its source mappings.');
     const edge=edges[0];
     if (!edge || typeof edge.to_kind !== 'string' || typeof edge.to_ref !== 'string') return {};
-    const catalog=await readCatalog(db);
-    if (!catalog.tables.some(table=>table.id===edge.to_kind)) return {};
-    const records=await db.all(`SELECT id FROM ${qident(edge.to_kind)} WHERE id COLLATE BINARY = ? LIMIT 1`,[edge.to_ref]);
-    return records[0]?.id === edge.to_ref ? {destination:{table:edge.to_kind,row:edge.to_ref}} : {};
+    return resolveRecord(db, edge.to_kind, edge.to_ref);
   });
 }
