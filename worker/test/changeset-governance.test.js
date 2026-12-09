@@ -37,8 +37,8 @@ async function fixture(){
   const snapshot=()=>[env.DB,env.AUTH_DB].map(db=>db.db.serialize());
   return {env,call,agent,snapshot};
 }
-async function propose(f){
-  const preview=await f.call(prefix+'preview',input,f.agent);
+async function propose(f,changeset=input){
+  const preview=await f.call(prefix+'preview',changeset,f.agent);
   expect(preview.status).toBe(200);expect(preview.body.kind).toBe('success');
   const request={previewToken:preview.body.value.previewToken,idempotencyKey:'create-1'};
   const proposal=await f.call(prefix+'proposals/create',request,f.agent);
@@ -214,6 +214,7 @@ test('HTTP proposal and whole-set receipt fit enforced SQLite and D1 bounds',asy
       }
     }
     f.env.DB=db;
+    enableEditAudit(f);
     const {proposal}=await propose(f),a=await approveRequest(f,proposal),r=await f.call(prefix+'proposals/approve',a);
     expect(r.status).toBe(200);expect(r.body.kind).toBe('success');expect(r.body.value.rows.map(r=>r.id)).toEqual(['e','b']);
     expect((await f.call(prefix+'proposals/approve',a)).body).toEqual(r.body);
@@ -297,4 +298,100 @@ test('canonical client receives the capacity refusal while missing service confi
   delete f.env.GOVERNANCE_PREVIEW_KEY;
   const before=f.snapshot(),r=await f.call(prefix+'preview',input,f.agent);
   expect(r.status).toBe(503);expect(r.body).toEqual({kind:'unavailable'});expect(f.snapshot()).toEqual(before);
+});
+
+const enableEditAudit=f=>{
+  f.env.EDIT_AUDIT_KEYS=JSON.stringify({active:'fixture',keys:{fixture:Buffer.alloc(32,11).toString('base64url')}});
+};
+const readOwnerAudit=async f=>{
+  const response=await hub.fetch(new Request('https://hub.test/login/edit-audit'),f.env,{
+    access:{aud:'aud',getIdentity:async()=>({email:'user@example.test'})},waitUntil(){},
+  });
+  expect(response.status).toBe(200);
+  return (await response.json()).receipts;
+};
+
+test('changeset edit audit records each changed target once for the owner',async()=>{
+  const f=await fixture();
+  enableEditAudit(f);
+  const {proposal}=await propose(f),request=await approveRequest(f,proposal);
+  expect((await f.call(prefix+'proposals/approve',request,f.agent)).status).toBe(403);
+  expect(await readOwnerAudit(f)).toEqual([]);
+  const approved=await f.call(prefix+'proposals/approve',request);
+  expect(approved.body.kind).toBe('success');
+  expect((await f.call(prefix+'proposals/approve',request)).body).toEqual(approved.body);
+  const {operationId,rows}=approved.body.value;
+  const receipts=(await readOwnerAudit(f)).sort((a,b)=>a.table.localeCompare(b.table));
+  expect(receipts).toEqual([
+    expect.objectContaining({type:'governed-changeset',table:'buckets',rowId:'b',columns:['label'],updatedAt:rows[1].revision.updated_at}),
+    expect.objectContaining({type:'governed-changeset',table:'entries',rowId:'e',columns:['bucket','qty'],updatedAt:rows[0].revision.updated_at}),
+  ]);
+  for(const receipt of receipts){
+    expect(receipt.credentialLabel).toBe('Synthetic device');
+    expect(receipt.credentialId).toBe(receipts[0].credentialId);
+    expect(receipt.historyOperation).toBe(operationId);
+  }
+  expect(receipts[0].credentialId).toBeString();
+  expect(JSON.stringify(receipts)).not.toContain('whole');
+  expect(JSON.stringify(f.env.DB.db.query('SELECT * FROM _governance_edit_audit').all())).not.toContain(operationId);
+  const bearerOnly=await hub.fetch(new Request('https://hub.test/login/edit-audit',{
+    headers:{Authorization:'Bearer user'},
+  }),f.env,{waitUntil(){}});
+  expect(bearerOnly.ok).toBe(false);
+  const {applyPurges}=await import('../src/purge.js');
+  await applyPurges(f.env.DB,[{tbl:'buckets',row_id:'b',col:'label',purged_at:'2099-01-01T00:00:00.000Z'}],f.env);
+  expect((await f.call(prefix+'proposals/approve',request)).body).toEqual({kind:'purged'});
+  expect((await readOwnerAudit(f)).map(r=>r.table)).toEqual(['entries']);
+});
+
+test('changeset edit audit failure rolls back the entire approved mutation',async()=>{
+  const f=await fixture();
+  enableEditAudit(f);
+  const {proposal}=await propose(f),request=await approveRequest(f,proposal);
+  const db=f.env.DB,prepare=db.prepare.bind(db);
+  let auditWrites=0;
+  db.prepare=sql=>{
+    const stmt=prepare(sql);
+    if(sql.startsWith('INSERT INTO _governance_edit_audit(')){
+      const run=stmt.run.bind(stmt);
+      stmt.run=async()=>{await run();if(++auditWrites===2)throw Error('synthetic audit storage failure');};
+    }
+    return stmt;
+  };
+  expect((await f.call(prefix+'proposals/approve',request)).status).toBe(503);
+  expect(auditWrites).toBe(2);
+  expect(db.db.query("SELECT label FROM buckets WHERE id='b'").get().label).toBe('whole');
+  expect(db.db.query('SELECT count(*) AS n FROM entries').get().n).toBe(0);
+  expect(db.db.query('SELECT count(*) AS n FROM _governance_history').get().n).toBe(0);
+  expect(db.db.query('SELECT state FROM _governance_changesets WHERE id=?').get(proposal.id).state).toBe('pending');
+  expect(await readOwnerAudit(f)).toEqual([]);
+});
+
+test('changeset edit audit records the soft deletion field',async()=>{
+  const f=await fixture();
+  enableEditAudit(f);
+  const {proposal}=await propose(f,{operations:[{kind:'soft_delete',table:'buckets',id:'b',expected_revision:revision}],reads:[]});
+  const request=await approveRequest(f,proposal);
+  const approved=await f.call(prefix+'proposals/approve',request);
+  expect(approved.body.kind).toBe('success');
+  expect(await readOwnerAudit(f)).toEqual([expect.objectContaining({
+    type:'governed-changeset',table:'buckets',rowId:'b',columns:['deleted_at'],
+    historyOperation:approved.body.value.operationId,
+  })]);
+});
+
+test('changeset edit audit omits unchanged touched fields and entirely unchanged patches',async()=>{
+  const f=await fixture();
+  enableEditAudit(f);
+  f.env.DB.db.exec(`INSERT INTO buckets VALUES('other','whole','keep','${old}',NULL,NULL)`);
+  const {proposal}=await propose(f,{operations:[
+    {kind:'patch',table:'buckets',id:'b',expected_revision:revision,values:{label:'whole',note:'keep'}},
+    {kind:'patch',table:'buckets',id:'other',expected_revision:revision,values:{label:'changed',note:'keep'}},
+  ],reads:[]});
+  const approved=await f.call(prefix+'proposals/approve',await approveRequest(f,proposal));
+  expect(approved.body.kind).toBe('success');
+  expect(approved.body.value.rows.map(row=>row.id)).toEqual(['b','other']);
+  expect(await readOwnerAudit(f)).toEqual([expect.objectContaining({
+    table:'buckets',rowId:'other',columns:['label'],historyOperation:approved.body.value.operationId,
+  })]);
 });

@@ -1313,16 +1313,20 @@ The existing Cloudflare Access owner browser reads recent receipts at
 downloadable backups store ciphertext with keyed row lookup values. Receipts
 contain an opaque credential-instance ID and its label, target, changed field names and timing,
 without values or token material. Conditional patches link to their private
-history operation without putting the audit receipt ID into history. Governed
-proposal approvals likewise link to the committed operation and attribute the
-authenticated approving credential.
+history operation without putting the audit receipt ID into history. Single-row
+governed approvals and bounded governed changeset approvals link to the committed
+operation and attribute the authenticated approving credential. Bounded changesets
+record creates, changed patches and soft deletions per target in the same D1
+batch as the approval. An unchanged patch creates no edit receipt.
 
 `EDIT_AUDIT_KEYS` is service-owned JSON with `active` and `keys`. Each version
 has a unique identifier and a separate random 32-byte unpadded base64url value.
 Switch `active` to rotate and retain older versions for reads, purges and backup
 recovery. Restore the matching key set separately from a data backup. Explicit
-row or column purges also remove covered receipts. Catalog and provenance
-pushes, changeset commits and derivations are outside current receipt coverage.
+row or column purges remove covered receipts. Receipt coverage still excludes
+replica schema, catalog and provenance pushes, explicit purge operations,
+and hub derivation writes, including their provenance updates. Authenticated
+local-writer attribution remains outside the hub receipt contract.
 
 ## Durable change recording
 

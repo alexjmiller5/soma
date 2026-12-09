@@ -87,13 +87,14 @@ export async function editAuditWriter(env,tenant,{deferSchema=false}={}) {
     return {id,rowId,revision:updatedAt,keyId:ring.active,rowTag,iv:b64(iv),ciphertext:b64(new Uint8Array(ciphertext))};
   };
   const sealTransitions=async (table,transitions,input,type,operationId=null)=>{
+    const changeset=type==='governed-changeset';
     const writable=new Map(input.map(row=>[row.id,Object.keys(row)]));
     const records=[];
     for (const {before,after,touched} of transitions) {
-      const supplied=type==='sync-upload' || type==='governed-approval' ? touched : writable.get(after.id) ?? [];
-      const columns=supplied.filter(col=>(!ignoredFields.has(col) || type==='sync-upload' && col==='deleted_at') &&
+      const supplied=type==='sync-upload' || type==='governed-approval' || changeset ? touched : writable.get(after.id) ?? [];
+      const columns=supplied.filter(col=>(!ignoredFields.has(col) || (type==='sync-upload' || changeset) && col==='deleted_at') &&
         (before ? !Object.is(before[col],after[col]) : after[col]!=null)).sort();
-      if ((type==='patch' || type==='governed-approval') && !columns.length) continue;
+      if ((type==='patch' || type==='governed-approval' || changeset && before) && !columns.length) continue;
       records.push(await sealReceipt({type,table,rowId:after.id,columns,updatedAt:after.updated_at,
         ...(operationId ? {historyOperation:operationId} : {})}));
     }

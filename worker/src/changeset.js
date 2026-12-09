@@ -73,7 +73,7 @@ export async function prepareChangeset(database,operations,{authorize,view:provi
     group.operations.push(op);
   }
   const updatedAt=new Date(millis).toISOString();if(!validEditTimestamp(updatedAt))fail('invalid_changeset');
-  const prepared=[];let historyInitialization=false;
+  const prepared=[],receiptTargets=[];let historyInitialization=false;
   for(const group of groups.values()){
     const {table}=group;
     const proposed=group.operations.map(op=>({id:op.id,...(op.kind==='soft_delete'?{deleted_at:updatedAt}:op.values),updated_at:updatedAt}));
@@ -102,17 +102,23 @@ export async function prepareChangeset(database,operations,{authorize,view:provi
     for(const op of group.operations)plan.checks.push(db.prepare(`SELECT CASE WHEN EXISTS (
       SELECT 1 FROM ${qident(table)} WHERE id=? AND updated_at=?) THEN 1 ELSE abs(-9223372036854775808) END AS life_write_conflict`).bind(op.id,updatedAt));
     prepared.push(plan);
+    receiptTargets.push({table,transitions});
   }
   changes.sort((a,b)=>operations.findIndex(o=>o.table===a.table && o.id===a.id)-operations.findIndex(o=>o.table===b.table && o.id===b.id));
-  const plan={db,view,operations:structuredClone(operations),changes,prepared,updatedAt};plans.add(plan);return plan;
+  const plan={db,view,operations:structuredClone(operations),changes,prepared,updatedAt,receiptTargets,operationId};plans.add(plan);return plan;
 }
 
-export async function commitChangeset(plan,{after=[],probe=false}={}){
+export async function commitChangeset(plan,{after=[],probe=false,audit=null}={}){
   if(!plans.has(plan))fail('invalid_changeset');
   const {db,view,prepared,operations}=plan;
   const statements=[...readGuards(db,view.reads),...prepared.flatMap(p=>p.begin),...prepared.flatMap(p=>p.statements),...prepared.flatMap(p=>p.checks)];
   const offset=statements.length;
   for(const op of operations)statements.push(db.prepare(`SELECT id,updated_at,hub_at FROM ${qident(op.table)} WHERE id=?`).bind(op.id));
+  if(audit && !probe){
+    for(const {table,transitions} of plan.receiptTargets){
+      statements.push(...await audit.direct(db,table,transitions,[],'governed-changeset',plan.operationId));
+    }
+  }
   statements.push(...after,...prepared.flatMap(p=>p.end));
   if(probe){
     const key='_life_write_'+crypto.randomUUID().replaceAll('-','')+'_probe';

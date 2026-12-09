@@ -1,3 +1,4 @@
+import {editAuditWriter} from './edit-audit.js';
 import {prepareChangeset,commitChangeset,validOperations,changesetLimits} from './changeset.js';
 import {checkedReads,readGuards,queryBudget} from './write.js';
 import {configuration,seal,unseal,same} from './governance-preview.js';
@@ -172,7 +173,8 @@ export async function handleChangesetGovernance(request,tenant,env,operation){
     if(approve){
       const receipt=changesetReceipt(db,identity,200,targets,resultSQL(binding.input.operations),
         [JSON.stringify(binding.input.operations),operationId,loaded.id,loaded.version,JSON.stringify(tenant.governance.actor),now]);
-      await commitChangeset(p.prepared,{after:[db.prepare("UPDATE _governance_changesets SET state='approved',updated_at=? WHERE id=?").bind(now,loaded.id),receipt]});
+      const audit=await editAuditWriter(env,tenant,{deferSchema:true});
+      await commitChangeset(p.prepared,{audit,after:[db.prepare("UPDATE _governance_changesets SET state='approved',updated_at=? WHERE id=?").bind(now,loaded.id),receipt]});
       return replay(db,identity);
     }
     const proposal={id:crypto.randomUUID(),version:crypto.randomUUID(),state:'pending',input:binding.input,changes:p.changes,dependencies:p.dependencies,
