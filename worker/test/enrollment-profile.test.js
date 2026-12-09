@@ -150,6 +150,15 @@ test('read-only profiles are labelled read-only',async()=>{
  expect(html).toContain('Read-only access:');expect(html).not.toContain('Read and write access');
 });
 
+test('deletion profiles disclose write access during approval',async()=>{
+ const scopes=['tables:read:contacts','tables:delete:contacts'];
+ const e=env();e.ENROLLMENT_PROFILES=JSON.stringify({'contact-deleter-v1':{label:'Contact Deleter',scopes}});
+ const {html,session}=await approve(e,'contact-deleter-v1','delete-candidate');
+ expect(html).toContain('Read and write access');
+ expect(session.scopes).toEqual([...scopes].sort());
+ expect(session.capabilities.replica_sync).toBe(false);
+});
+
 test('a gzip-compressed profile set resolves exactly like its JSON and stays bounded',async()=>{
  const {enrollmentProfile}=await import('../src/enrollment-profile.js');
  const gzip=text=>'gzip:'+Buffer.from(Bun.gzipSync(text)).toString('base64');

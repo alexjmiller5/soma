@@ -12,6 +12,11 @@ const simple = new RegExp('^(?:tables:read|tables:write|streams:append|backups:r
   + '|files:(?:read|write):(?:[A-Za-z0-9_][A-Za-z0-9._-]*/)+)$');
 const reserved = (table: string) => /^(?:sqlite_|catalog_)/i.test(table) || /^(?:history|provenance|purges)$/i.test(table);
 
+export function hasDeleteRevisionReads(scopes: readonly string[], table: string): boolean {
+  return scopes.includes('tables:read') || scopes.includes(`tables:read:${table}`)
+    || ['id', 'updated_at', 'hub_at'].every(column => scopes.includes(`tables:read:${table}:${column}`));
+}
+
 export function validEnrollmentScopes(scopes: unknown): scopes is string[] {
   if (!Array.isArray(scopes) || !scopes.length || scopes.length > 512
     || new Set(scopes).size !== scopes.length) return false;
@@ -20,6 +25,8 @@ export function validEnrollmentScopes(scopes: unknown): scopes is string[] {
     if (simple.test(scope)) return true;
     const whole = /^tables:(?:read|write):([A-Za-z][A-Za-z0-9_]*)$/.exec(scope);
     if (whole) return !reserved(whole[1]!);
+    const deletion = /^tables:delete:([A-Za-z][A-Za-z0-9_]*)$/.exec(scope);
+    if (deletion) return !reserved(deletion[1]!) && hasDeleteRevisionReads(scopes, deletion[1]!);
     // Origin edges onto rows the same profile may write.
     const edge = /^provenance:create:([A-Za-z][A-Za-z0-9_]*)$/.exec(scope);
     if (edge) return !reserved(edge[1]!) && scopes.includes(`tables:write:${edge[1]}`);

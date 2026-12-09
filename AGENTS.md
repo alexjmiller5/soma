@@ -854,13 +854,20 @@ disables cross-origin browser reads; CORS does not replace bearer-token auth.
 
 Profile enrollment and projected reads are specified in `docs/scoped-enrollment.md`.
 Optional service-owned `ENROLLMENT_PROFILES` holds named grant sets. Profiles
-carry column, whole-table, broad `tables:read`/`tables:write`/`streams:append`,
+carry column, whole-table, revision-checked deletion, broad `tables:read`/`tables:write`/`streams:append`,
 named stream, capture, `rows:create` (current policy revision only), file-prefix,
 `provenance:create:<table>` (beside `tables:write:<table>`) and
 `subscriptions:consume` grants; never full, admin or token administration.
 `docs/consumer-access.md` is the standard for which consumer uses which pattern.
 Column patch grants require same-column and id/updated_at/hub_at reads, exclude
 lifecycle fields, and never authorize push/insert or caller-supplied history.
+`POST /v1/rows/delete` uses an exact `tables:delete:<table>` grant with
+revision reads. Its shared checked writer stamps one live row's tombstone and
+commits normal history and the original-key receipt with it. The private
+`_governance_row_deletes` store retains hashed credential/key and request
+identities plus the committed clocks. The endpoint reuses ordinary narrow
+table eligibility and invariant enforcement. See the wire contract in
+`docs/scoped-enrollment.md`.
 The deploy workflow pushes `ENROLLMENT_PROFILES`, `ROW_CREATION_POLICIES` and
 `CAPTURE_ADAPTERS` (JSON, `{}` when unused) from the project's ENV item, and
 `DERIVATIONS` from the "Soma Hub Derivations Config" item, on every deploy; edit
@@ -1302,8 +1309,8 @@ consumer reads them, never in this repo.
 
 ## Owner edit audit
 
-When the hub has `EDIT_AUDIT_KEYS`, direct insert, policy-bound create, and
-revision-checked patch commit encrypted edit receipts with the data transaction.
+When the hub has `EDIT_AUDIT_KEYS`, direct insert, policy-bound create,
+and revision-checked patch and soft deletion commit encrypted edit receipts with the data transaction.
 Ordinary replica pushes record each committed row revision in the same D1 batch.
 A sync receipt identifies the authenticated uploader. Imports of original history
 events record their event IDs with the same uploader identity. Offline authorship

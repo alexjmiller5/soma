@@ -457,6 +457,11 @@ operation. Broad `tables:write` and exact `tables:write:<table>` grants are
 supported; narrow callers retain all table eligibility checks. A write-only
 credential receives the revision receipt, not the row's other values.
 
+Use [conditional soft deletion](docs/scoped-enrollment.md#conditional-soft-deletion)
+to delete one displayed row revision and recover its committed receipt after
+a timeout. The endpoint requires the exact `tables:delete:<table>` grant
+along with revision reads.
+
 An optional `history` array carries original replica events for submitted rows,
 using the history-table shape and original IDs. Matching IDs are idempotent;
 conflicting reuse rejects the row. Original events that explain a cell transition

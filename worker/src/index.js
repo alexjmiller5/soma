@@ -1,3 +1,4 @@
+import { deleteRow } from './delete.js';
 import {archiveIndexed,enableStreamIndex,indexedRecords,repairStreamIndexes} from './stream-index.js';
 // soma hub: the sync service. Speaks the narrow sync protocol over HTTP,
 // keeps the canonical replica in D1, and writes tiered SQL backups to R2.
@@ -1185,6 +1186,14 @@ async function handle(request, env, ctx, url) {
   if (url.pathname === '/v1/rows/query') return rowsQuery(request,tenant,env);
   if (url.pathname === '/v1/consumer/config') return consumerConfig(request,tenant,env);
   if (url.pathname === '/v1/catalog/projection') return catalogProjection(request,tenant);
+  if (url.pathname === '/v1/rows/delete') {
+    try { return await deleteRow(request,tenant,env); }
+    catch (error) {
+      if (error instanceof ScopeDenied) return json({error:'insufficient scope'},403);
+      if (String(error).includes('life_write_budget')) return json({error:'write_capacity'},503);
+      return json({error:'delete_unavailable'},503);
+    }
+  }
   if (url.pathname === "/v1/rows/create") return handleCreation(request,tenant,env);
   if (url.pathname === "/v1/subscriptions" || url.pathname.startsWith("/v1/subscriptions/")) return handleSubscription(request,tenant);
   if (["/v1/schema/pull", "/v1/schema/push"].includes(url.pathname) && !hasSchemaAccess(tenant.scopes)) {

@@ -27,6 +27,7 @@ import { trustedSubscriptionTrigger } from './subscription-triggers.js';
 import { checkedReads, readGuards } from './write.js';
 import { trustedContinuityTrigger } from './governance-continuity.js';
 import { trustedEvidenceTrigger } from './governance-evidence.js';
+import {hasDeleteRevisionReads} from '../../core/src/enrollment-scopes.ts';
 import {supportedRuleSql} from '../../core/src/rule-sql.ts';
 
 export class ScopeDenied extends Error {}
@@ -71,6 +72,10 @@ export function authorizeRowPatch(scopes, body) {
   return ['id','updated_at','hub_at'].every(read) && Object.keys(body.values).every(c =>
     identifier(c) && !['id','created_at','updated_at','hub_at','deleted_at'].includes(c)
     && read(c) && scopes.includes(`tables:patch:${body.table}:${c}`));
+}
+
+export function authorizeRowDelete(scopes, body) {
+  return !!body && authorizeTable(scopes,'delete',body.table) && hasDeleteRevisionReads(scopes,body.table);
 }
 
 // Exact server-owned DDL only. A familiar trigger name does not establish trust.

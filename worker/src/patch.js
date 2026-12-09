@@ -17,21 +17,26 @@ export async function patchChecked(db, body, policy = null, audit = null) {
   return commitPreparedPatch(plan,{after});
 }
 
+export function validRowRevision(revision) {
+  return object(revision) && Object.keys(revision).sort().join(',') === 'hub_at,updated_at'
+    && validEditTimestamp(revision.updated_at) && (revision.hub_at === null || validEditTimestamp(revision.hub_at));
+}
+
 // Planning captures the same read guards for both preview and commit. The
 // optional view lets a governance operation bind its evidence/proposal reads
 // into this writer transaction instead of doing an unguarded client pre-read.
 export async function preparePatch(db, body, policy = null, options = {}) {
-  if (!object(body) || Object.keys(body).some(k=>!['table','id','values','expected_revision'].includes(k))
-    || typeof body.id !== 'string' || !body.id.trim() || !object(body.values)
-    || !Object.keys(body.values).length || !object(body.expected_revision)) return reply('invalid_patch',400);
+  const deleting=options.softDelete === true;
+  const fields=['table','id','expected_revision',...(deleting?[]:['values'])];
+  if (!object(body) || Object.keys(body).some(k=>!fields.includes(k))
+    || typeof body.id !== 'string' || !body.id.trim() || !validRowRevision(body.expected_revision)
+    || (!deleting && (!object(body.values) || !Object.keys(body.values).length))) return reply('invalid_patch',400);
   const revision=body.expected_revision;
-  if (Object.keys(revision).sort().join(',') !== 'hub_at,updated_at' || !validEditTimestamp(revision.updated_at)
-    || (revision.hub_at !== null && !validEditTimestamp(revision.hub_at))) return reply('invalid_patch',400);
   let table,columns;
   try {
     table=ident(body.table);
-    columns=Object.keys(body.values).map(ident);
-    if (columns.some(c=>forbidden.has(c))) return reply('invalid_patch',400);
+    columns=deleting ? ['deleted_at'] : Object.keys(body.values).map(ident);
+    if (!deleting && columns.some(c=>forbidden.has(c))) return reply('invalid_patch',400);
   } catch { return reply('invalid_patch',400); }
 
   db=queryBudget(db,750);
@@ -39,15 +44,16 @@ export async function preparePatch(db, body, policy = null, options = {}) {
   if (policy) await policy(view,table,true,[body.id],columns);
   const {results:schema}=await view.prepare('SELECT * FROM pragma_table_info(?) ORDER BY cid').bind(table).all();
   const names=new Set(schema.map(c=>c.name));
-  if (!['id','updated_at','deleted_at'].every(c=>names.has(c)) || columns.some(c=>!names.has(c))) return reply('invalid_patch',400);
+  const required=['id','updated_at','deleted_at',...columns];
+  if (!required.every(c=>names.has(c)) || (deleting && !names.has('hub_at'))) return reply('invalid_patch',400);
   await view.prepare("SELECT name,sql FROM sqlite_master WHERE type IN ('table','trigger') AND name NOT LIKE '_cf_%' AND name NOT GLOB '_life_write_*' ORDER BY name").all();
   const before=await view.prepare(`SELECT * FROM ${qident(table)} WHERE id=?`).bind(body.id).first();
-  if (!before || before.deleted_at !== null || before.updated_at !== revision.updated_at
+  if (!before || (deleting && before.id !== body.id) || before.deleted_at !== null || before.updated_at !== revision.updated_at
     || (before.hub_at ?? null) !== revision.hub_at) return reply('revision_conflict',409);
   const millis=Math.max(Date.now(),Date.parse(revision.updated_at)+1);
   const updatedAt=new Date(millis).toISOString();
   if (!validEditTimestamp(updatedAt)) return reply('invalid_patch',400);
-  const proposal={id:body.id,...body.values,updated_at:updatedAt};
+  const proposal={id:body.id,...(deleting ? {deleted_at:updatedAt} : body.values),updated_at:updatedAt};
   const {accepted,rejected,expected,props,transitions}=await validatePush(view,table,[proposal],db);
   if (rejected.length || accepted.length!==1 || expected.length!==1) return reply('validation_failed',422);
   const rules=await enforcedRules(view,table);
@@ -72,7 +78,7 @@ export async function preparePatch(db, body, policy = null, options = {}) {
     RETURNING id,updated_at${stamping?',hub_at':''}`).bind(...bindings);
   // RAISE(IGNORE) or an AFTER trigger must not turn a missing/suppressed write
   // into a success receipt. This assertion also rolls back its history/outbox.
-  const committed=db.prepare(`SELECT CASE WHEN EXISTS (SELECT 1 FROM ${qident(table)} WHERE id=? AND updated_at=?)
+  const committed=db.prepare(`SELECT CASE WHEN EXISTS (SELECT 1 FROM ${qident(table)} WHERE id=? AND updated_at=?${deleting?' AND deleted_at=updated_at':''})
     THEN 1 ELSE abs(-9223372036854775808) END AS life_write_conflict`).bind(body.id,updatedAt);
   return {db,view,table,rules,stamping,statements:[mutation,committed],updatedAt,log,expected,props,transitions};
 }

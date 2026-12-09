@@ -92,7 +92,7 @@ export async function editAuditWriter(env,tenant,{deferSchema=false}={}) {
     const records=[];
     for (const {before,after,touched} of transitions) {
       const supplied=type==='sync-upload' || type==='governed-approval' || changeset ? touched : writable.get(after.id) ?? [];
-      const columns=supplied.filter(col=>(!ignoredFields.has(col) || (type==='sync-upload' || changeset) && col==='deleted_at') &&
+      const columns=supplied.filter(col=>(!ignoredFields.has(col) || (type==='sync-upload' || type==='soft-delete' || changeset) && col==='deleted_at') &&
         (before ? !Object.is(before[col],after[col]) : after[col]!=null)).sort();
       if ((type==='patch' || type==='governed-approval' || changeset && before) && !columns.length) continue;
       records.push(await sealReceipt({type,table,rowId:after.id,columns,updatedAt:after.updated_at,

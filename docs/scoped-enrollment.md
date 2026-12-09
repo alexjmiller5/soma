@@ -131,11 +131,50 @@ followed by anything else, or a group that closes early, is still denied.
 A table with hub derivations accepts a patch that writes neither a
 derived column nor any of its declared inputs; no derivation runs for it.
 Browser approval lists every grant and labels any profile holding a write,
-patch, creation, file-write, stream-append or capture-submit grant as read and
+patch, deletion, creation, file-write, stream-append or capture-submit grant as read and
 write access.
 Canonical enrollment validation requires `conditional_patch: revision-v1`
 as well as the exact profile/scope receipt. Existing reader profiles and
 accepted credentials keep their original grants until explicit reenrollment.
+
+## Conditional soft deletion
+
+`tables:delete:<table>` permits `POST /v1/rows/delete` for an ordinary
+cataloged table. Give the credential read access to `id`, `updated_at` and
+`hub_at` through projected column grants or a table-read grant. A credential
+needs the exact delete grant even if it already holds a table-write grant.
+Other row routes require their own grants.
+
+Send the complete revision from the row displayed to the user. For example:
+
+```json
+{
+  "table": "events",
+  "id": "event-123",
+  "expected_revision": {
+    "updated_at": "2026-01-01T00:00:00.000Z",
+    "hub_at": "2026-01-01T00:00:00.001Z"
+  },
+  "idempotency_key": "a0fb9b41-4c6e-4d26-bc7d-904f462b139e"
+}
+```
+
+Use a fresh key per deletion intent. Keys accept 1 to 128 ASCII letters,
+digits, periods, underscores or hyphens. Send `hub_at: null` when the row's
+displayed arrival is null. A successful response is HTTP 200 with
+`{id,deleted_at,revision:{updated_at,hub_at}}`. The hub stamps the tombstone
+and advances the edit clock. The tombstone, history and durable receipt
+commit together under the same revision and catalog guards. Table-level
+invariants use the ordinary narrow-write policy and run against the
+tombstoned row. A create-only insert keeps any existing tombstone.
+
+After an uncertain response, resend the same request with the same key and
+credential to get the committed receipt. Keys are scoped to the credential.
+A different request with a committed key returns 409 `idempotency_conflict`.
+A missing, stale or already-deleted row with a new key returns 409
+`revision_conflict`. Refresh the row before making a new decision. Invalid
+requests return 400, denied grants or policies return 403, and eligible
+invariants can reject the deletion with 422 `validation_failed`.
 
 ## Narrow writes and origin edges
 
