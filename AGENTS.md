@@ -1482,3 +1482,22 @@ business rows, and unbound history stays device-unreadable. Filing operators use
 `filing_receipt` for immutable digest/actor/reference metadata after uncertain
 outcomes, without device credentials. `docs/capture-inbox.md` owns the public
 request, bounds, authorization and migration contract.
+
+
+## Online-only derived values
+
+A `DERIVATIONS` entry can include `online_only` with `table`, `row_id`,
+`ref_prefix`, and `source_url_prefix`. It opts one row into a single optional
+text derived column with one cataloged identity input and a null storage cell.
+The provider receives that identity as `inputs.id`. It must return the named
+column as text or null and a source reference using the configured prefix,
+identity, and UTC date. Set `refresh_days` and `no_data_refresh_days` for
+background proof refresh if needed.
+
+Ingestion and the sweep commit content-free provenance only. Provider values,
+raw replies and value hashes based on provider text stay out of archives,
+history, replicas and backups. The proof hashes the null storage cell.
+`POST /v1/derive/online` with `{table,id,col}` returns the current value and
+source attribution with `Cache-Control: no-store` to an authorized whole-table
+reader. The route checks the identity again after the fetch and never changes
+the row or its provenance. Use the normal stored title for offline display.

@@ -115,7 +115,29 @@ export function loadDerivations(env) {
   const obj = JSON.parse(env.DERIVATIONS);
   return new Map(Object.entries(obj).map(([k, v]) => [k, {
     url: v.url, headers: v.headers ?? {}, refreshDays: v.refresh_days ?? null, noDataDays: v.no_data_refresh_days ?? NO_DATA_DAYS,
+    ...(Object.hasOwn(v, "online_only") ? {onlineOnly: v.online_only} : {}),
   }]));
+}
+
+const isOnline = (target) => !!target && Object.hasOwn(target, "onlineOnly");
+const admitted = (target, table, id) => !isOnline(target) ||
+  (target.onlineOnly?.table === table && target.onlineOnly.row_id === id);
+
+// The provider title is returned only to the authorized online caller.
+// The proof cites a validated reference and hashes the null storage value.
+function onlineValue(target, identity, col, data) {
+  const {ref_prefix, source_url_prefix} = target.onlineOnly;
+  const value = data[col], sourceRef = data._source_ref;
+  if (typeof ref_prefix !== "string" || !/^[a-z][a-z0-9_-]*:[a-z][a-z0-9_-]*[/]$/.test(ref_prefix)
+    || typeof sourceRef !== "string" || !sourceRef.startsWith(ref_prefix + identity + "@")
+    || !/^\d{4}-\d{2}-\d{2}$/.test(sourceRef.slice(ref_prefix.length + identity.length + 1))
+    || !(value === null || (typeof value === "string" && value.trim() && value.length <= 4096))
+    || typeof source_url_prefix !== "string" || !source_url_prefix.startsWith("https://")) {
+    throw new Error("invalid online derivation response");
+  }
+  const sourceUrl = new URL(source_url_prefix + encodeURIComponent(identity));
+  if (sourceUrl.username || sourceUrl.password || sourceUrl.hash) throw new Error("invalid online source link");
+  return {value, source_ref: sourceRef, source_url: sourceUrl.href};
 }
 
 // Per derivation name, the produced_at before which a proof is refreshed
@@ -177,7 +199,7 @@ function dependencyOrder(byName) {
 }
 
 // `floor`: statements left untouched for the caller's later work.
-export async function deriveRows(db, env, table, ids, { fetchImpl = fetch, names = null, col = null, expectedUpdatedAt, floor = 0 } = {}) {
+export async function deriveRows(db, env, table, ids, { fetchImpl = fetch, names = null, col = null, expectedUpdatedAt, floor = 0, online = false } = {}) {
   db = queryBudget(db, 900);
   const t = ident(table);
   const derivations = loadDerivations(env);
@@ -199,6 +221,9 @@ export async function deriveRows(db, env, table, ids, { fetchImpl = fetch, names
   for (const id of ids) {
     for (const name of order) {
       const cols = byName.get(name);
+      const target = derivations.get(name);
+      const transient = isOnline(target);
+      if ((online && !transient) || !admitted(target, t, id)) continue;
       if (names && !names.has(name)) continue;
       // `col` narrows to the derivation that produces it; its siblings come
       // back in the same response, so they are written too rather than wasted.
@@ -221,7 +246,6 @@ export async function deriveRows(db, env, table, ids, { fetchImpl = fetch, names
           throw new Error("Row changed; sync and reopen it before resolving.");
         }
         if (!row) break;
-        const target = derivations.get(name);
         if (!target) {
           out.failed.push({ id, col: cols[0].col, error: `no derivation configured for ${name}` });
           continue;
@@ -235,7 +259,13 @@ export async function deriveRows(db, env, table, ids, { fetchImpl = fetch, names
           continue;
         }
         const inputs = cols[0].inputs ?? [];
-        const body = { tbl: t, id, inputs: Object.fromEntries(inputs.map((c) => [c, row[c] ?? null])) };
+        const identity = row[inputs[0]];
+        if (transient && (cols.length !== 1 || cols[0].type !== "text" || inputs.length !== 1
+          || row[cols[0].col] !== null || typeof identity !== "string" || !/^[A-Za-z0-9_-]{1,80}$/.test(identity))) {
+          throw new Error("invalid online derivation inputs");
+        }
+        const body = { tbl: t, id, inputs: transient ? {id: identity}
+          : Object.fromEntries(inputs.map((c) => [c, row[c] ?? null])) };
         const signal = AbortSignal.timeout(ENDPOINT_TIMEOUT_MS);
         let res;
         try {
@@ -243,6 +273,7 @@ export async function deriveRows(db, env, table, ids, { fetchImpl = fetch, names
             method: "POST",
             headers: { "Content-Type": "application/json", ...target.headers },
             body: JSON.stringify(body),
+            ...(transient ? {redirect: "error"} : {}),
             signal,
           });
         } catch (e) {
@@ -254,7 +285,7 @@ export async function deriveRows(db, env, table, ids, { fetchImpl = fetch, names
             ON CONFLICT(endpoint) DO UPDATE SET status = excluded.status, retry_at = excluded.retry_at
             WHERE excluded.retry_at > _derivation_cooldowns.retry_at`)
             .bind(endpoint, res.status, Date.now() + retry_after * 1000).run();
-          const detail = await endpointError(res, target);
+          const detail = transient ? "" : await endpointError(res, target);
           out.failed.push({ id, col: cols[0].col, status: res.status,
             error: (`endpoint ${name} returned ${res.status}` + (detail ? `: ${detail}` : "")).slice(0, 512),
             ...(retry_after ? { retry_after } : {}),
@@ -271,9 +302,19 @@ export async function deriveRows(db, env, table, ids, { fetchImpl = fetch, names
           throw new Error(`endpoint ${name} returned a non-object`);
         }
 
+        const onlineResult = transient ? onlineValue(target, identity, cols[0].col, result) : null;
+        if (online) {
+          const current = await db.prepare(`SELECT updated_at, ${qident(inputs[0])} AS identity FROM ${qident(t)} WHERE id = ? AND deleted_at IS NULL`).bind(id).first();
+          if (!current || current.updated_at !== row.updated_at || current.identity !== identity) {
+            throw new Error("online derivation row changed");
+          }
+          out.view = onlineResult;
+          out.derived += 1;
+          continue;
+        }
         let values = {};
         const missing = [];
-        for (const p of cols) {
+        for (const p of transient ? [] : cols) {
           if (!(p.col in result)) { missing.push(p.col); continue; }
           const v = result[p.col];
           values[p.col] = v !== null && typeof v === "object" ? JSON.stringify(v) : v;
@@ -292,16 +333,18 @@ export async function deriveRows(db, env, table, ids, { fetchImpl = fetch, names
         }
 
         const written = Object.entries(values);
-        if (!written.length && !missing.length) continue;
-        const raw = await retainRaw(env, name, result._raw);
+        const proofs = onlineResult ? [[cols[0].col, {online_only: true, ...(onlineResult.value === null ? {no_data: true} : {})}]]
+          : [...written.map(([c]) => [c, null]), ...missing.map(c => [c, {no_data: true}])];
+        if (!proofs.length) continue;
+        const raw = transient ? null : await retainRaw(env, name, result._raw);
         const cite = (detail) => (raw ? JSON.stringify({ ...detail, raw }) : detail && JSON.stringify(detail));
         // provenance is a synced table like any other: a hub write stamps hub_at
         // (when the table has it) or replicas past the cursor never pull the proof.
         const hasHubAt = await provenanceHasHubAt(db);
         // A no-data proof hashes the value it leaves in place.
-        const hashes = await proofHashes(db, typeOf, inputs, { ...row, ...values }, [...written.map(([c]) => c), ...missing]);
+        const hashes = await proofHashes(db, typeOf, inputs, { ...row, ...values }, proofs.map(([c]) => c));
         const ih = hashes.inputs[0];
-        const stmts = [...written.map(([c]) => [c, cite(null)]), ...missing.map((c) => [c, cite({ no_data: true })])].map(([c, detail]) => db
+        const stmts = proofs.map(([c, detail]) => db
           .prepare(
             `INSERT INTO provenance (id, to_kind, to_ref, field, from_kind, from_ref, rel, asserted_by, detail, inputs_hash, value_hash, produced_at, updated_at, deleted_at${hasHubAt ? ", hub_at" : ""})
              VALUES (?, ?, ?, ?, ?, ?, 'derived_from', 'hub', ?, ?, ?, (${NOW}), (${NOW}), NULL${hasHubAt ? `, (${NOW})` : ""})
@@ -311,7 +354,7 @@ export async function deriveRows(db, env, table, ids, { fetchImpl = fetch, names
                updated_at = excluded.updated_at, deleted_at = NULL${hasHubAt ? `, hub_at = (${NOW})` : ""}`
           )
           // the endpoint's own ref when it gives one, else the inputs the value came from
-          .bind(`${t}:${id}:${c}`, t, id, c, `http:${name}`, result._source_ref ?? ih, detail, ih, hashes.values[c][0]));
+          .bind(`${t}:${id}:${c}`, t, id, c, `http:${name}`, onlineResult?.source_ref ?? result._source_ref ?? ih, cite(detail), ih, hashes.values[c][0]));
         if (written.length) {
           // a derivation is a hub write, so it re-stamps arrival time - otherwise
           // replicas past this row's hub_at would never pull the derived value.
@@ -331,7 +374,7 @@ export async function deriveRows(db, env, table, ids, { fetchImpl = fetch, names
         }
         out.derived += 1;
       } catch (e) {
-        out.failed.push({id, col: cols[0].col, error: String(e)});
+        out.failed.push({id, col: cols[0].col, error: transient ? "online derivation unavailable" : String(e)});
       } finally {
         reserve = Math.max(reserve, Math.ceil((start - db.remaining()) * 1.25));
       }
@@ -355,7 +398,7 @@ async function provenanceHasHubAt(db) {
 // row's inputs rendered once per distinct input list (columns listing the same
 // inputs share it) in both accepted renderings, and every live proof.
 // Returns [id, names] for each stale row, in id order.
-async function staleWork(db, t, typeOf, byName, ids, cutoffs) {
+async function staleWork(db, t, typeOf, byName, ids, cutoffs, targets) {
   const props = [...byName.values()].flat();
   const lists = [...new Set(props.map((p) => JSON.stringify(p.inputs ?? [])))];
   const array = (render, list) => `json_array(${JSON.parse(list).map((c) => render(`t.${qident(c)}`, typeOf[c])).join(", ") || "NULL"})`;
@@ -373,7 +416,7 @@ async function staleWork(db, t, typeOf, byName, ids, cutoffs) {
         const proof = proven.get(`${t}:${row.id}:${p.col}`);
         return !!proof && hashes[lists.indexOf(JSON.stringify(p.inputs ?? []))].includes(proof.inputs_hash) && !expired(proof, cutoffs.get(name));
       };
-      const names = [...byName].filter(([name, cols]) => !cols.every(fresh(name))).map(([name]) => name);
+      const names = [...byName].filter(([name, cols]) => admitted(targets.get(name), t, row.id) && !cols.every(fresh(name))).map(([name]) => name);
       if (names.length) work.push([row.id, names]);
     }
   }
@@ -387,7 +430,7 @@ async function staleWork(db, t, typeOf, byName, ids, cutoffs) {
 async function deriveWork(db, env, t, typeOf, byName, stale, { fetchImpl, limit, cutoffs, floor = 0 }) {
   const out = { derived: 0, failed: [] };
   const { order, deps } = dependencyOrder(byName);
-  const work = new Map(stale);
+  const work = new Map(stale), targets = loadDerivations(env);
   for (const [i, name] of order.entries()) {
     const cols = byName.get(name);
     const ids = [...work].filter(([, names]) => names.includes(name)).map(([id]) => id);
@@ -400,7 +443,7 @@ async function deriveWork(db, env, t, typeOf, byName, stale, { fetchImpl, limit,
     const readers = order.slice(i + 1).filter((later) => deps.get(later).has(name));
     if (!readers.length) continue;
     try {
-      const again = new Map(await staleWork(db, t, typeOf, byName, taken, cutoffs));
+      const again = new Map(await staleWork(db, t, typeOf, byName, taken, cutoffs, targets));
       for (const id of taken) work.set(id, again.get(id) ?? []);
     } catch (e) {
       if (!String(e).includes("life_write_budget")) throw e;
@@ -421,7 +464,7 @@ export async function deriveStale(db, env, table, rows, { fetchImpl = fetch, lim
     const { typeOf, byName } = await derivationProps(db, t);
     if (!byName.size) return { derived: 0, failed: [] };
     const cutoffs = refreshCutoffs(env, byName);
-    const stale = await staleWork(db, t, typeOf, byName, [...new Set(rows.map((row) => row.id))], cutoffs);
+    const stale = await staleWork(db, t, typeOf, byName, [...new Set(rows.map((row) => row.id))], cutoffs, loadDerivations(env));
     return await deriveWork(db, env, t, typeOf, byName, stale, { fetchImpl, limit, cutoffs });
   } catch (e) {
     // Only setup and freshness reads run outside deriveRows: nothing derived yet.
@@ -435,10 +478,16 @@ export async function deriveStale(db, env, table, rows, { fetchImpl = fetch, lim
 // inclusive: an edit in the proof's own millisecond is a candidate. A cheap
 // prefilter only; staleWork re-hashes to decide, and the continuation passes
 // rows it found fresh.
-async function candidates(db, t, byName, cutoffs, after, limit) {
-  const unproven = [...byName].flatMap(([name, cols]) => cols.map((p) => `NOT EXISTS (SELECT 1 FROM provenance p
+async function candidates(db, t, byName, cutoffs, after, limit, targets) {
+  const unproven = [...byName].flatMap(([name, cols]) => {
+    const target = targets.get(name);
+    if (isOnline(target) && (target.onlineOnly?.table !== t || typeof target.onlineOnly.row_id !== "string")) return [];
+    const cohort = isOnline(target) ? `t.id = ${literal(target.onlineOnly.row_id)} AND ` : "";
+    return cols.map((p) => `(${cohort}NOT EXISTS (SELECT 1 FROM provenance p
     WHERE p.id = ${literal(`${t}:`)} || t.id || ${literal(`:${p.col}`)} AND p.deleted_at IS NULL AND p.produced_at > t.updated_at
-    AND p.produced_at >= CASE WHEN ${NO_DATA_SQL} THEN ${literal(cutoffs.get(name).noData)} ELSE ${literal(cutoffs.get(name).value)} END)`)).join(" OR ");
+    AND p.produced_at >= CASE WHEN ${NO_DATA_SQL} THEN ${literal(cutoffs.get(name).noData)} ELSE ${literal(cutoffs.get(name).value)} END))`);
+  }).join(" OR ");
+  if (!unproven) return [];
   const { results } = await db.prepare(`SELECT t.id FROM ${qident(t)} t WHERE t.deleted_at IS NULL AND t.id > ? AND (${unproven}) ORDER BY t.id LIMIT ?`)
     .bind(after, limit).all();
   return (results ?? []).map((row) => row.id);
@@ -451,6 +500,7 @@ async function candidates(db, t, byName, cutoffs, after, limit) {
 export async function sweep(db, env, { limit = 50, fetchImpl = fetch, page = CHUNK } = {}) {
   db = queryBudget(db,900);
   const out = { derived: 0, failed: [] };
+  const targets = loadDerivations(env);
   const catalog = await db
     .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='catalog_properties'")
     .first();
@@ -470,9 +520,9 @@ export async function sweep(db, env, { limit = 50, fetchImpl = fetch, page = CHU
       const start = cursors.get(t) ?? "", seen = [start], stale = [];
       let after = start, end = false;
       while (stale.length < limit && db.remaining() - 3 >= stopAt) {
-        const ids = await candidates(db, t, byName, cutoffs, after, page);
+        const ids = await candidates(db, t, byName, cutoffs, after, page, targets);
         end = ids.length < page;
-        const names = new Map(await staleWork(db, t, typeOf, byName, ids, cutoffs));
+        const names = new Map(await staleWork(db, t, typeOf, byName, ids, cutoffs, targets));
         for (const id of ids) {
           seen.push(id);
           after = id;

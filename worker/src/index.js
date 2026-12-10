@@ -1226,6 +1226,28 @@ async function handle(request, env, ctx, url) {
   if (url.pathname.startsWith('/v1/intake/')) return intake(request,tenant,env);
   if (url.pathname.startsWith('/v1/captures/')) return captureGateway(request,tenant,env);
   if (url.pathname === '/v1/rows/query') return rowsQuery(request,tenant,env,restricted);
+  if (url.pathname === "/v1/derive/online") {
+    const reply = (body, status) => new Response(JSON.stringify(body), {
+      status, headers: {"Content-Type": "application/json", "Cache-Control": "no-store"},
+    });
+    if (request.method !== "POST") return reply({error: "method not allowed"}, 405);
+    try {
+      const body = await request.json();
+      const {table, id, col} = body ?? {};
+      const identifier = value => typeof value === "string" && /^[a-z][a-z0-9_]{0,79}$/.test(value);
+      if (!identifier(table) || !identifier(col) || typeof id !== "string" || !id || id.length > 128
+        || Object.keys(body).some(key => !["table","id","col"].includes(key))) {
+        return reply({error: "invalid online derivation request"}, 400);
+      }
+      if ((!broadTableAccess(tenant.scopes, "read") && !authorizeTable(tenant.scopes, "read", table))
+        || restrictedColumns(restricted, table)) return reply({error: "insufficient scope"}, 403);
+      const result = await deriveRows(tenant.db, env, table, [id], {col, online: true});
+      if (result.failed.length) return reply({error: "online derivation unavailable"}, 503);
+      return result.view ? reply(result.view, 200) : reply({error: "not found"}, 404);
+    } catch {
+      return reply({error: "online derivation unavailable"}, 503);
+    }
+  }
   if (url.pathname === '/v1/consumer/config') return consumerConfig(request,tenant,env);
   if (url.pathname === '/v1/catalog/projection') return catalogProjection(request,tenant,restricted);
   if (url.pathname === '/v1/rows/delete') {

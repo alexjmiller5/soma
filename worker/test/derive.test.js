@@ -1070,3 +1070,123 @@ test("raw responses that cannot be retained fail the row and write nothing", asy
   const out = await deriveRows(db, { ...ENV, ARCHIVE: archive().ARCHIVE }, "movies", ["78"], { fetchImpl: stub({ body: { title: "Blade Runner", _raw: [1] } }).fetchImpl });
   expect(out.failed[0].error).toContain("_raw");
 });
+
+const ONLINE_ID = "abcABCD12_-";
+const ONLINE_REF = "video:example/" + ONLINE_ID + "@2026-12-09";
+const ONLINE_TITLE = "Transient upstream title";
+
+async function onlineTitleFixture() {
+  const db = await fresh();
+  db.db.exec(`
+    DELETE FROM catalog_properties WHERE tbl='movies';
+    CREATE TABLE media (id TEXT PRIMARY KEY, source_id TEXT, title TEXT, status TEXT, provider_title TEXT, updated_at TEXT, deleted_at TEXT);
+    INSERT INTO catalog_properties (id,tbl,col,type) VALUES ('media.source_id','media','source_id','text');
+    INSERT INTO catalog_properties (id,tbl,col,type,derived_by,inputs) VALUES
+      ('media.provider_title','media','provider_title','text','http:video','["source_id"]');
+  `);
+  const env = { DB: db, AUTH_DB: new D1Shim(), HUB_TOKEN: "online-test-token", DERIVATIONS: JSON.stringify({
+    video: {
+      url: "https://derivations.example/online",
+      online_only: {
+        table: "media", row_id: "pilot", ref_prefix: "video:example/",
+        source_url_prefix: "https://videos.example/watch?v="
+      },
+    },
+  }), ARCHIVE: { put: async () => { throw new Error("online data must not enter the archive"); } } };
+  const post = async (path, body, token = "online-test-token") => {
+    const tasks = [];
+    const response = await worker.fetch(new Request(`https://hub.example${path}`, {
+      method: "POST", body: JSON.stringify(body),
+      headers: token ? {Authorization: `Bearer ${token}`} : {},
+    }), env, {waitUntil: task => tasks.push(task)});
+    await Promise.all(tasks);
+    return response;
+  };
+  const insert = async id => {
+    const row = { id, source_id: ONLINE_ID, title: "Capture title", status: "Saved", updated_at: "2026-09-01T00:00:00.000Z" };
+    const tasks = [];
+    const result = await ROUTES["/v1/rows/push"]({ table: "media", columns: Object.keys(row), rows: [row] },
+      db, env, {waitUntil: task => tasks.push(task)});
+    await Promise.all(tasks);
+    expect(result.rejected).toEqual([]);
+  };
+  return {db, env, post, insert};
+}
+
+test("online title pilot admits one row, keeps proof only, and exposes title through a no-store read", async () => {
+  const {db, env, post, insert} = await onlineTitleFixture();
+  const upstream = spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+    expect(JSON.parse(init.body).inputs).toEqual({id: ONLINE_ID});
+    expect(init.redirect).toBe("error");
+    return Response.json({provider_title: ONLINE_TITLE, _source_ref: ONLINE_REF, _raw: {title: ONLINE_TITLE}, status:"Finished"});
+  });
+  try {
+    await insert("ordinary");
+    expect(upstream).not.toHaveBeenCalled();
+    await insert("pilot");
+    expect(upstream).toHaveBeenCalledTimes(1);
+    const proof = db.db.query("SELECT * FROM provenance WHERE to_kind='media'").get();
+    expect(proof.from_ref).toBe(ONLINE_REF);
+    expect(JSON.parse(proof.detail)).toEqual({online_only:true});
+    expect(db.db.query("SELECT title,status,provider_title FROM media WHERE id='pilot'").get())
+      .toEqual({title:"Capture title",status:"Saved",provider_title:null});
+    const request = { table: "media", id: "pilot", col: "provider_title" };
+    expect((await post("/v1/derive/online", request, "")).status).toBe(403);
+    for (const [scope, status] of [["tables:read:media:provider_title",403], ["tables:read:other",403], ["tables:read:media",200]]) {
+      const mint = await post("/v1/tokens/create", {name:scope, scopes:scope});
+      const {token} = await mint.json();
+      expect(typeof token).toBe("string");
+      expect((await post("/v1/derive/online", request, token)).status).toBe(status);
+    }
+    expect((await post("/v1/derive/online", {...request, id:"ordinary"})).status).toBe(404);
+    const response = await post("/v1/derive/online", request);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    expect(await response.json()).toEqual({value:ONLINE_TITLE, source_ref:ONLINE_REF, source_url:"https://videos.example/watch?v=" + ONLINE_ID});
+    expect(db.db.query("SELECT * FROM provenance WHERE to_kind='media'").get()).toEqual(proof);
+    const pulled = await post("/v1/rows/pull", {table:"media", columns:["id","title","provider_title"]});
+    const replicaPayload = await pulled.text();
+    expect(pulled.status, replicaPayload).toBe(200);
+    expect(replicaPayload).toContain("Capture title");
+    expect(replicaPayload).not.toContain(ONLINE_TITLE);
+    const write = await ROUTES["/v1/rows/push"]({ table:"media", columns:["id","provider_title","updated_at"],
+      rows:[{id:"pilot",provider_title:"Direct overwrite",updated_at:"2030-01-01T00:00:00.000Z"}]}, db);
+    expect(write.rejected).toHaveLength(1);
+    const {exportReplica} = await import("../../core/src/backup.ts");
+    const {TestSql} = await import("../../core/test/support.ts");
+    const copy = new TestSql();
+    try {
+      copy.db.exec(db.db.query("SELECT sql FROM sqlite_master WHERE name='media'").get().sql);
+      copy.db.query("INSERT INTO media VALUES(?,?,?,?,?,?,?)").run(...Object.values(db.db.query("SELECT * FROM media WHERE id='pilot'").get()));
+      let dump = "";
+      await exportReplica(copy, {write: async chunk => {dump += chunk;}, close:async () => {}});
+      expect(dump).not.toContain(ONLINE_TITLE);
+    } finally { copy.db.close(); }
+    expect(JSON.stringify(db.db.query("SELECT * FROM provenance").all())).not.toContain(ONLINE_TITLE);
+    expect(await sweep(db,env)).toEqual({derived:0,failed:[]});
+  } finally { upstream.mockRestore(); env.AUTH_DB.db.close(); db.db.close(); }
+});
+
+test("online title never serves the previous identity after a race, failure, or no-match", async () => {
+  const {db, env, post, insert} = await onlineTitleFixture();
+  const upstream = spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({provider_title:ONLINE_TITLE,_source_ref:ONLINE_REF}));
+  try {
+    await insert("pilot");
+    const request = {table:"media",id:"pilot",col:"provider_title"};
+    upstream.mockImplementationOnce(async () => {
+      db.db.exec("UPDATE media SET source_id='nextid12345' WHERE id='pilot'");
+      return Response.json({provider_title:ONLINE_TITLE,_source_ref:ONLINE_REF});
+    });
+    const stale = await post("/v1/derive/online", request);
+    expect(stale.status).toBe(503);
+    expect(await stale.text()).not.toContain(ONLINE_TITLE);
+    upstream.mockImplementationOnce(async () => Response.json({error:ONLINE_TITLE}, {status:502}));
+    const failed = await post("/v1/derive/online", request);
+    expect(failed.status).toBe(503);
+    expect(await failed.text()).not.toContain(ONLINE_TITLE);
+    upstream.mockImplementationOnce(async () => Response.json({provider_title:null,_source_ref:"video:example/nextid12345@2026-12-09"}));
+    const missing = await post("/v1/derive/online", request);
+    expect(missing.status).toBe(200);
+    expect((await missing.json()).value).toBeNull();
+  } finally { upstream.mockRestore(); env.AUTH_DB.db.close(); db.db.close(); }
+});
