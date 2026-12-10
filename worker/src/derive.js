@@ -273,7 +273,7 @@ export async function deriveRows(db, env, table, ids, { fetchImpl = fetch, names
             method: "POST",
             headers: { "Content-Type": "application/json", ...target.headers },
             body: JSON.stringify(body),
-            ...(transient ? {redirect: "error"} : {}),
+            ...(transient ? {redirect: "manual"} : {}),
             signal,
           });
         } catch (e) {

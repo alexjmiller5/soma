@@ -1117,7 +1117,7 @@ test("online title pilot admits one row, keeps proof only, and exposes title thr
   const {db, env, post, insert} = await onlineTitleFixture();
   const upstream = spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
     expect(JSON.parse(init.body).inputs).toEqual({id: ONLINE_ID});
-    expect(init.redirect).toBe("error");
+    expect(init.redirect).toBe("manual");
     return Response.json({provider_title: ONLINE_TITLE, _source_ref: ONLINE_REF, _raw: {title: ONLINE_TITLE}, status:"Finished"});
   });
   try {
@@ -1180,6 +1180,12 @@ test("online title never serves the previous identity after a race, failure, or 
     const stale = await post("/v1/derive/online", request);
     expect(stale.status).toBe(503);
     expect(await stale.text()).not.toContain(ONLINE_TITLE);
+    upstream.mockImplementationOnce(async () => new Response(null, {
+      status: 307, headers: {Location:"https://unexpected.example/title"},
+    }));
+    const redirect = await post("/v1/derive/online", request);
+    expect(redirect.status).toBe(503);
+    expect(await redirect.text()).not.toContain("unexpected.example");
     upstream.mockImplementationOnce(async () => Response.json({error:ONLINE_TITLE}, {status:502}));
     const failed = await post("/v1/derive/online", request);
     expect(failed.status).toBe(503);
