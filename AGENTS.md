@@ -1487,11 +1487,13 @@ request, bounds, authorization and migration contract.
 
 ## Online-only derived values
 
-A `DERIVATIONS` entry can include `online_only` with `table`, `row_id`,
-`ref_prefix`, and `source_url_prefix`. It opts one row into a single optional
-text derived column with one cataloged identity input and a null storage cell.
-The provider receives that identity as `inputs.id`. It must return the named
-column as text or null and a source reference using the configured prefix,
+A `DERIVATIONS` entry can include `online_only` with `table`, `ref_prefix`,
+`source_url_prefix`, and either `row_id` or a bounded `row_ids` allowlist.
+An allowlist requires a cataloged `derive_when` flag. Each lookup populates an
+optional text or JSON derived property with one cataloged identity input and
+a null storage cell. The provider receives the identity as `inputs.id` and
+`metadata: true` for a JSON property. It returns the named column as text, a
+bounded object, or null, with a source reference using the configured prefix,
 identity, and UTC date. Set `refresh_days` and `no_data_refresh_days` for
 background proof refresh if needed.
 

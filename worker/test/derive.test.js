@@ -1226,3 +1226,44 @@ test("catalog derivation eligibility applies to pushes, the sweep, and direct re
     expect(await revoked.text()).not.toContain(ONLINE_TITLE);
   } finally { upstream.mockRestore(); env.AUTH_DB.db.close(); db.db.close(); }
 });
+
+test("online structured metadata limits the approved cohort and stores only a null proof", async () => {
+  const {db, env, post, insert} = await onlineTitleFixture();
+  db.db.exec(`
+    ALTER TABLE catalog_properties ADD COLUMN derive_when TEXT;
+    ALTER TABLE media ADD COLUMN enrolled INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE media ADD COLUMN provider_metadata TEXT;
+    DELETE FROM catalog_properties WHERE id='media.provider_title';
+    INSERT INTO catalog_properties (id,tbl,col,type,derived_by,inputs,derive_when) VALUES
+      ('media.provider_metadata','media','provider_metadata','json','http:video','["source_id"]','enrolled');
+  `);
+  const derivations = JSON.parse(env.DERIVATIONS);
+  delete derivations.video.online_only.row_id;
+  derivations.video.online_only.row_ids = ["pilot", "second"];
+  env.DERIVATIONS = JSON.stringify(derivations);
+  const value = { duration_s: 120, thumbnails: { default: "https://images.example/fixture" } };
+  const upstream = spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+    expect(JSON.parse(init.body)).toMatchObject({inputs:{id:ONLINE_ID}, metadata:true});
+    return Response.json({provider_metadata:value, _source_ref:ONLINE_REF, _raw:{private:"fixture"}});
+  });
+  try {
+    await insert("ordinary");
+    expect(upstream).not.toHaveBeenCalled();
+    await insert("pilot");
+    await insert("second");
+    expect(upstream).toHaveBeenCalledTimes(2);
+    const request = {table:"media", id:"second", col:"provider_metadata"};
+    expect((await post("/v1/derive/online", {...request, id:"ordinary"})).status).toBe(404);
+    const response = await post("/v1/derive/online", request);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    expect((await response.json()).value).toEqual(value);
+    expect(db.db.query("SELECT provider_metadata FROM media WHERE id='second'").get().provider_metadata).toBeNull();
+    expect(db.db.query("SELECT detail FROM provenance WHERE to_kind='media' ORDER BY id").all())
+      .toEqual([{detail:'{"online_only":true}'}, {detail:'{"online_only":true}'}]);
+    upstream.mockImplementationOnce(async () => Response.json({provider_metadata:[value], _source_ref:ONLINE_REF}));
+    expect((await post("/v1/derive/online", request)).status).toBe(503);
+    db.db.exec("UPDATE media SET enrolled=0 WHERE id='second'");
+    expect((await post("/v1/derive/online", request)).status).toBe(404);
+  } finally { upstream.mockRestore(); env.AUTH_DB.db.close(); db.db.close(); }
+});

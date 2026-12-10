@@ -121,18 +121,31 @@ export function loadDerivations(env) {
 
 const isOnline = (target) => !!target && Object.hasOwn(target, "onlineOnly");
 const eligible = (row, property) => !property.derive_when || row[property.derive_when] === 1;
-const admitted = (target, table, id) => !isOnline(target) ||
-  (target.onlineOnly?.table === table && target.onlineOnly.row_id === id);
+function onlineRows(target, table) {
+  const online = target.onlineOnly;
+  if (online?.table !== table) return [];
+  if (typeof online.row_id === "string" && !Object.hasOwn(online, "row_ids")) return [online.row_id];
+  const ids = online.row_ids;
+  return !Object.hasOwn(online, "row_id") && Array.isArray(ids) && ids.length <= 50
+    && ids.every(id => typeof id === "string" && id.length > 0 && id.length <= 128) ? ids : [];
+}
+
+const admitted = (target, table, id) => !isOnline(target) || onlineRows(target, table).includes(id);
+const onlineEligible = (target, property) => !isOnline(target) ||
+  (!Object.hasOwn(target.onlineOnly ?? {}, "row_ids") || !!property.derive_when);
 
 // The provider title is returned only to the authorized online caller.
 // The proof cites a validated reference and hashes the null storage value.
-function onlineValue(target, identity, col, data) {
+function onlineValue(target, identity, property, data) {
   const {ref_prefix, source_url_prefix} = target.onlineOnly;
-  const value = data[col], sourceRef = data._source_ref;
+  const value = data[property.col], sourceRef = data._source_ref;
+  const validValue = value === null || (property.type === "json"
+    ? !!value && typeof value === "object" && !Array.isArray(value) && JSON.stringify(value).length <= 16384
+    : typeof value === "string" && value.trim() && value.length <= 4096);
   if (typeof ref_prefix !== "string" || !/^[a-z][a-z0-9_-]*:[a-z][a-z0-9_-]*[/]$/.test(ref_prefix)
     || typeof sourceRef !== "string" || !sourceRef.startsWith(ref_prefix + identity + "@")
     || !/^\d{4}-\d{2}-\d{2}$/.test(sourceRef.slice(ref_prefix.length + identity.length + 1))
-    || !(value === null || (typeof value === "string" && value.trim() && value.length <= 4096))
+    || !validValue
     || typeof source_url_prefix !== "string" || !source_url_prefix.startsWith("https://")) {
     throw new Error("invalid online derivation response");
   }
@@ -247,7 +260,7 @@ export async function deriveRows(db, env, table, ids, { fetchImpl = fetch, names
           throw new Error("Row changed; sync and reopen it before resolving.");
         }
         if (!row) break;
-        const enrolled = cols.filter(p => eligible(row, p));
+        const enrolled = cols.filter(p => onlineEligible(target, p) && eligible(row, p));
         if (!enrolled.length || (col && !enrolled.some(p => p.col === col))) continue;
         cols = enrolled;
         if (!target) {
@@ -264,12 +277,14 @@ export async function deriveRows(db, env, table, ids, { fetchImpl = fetch, names
         }
         const inputs = cols[0].inputs ?? [];
         const identity = row[inputs[0]];
-        if (transient && (cols.length !== 1 || cols[0].type !== "text" || inputs.length !== 1
+        if (transient && (cols.length !== 1 || !["text", "json"].includes(cols[0].type) || inputs.length !== 1
           || row[cols[0].col] !== null || typeof identity !== "string" || !/^[A-Za-z0-9_-]{1,80}$/.test(identity))) {
           throw new Error("invalid online derivation inputs");
         }
         const body = { tbl: t, id, inputs: transient ? {id: identity}
-          : Object.fromEntries(inputs.map((c) => [c, row[c] ?? null])) };
+          : Object.fromEntries(inputs.map((c) => [c, row[c] ?? null])),
+          ...(transient && cols[0].type === "json" ? {metadata:true} : {}),
+        };
         const signal = AbortSignal.timeout(ENDPOINT_TIMEOUT_MS);
         let res;
         try {
@@ -306,7 +321,7 @@ export async function deriveRows(db, env, table, ids, { fetchImpl = fetch, names
           throw new Error(`endpoint ${name} returned a non-object`);
         }
 
-        const onlineResult = transient ? onlineValue(target, identity, cols[0].col, result) : null;
+        const onlineResult = transient ? onlineValue(target, identity, cols[0], result) : null;
         if (online) {
           const current = await db.prepare(`SELECT * FROM ${qident(t)} WHERE id = ? AND deleted_at IS NULL`).bind(id).first();
           if (!current || current.updated_at !== row.updated_at || current[inputs[0]] !== identity || !eligible(current, cols[0])) {
@@ -423,7 +438,7 @@ async function staleWork(db, t, typeOf, byName, ids, cutoffs, targets) {
         const proof = proven.get(`${t}:${row.id}:${p.col}`);
         return !!proof && hashes[lists.indexOf(JSON.stringify(p.inputs ?? []))].includes(proof.inputs_hash) && !expired(proof, cutoffs.get(name));
       };
-      const names = [...byName].filter(([name, cols]) => admitted(targets.get(name), t, row.id) && cols.some(p => (!p.derive_when || row[`g${gateIndex.get(p.derive_when)}`] === 1) && !fresh(name)(p))).map(([name]) => name);
+      const names = [...byName].filter(([name, cols]) => admitted(targets.get(name), t, row.id) && cols.some(p => onlineEligible(targets.get(name), p) && (!p.derive_when || row[`g${gateIndex.get(p.derive_when)}`] === 1) && !fresh(name)(p))).map(([name]) => name);
       if (names.length) work.push([row.id, names]);
     }
   }
@@ -488,9 +503,10 @@ export async function deriveStale(db, env, table, rows, { fetchImpl = fetch, lim
 async function candidates(db, t, byName, cutoffs, after, limit, targets) {
   const unproven = [...byName].flatMap(([name, cols]) => {
     const target = targets.get(name);
-    if (isOnline(target) && (target.onlineOnly?.table !== t || typeof target.onlineOnly.row_id !== "string")) return [];
-    const cohort = isOnline(target) ? `t.id = ${literal(target.onlineOnly.row_id)} AND ` : "";
-    return cols.map((p) => `(${cohort}${p.derive_when ? `t.${qident(p.derive_when)} = 1 AND ` : ""}NOT EXISTS (SELECT 1 FROM provenance p
+    const ids = isOnline(target) ? onlineRows(target, t) : null;
+    if (ids && !ids.length) return [];
+    const cohort = ids ? `t.id IN (${ids.map(literal).join(",")}) AND ` : "";
+    return cols.filter(p => onlineEligible(target, p)).map((p) => `(${cohort}${p.derive_when ? `t.${qident(p.derive_when)} = 1 AND ` : ""}NOT EXISTS (SELECT 1 FROM provenance p
     WHERE p.id = ${literal(`${t}:`)} || t.id || ${literal(`:${p.col}`)} AND p.deleted_at IS NULL AND p.produced_at > t.updated_at
     AND p.produced_at >= CASE WHEN ${NO_DATA_SQL} THEN ${literal(cutoffs.get(name).noData)} ELSE ${literal(cutoffs.get(name).value)} END))`);
   }).join(" OR ");
