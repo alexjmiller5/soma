@@ -718,6 +718,37 @@ def test_check_reports_stale_and_underived(db):
     assert ("slug", "stale") in rules_hit and ("genres", "underived") in rules_hit
 
 
+def test_check_only_reports_derivations_for_enrolled_rows(db):
+    create_table(db, "media", ["source:text", "enrolled:bool", "provider_title:text"])
+    set_property(
+        db,
+        "media",
+        "provider_title",
+        derived_by="http:media",
+        inputs=["source"],
+        derive_when="enrolled",
+    )
+    insert_rows(
+        db,
+        "media",
+        [
+            {"id": "missing", "source": "one", "enrolled": 1},
+            {"id": "stale", "source": "two", "enrolled": 1},
+            {"id": "former", "source": "three", "enrolled": 1},
+            {"id": "outside", "source": "four", "enrolled": 0},
+            {"id": "unknown", "source": "five"},
+        ],
+    )
+    for identity in ("stale", "former"):
+        _record_provenance(db, "media", identity, "provider_title", ["source"])
+    execute_sql(db, "UPDATE media SET source='changed' WHERE id IN ('stale','former')")
+    execute_sql(db, "UPDATE media SET enrolled=0 WHERE id='former'")
+    with pytest.raises(ValueError, match="cataloged bool"):
+        set_property(db, "media", "provider_title", derive_when="source")
+    observed = {(v["row_id"], v["rule"]) for v in check(db) if v["col"] == "provider_title"}
+    assert observed == {("missing", "underived"), ("stale", "stale")}
+
+
 def test_check_counts_a_hub_no_data_proof_as_derived_and_fresh(db):
     """A hub lookup that completed without data for a column writes a no-data
     proof over the value it left in place: not underived, not stale."""

@@ -1196,3 +1196,33 @@ test("online title never serves the previous identity after a race, failure, or 
     expect((await missing.json()).value).toBeNull();
   } finally { upstream.mockRestore(); env.AUTH_DB.db.close(); db.db.close(); }
 });
+
+test("catalog derivation eligibility applies to pushes, the sweep, and direct reads", async () => {
+  const {db, env, post} = await onlineTitleFixture();
+  db.db.exec(`
+    ALTER TABLE catalog_properties ADD COLUMN derive_when TEXT;
+    ALTER TABLE media ADD COLUMN enrolled INTEGER;
+    UPDATE catalog_properties SET derive_when='enrolled' WHERE id='media.provider_title';
+    INSERT INTO catalog_properties (id,tbl,col,type) VALUES ('media.enrolled','media','enrolled','bool');
+    INSERT INTO media (id,source_id,enrolled,updated_at) VALUES ('pilot','abcABCD12_-',0,'2026-09-01T00:00:00.000Z');
+  `);
+  const upstream = spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({provider_title:ONLINE_TITLE,_source_ref:ONLINE_REF}));
+  try {
+    expect(await deriveStale(db,env,"media",[{id:"pilot"}])).toEqual({derived:0,failed:[]});
+    expect(await sweep(db,env)).toEqual({derived:0,failed:[]});
+    const request={table:"media",id:"pilot",col:"provider_title"};
+    expect((await post("/v1/derive/online", request)).status).toBe(404);
+    expect(upstream).not.toHaveBeenCalled();
+    db.db.exec("UPDATE media SET enrolled=1 WHERE id='pilot'");
+    expect(await sweep(db,env)).toEqual({derived:1,failed:[]});
+    expect((await post("/v1/derive/online", request)).status).toBe(200);
+    expect(upstream).toHaveBeenCalledTimes(2);
+    upstream.mockImplementationOnce(async () => {
+      db.db.exec("UPDATE media SET enrolled=0 WHERE id='pilot'");
+      return Response.json({provider_title:ONLINE_TITLE,_source_ref:ONLINE_REF});
+    });
+    const revoked = await post("/v1/derive/online", request);
+    expect(revoked.status).toBe(503);
+    expect(await revoked.text()).not.toContain(ONLINE_TITLE);
+  } finally { upstream.mockRestore(); env.AUTH_DB.db.close(); db.db.close(); }
+});

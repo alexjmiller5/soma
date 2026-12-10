@@ -301,6 +301,16 @@
             }
           ]
         },
+        "derive_when": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "inputs": {
           "anyOf": [
             {

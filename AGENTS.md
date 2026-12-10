@@ -1501,3 +1501,11 @@ history, replicas and backups. The proof hashes the null storage cell.
 source attribution with `Cache-Control: no-store` to an authorized whole-table
 reader. The route checks the identity again after the fetch and never changes
 the row or its provenance. Use the normal stored title for offline display.
+
+
+An optional property `derive_when` names a cataloged boolean column on the
+same row. Only rows with value `1` are eligible for that derivation, including
+online reads, scheduled and push-triggered lookups, and `soma check`'s missing
+or stale proof reporting. Configure it with `soma property set TABLE.COLUMN
+--derive-when FLAG`. Existing unscoped properties keep their full-table behavior.
+The hub's endpoint restrictions also apply to online-only lookups.

@@ -1981,6 +1981,7 @@ def main(argv: list[str] | None = None) -> int:
     pr_set.add_argument("--pattern")
     pr_set.add_argument("--ref-table", dest="ref_table")
     pr_set.add_argument("--derived-by", dest="derived_by")
+    pr_set.add_argument("--derive-when", help="derive only when this cataloged bool column is true")
     pr_set.add_argument("--inputs", help="comma list of columns")
     pr_set.add_argument("--immutable", type=int, choices=(0, 1))
     pr_set.add_argument("--deprecated", type=int, choices=(0, 1))

@@ -42,6 +42,7 @@ CATALOG_TABLES = {
         "pattern:text",
         "ref_table:text",
         "derived_by:text",
+        "derive_when:text",
         "inputs:text",
         "immutable:integer",
         "deprecated:integer",
@@ -423,6 +424,17 @@ def set_property(path: Path, tbl: str, col: str, **fields) -> dict:
         raise ValueError(
             "a derived column cannot be required: it is filled by the hub after the row lands"
         )
+    if "derive_when" in fields:
+        gate = fields["derive_when"] or None
+        fields["derive_when"] = gate
+        if gate:
+            with _pkg().connect(path) as conn:
+                existing = {p["col"]: p for p in properties(conn, tbl)}
+            derived_by = fields.get("derived_by", existing.get(col, {}).get("derived_by"))
+            if not derived_by or existing.get(gate, {}).get("type") != "bool" or gate == col:
+                raise ValueError(
+                    "derive_when needs a derived column and a separate cataloged bool column"
+                )
     return _upsert(path, "catalog_properties", f"{tbl}.{col}", {"tbl": tbl, "col": col, **fields})
 
 
@@ -1417,7 +1429,15 @@ def stale(conn) -> list[Violation]:
             "SELECT pr.to_ref AS row_id, pr.inputs_hash FROM provenance pr WHERE pr.to_kind = ? AND pr.field = ? AND pr.deleted_at IS NULL",
             (p["tbl"], p["col"]),
         ).fetchall()
+        gate = p.get("derive_when")
         for r in rows:
+            if gate:
+                row = conn.execute(
+                    f"SELECT {qi(gate)} = 1, deleted_at IS NULL FROM {qi(p['tbl'])} WHERE id = ?",
+                    (r["row_id"],),
+                ).fetchone()
+                if row and not (row[0] and row[1]):
+                    continue
             h = _inputs_hashes(conn, p["tbl"], r["row_id"], p.get("inputs") or [])
             if h is None:
                 out.append(
@@ -1447,8 +1467,10 @@ def underived(conn) -> list[Violation]:
     for p in properties(conn):
         if not p.get("derived_by") or not _table_exists(conn, p["tbl"]):
             continue
+        gate = p.get("derive_when")
+        enrolled = f"AND t.{qi(gate)} = 1 " if gate else ""
         rows = conn.execute(
-            f"SELECT t.id FROM {qi(p['tbl'])} t WHERE t.deleted_at IS NULL AND NOT EXISTS "
+            f"SELECT t.id FROM {qi(p['tbl'])} t WHERE t.deleted_at IS NULL {enrolled}AND NOT EXISTS "
             "(SELECT 1 FROM provenance pr WHERE pr.to_kind = ? AND pr.field = ? AND pr.to_ref = t.id AND pr.deleted_at IS NULL)",
             (p["tbl"], p["col"]),
         ).fetchall()
@@ -1917,6 +1939,8 @@ def _constraint(p: dict) -> str:
         parts.append(f"→ {p['ref_table']}")
     if p.get("derived_by"):
         parts.append(f"derived by `{p['derived_by']}` from {', '.join(p.get('inputs') or [])}")
+        if p.get("derive_when"):
+            parts.append(f"when `{p['derive_when']}` is true")
     if p.get("default_value") is not None:
         parts.append(f"default `{p['default_value']}`")
     if p.get("immutable"):

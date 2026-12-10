@@ -120,6 +120,7 @@ export function loadDerivations(env) {
 }
 
 const isOnline = (target) => !!target && Object.hasOwn(target, "onlineOnly");
+const eligible = (row, property) => !property.derive_when || row[property.derive_when] === 1;
 const admitted = (target, table, id) => !isOnline(target) ||
   (target.onlineOnly?.table === table && target.onlineOnly.row_id === id);
 
@@ -220,7 +221,7 @@ export async function deriveRows(db, env, table, ids, { fetchImpl = fetch, names
   const { order } = dependencyOrder(byName);
   for (const id of ids) {
     for (const name of order) {
-      const cols = byName.get(name);
+      let cols = byName.get(name);
       const target = derivations.get(name);
       const transient = isOnline(target);
       if ((online && !transient) || !admitted(target, t, id)) continue;
@@ -246,6 +247,9 @@ export async function deriveRows(db, env, table, ids, { fetchImpl = fetch, names
           throw new Error("Row changed; sync and reopen it before resolving.");
         }
         if (!row) break;
+        const enrolled = cols.filter(p => eligible(row, p));
+        if (!enrolled.length || (col && !enrolled.some(p => p.col === col))) continue;
+        cols = enrolled;
         if (!target) {
           out.failed.push({ id, col: cols[0].col, error: `no derivation configured for ${name}` });
           continue;
@@ -304,8 +308,8 @@ export async function deriveRows(db, env, table, ids, { fetchImpl = fetch, names
 
         const onlineResult = transient ? onlineValue(target, identity, cols[0].col, result) : null;
         if (online) {
-          const current = await db.prepare(`SELECT updated_at, ${qident(inputs[0])} AS identity FROM ${qident(t)} WHERE id = ? AND deleted_at IS NULL`).bind(id).first();
-          if (!current || current.updated_at !== row.updated_at || current.identity !== identity) {
+          const current = await db.prepare(`SELECT * FROM ${qident(t)} WHERE id = ? AND deleted_at IS NULL`).bind(id).first();
+          if (!current || current.updated_at !== row.updated_at || current[inputs[0]] !== identity || !eligible(current, cols[0])) {
             throw new Error("online derivation row changed");
           }
           out.view = onlineResult;
@@ -401,10 +405,13 @@ async function provenanceHasHubAt(db) {
 async function staleWork(db, t, typeOf, byName, ids, cutoffs, targets) {
   const props = [...byName.values()].flat();
   const lists = [...new Set(props.map((p) => JSON.stringify(p.inputs ?? [])))];
+  const gates = [...new Set(props.map(p => p.derive_when).filter(Boolean))];
+  const gateIndex = new Map(gates.map((column, index) => [column, index]));
+  const gatesSql = gates.map((column, index) => `, t.${qident(column)} AS "g${index}"`).join("");
   const array = (render, list) => `json_array(${JSON.parse(list).map((c) => render(`t.${qident(c)}`, typeOf[c])).join(", ") || "NULL"})`;
   const work = [];
   for (let i = 0; i < ids.length; i += CHUNK) {
-    const { results: rows } = await db.prepare(`SELECT t.id, ${lists.map((list, j) => `${array(canonicalSql, list)} AS "c${j}", ${array(legacySql, list)} AS "l${j}"`).join(", ")}
+    const { results: rows } = await db.prepare(`SELECT t.id, ${lists.map((list, j) => `${array(canonicalSql, list)} AS "c${j}", ${array(legacySql, list)} AS "l${j}"`).join(", ")}${gatesSql}
       FROM ${qident(t)} t WHERE t.deleted_at IS NULL AND t.id IN (SELECT value FROM json_each(?)) ORDER BY t.id`)
       .bind(JSON.stringify(ids.slice(i, i + CHUNK))).all();
     const { results: proofs } = await db.prepare("SELECT id, inputs_hash, produced_at, detail FROM provenance WHERE deleted_at IS NULL AND id IN (SELECT value FROM json_each(?))")
@@ -416,7 +423,7 @@ async function staleWork(db, t, typeOf, byName, ids, cutoffs, targets) {
         const proof = proven.get(`${t}:${row.id}:${p.col}`);
         return !!proof && hashes[lists.indexOf(JSON.stringify(p.inputs ?? []))].includes(proof.inputs_hash) && !expired(proof, cutoffs.get(name));
       };
-      const names = [...byName].filter(([name, cols]) => admitted(targets.get(name), t, row.id) && !cols.every(fresh(name))).map(([name]) => name);
+      const names = [...byName].filter(([name, cols]) => admitted(targets.get(name), t, row.id) && cols.some(p => (!p.derive_when || row[`g${gateIndex.get(p.derive_when)}`] === 1) && !fresh(name)(p))).map(([name]) => name);
       if (names.length) work.push([row.id, names]);
     }
   }
@@ -483,7 +490,7 @@ async function candidates(db, t, byName, cutoffs, after, limit, targets) {
     const target = targets.get(name);
     if (isOnline(target) && (target.onlineOnly?.table !== t || typeof target.onlineOnly.row_id !== "string")) return [];
     const cohort = isOnline(target) ? `t.id = ${literal(target.onlineOnly.row_id)} AND ` : "";
-    return cols.map((p) => `(${cohort}NOT EXISTS (SELECT 1 FROM provenance p
+    return cols.map((p) => `(${cohort}${p.derive_when ? `t.${qident(p.derive_when)} = 1 AND ` : ""}NOT EXISTS (SELECT 1 FROM provenance p
     WHERE p.id = ${literal(`${t}:`)} || t.id || ${literal(`:${p.col}`)} AND p.deleted_at IS NULL AND p.produced_at > t.updated_at
     AND p.produced_at >= CASE WHEN ${NO_DATA_SQL} THEN ${literal(cutoffs.get(name).noData)} ELSE ${literal(cutoffs.get(name).value)} END))`);
   }).join(" OR ");
