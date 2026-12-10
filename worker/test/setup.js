@@ -12,3 +12,15 @@ if (!crypto.DigestStream) {
     }
   };
 }
+
+
+// Wrangler imports these as binary modules. Match that in Bun tests.
+Bun.plugin({
+  name: "worker-favicons",
+  setup(build) {
+    build.onLoad({ filter: /favicon\.(?:png|svg)$/ }, async ({path}) => ({
+      exports:{default:await Bun.file(path).arrayBuffer()},
+      loader:"object",
+    }));
+  },
+});

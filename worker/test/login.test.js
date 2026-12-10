@@ -371,3 +371,20 @@ test("device management describes API-token revocation and separate browser auth
   );
   expect(await revoked.text()).toContain("Soma API token revoked");
 });
+
+test("only the Worker serves enrollment icons so the Access context reaches login", async () => {
+  const config = Bun.JSONC.parse(await Bun.file(new URL("../wrangler.jsonc", import.meta.url)).text());
+  expect(config).not.toHaveProperty("assets");
+  const env = environment();
+  for (const [path, type] of [
+    ["/favicon.svg", "image/svg+xml"],
+    ["/favicon.png", "image/png"],
+  ]) {
+    const icon = await worker.fetch(request(path), env, {});
+    expect(icon.status).toBe(200);
+    expect(icon.headers.get("Content-Type")).toBe(type);
+    expect(new Uint8Array(await icon.arrayBuffer())).toEqual(
+      await Bun.file(new URL(`../public${path}`, import.meta.url)).bytes(),
+    );
+  }
+});

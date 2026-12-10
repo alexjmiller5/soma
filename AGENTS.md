@@ -95,7 +95,9 @@ reads never provision either store or rewrite saved definitions.
 - `worker/src/index.js` - the hub service; `worker/src/auth.js` owns the
   separate auth registry and `worker/src/login.js` owns the Access-gated
   browser flow. The Soma icon master and its raster favicon live in
-  `worker/public/` and brand the hub pages and GitHub READMEs.
+  `worker/public/` and brand the hub pages and GitHub READMEs. The Worker
+  serves the favicons as bundled data modules so Access context reaches
+  browser enrollment.
   `worker/wrangler.jsonc` declares the main data D1, auth D1,
   R2 bindings, the `ChangeSignal` Durable Object and backup cron (those
   declarations ARE the provisioning).

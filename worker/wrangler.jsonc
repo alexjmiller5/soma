@@ -2,7 +2,8 @@
 	"$schema": "./node_modules/wrangler/config-schema.json",
 	"name": "soma",
 	"main": "src/main.js",
-	"assets": { "directory": "./public" },
+	// The static asset router drops the Cloudflare Access context on /login.
+	"rules": [{ "type": "Data", "globs": ["**/favicon.png", "**/favicon.svg"], "fallthrough": true }],
 	"compatibility_date": "2026-07-06",
 	// AsyncLocalStorage: the usage meter attributes each D1 result to its request.
 	"compatibility_flags": ["nodejs_als"],

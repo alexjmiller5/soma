@@ -1,3 +1,5 @@
+import faviconPng from '../public/favicon.png';
+import faviconSvg from '../public/favicon.svg';
 import { deleteRow } from './delete.js';
 import {archiveIndexed,enableStreamIndex,indexedRecords,repairStreamIndexes} from './stream-index.js';
 // soma hub: the sync service. Speaks the narrow sync protocol over HTTP,
@@ -1171,6 +1173,17 @@ const REPLICA_READS = new Set(["/v1/rows/pull", "/v1/cursor", "/v1/stats"]);
 
 async function handle(request, env, ctx, url) {
   if (url.pathname === "/health") return json({ ok: true });
+
+  if (request.method === "GET" || request.method === "HEAD") {
+    const icon = url.pathname === "/favicon.svg" ? [faviconSvg,"image/svg+xml"]
+      : url.pathname === "/favicon.png" ? [faviconPng,"image/png"] : null;
+    if (icon) {
+      const [bytes, contentType] = icon;
+      return new Response(request.method === "HEAD" ? null : bytes, {
+        headers: {"Content-Type":contentType,"Cache-Control":"public, max-age=3600","X-Content-Type-Options":"nosniff"},
+      });
+    }
+  }
 
   if (loginPath(url.pathname)) {
     try {
