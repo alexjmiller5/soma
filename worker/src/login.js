@@ -16,7 +16,7 @@ const HTML_HEADERS = {
   "X-Content-Type-Options": "nosniff",
   "X-Frame-Options": "DENY",
   "Content-Security-Policy":
-    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+    "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
 };
 
 function escapeHtml(value) {
@@ -37,12 +37,16 @@ function page(title, content, status = 200) {
   return new Response(
     `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${escapeHtml(title)}</title><style>
+<title>${escapeHtml(title)}</title>
+<link rel="icon" type="image/png" sizes="192x192" href="/favicon.png">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<style>
 body{font:16px system-ui,sans-serif;max-width:42rem;margin:4rem auto;padding:0 1rem;color:#1f2937}
-main{border:1px solid #d1d5db;border-radius:12px;padding:2rem} h1{font-size:1.4rem}
+main{border:1px solid #d1d5db;border-radius:12px;padding:2rem} h1{display:flex;align-items:center;gap:.5rem;font-size:1.4rem}
+h1 img{flex:none;border-radius:7px}
 code{overflow-wrap:anywhere} button{font:inherit;padding:.6rem 1rem;border-radius:8px;border:1px solid #6b7280;background:#111827;color:white;cursor:pointer}
 label{display:block;margin:.8rem 0 .25rem} table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:.5rem;border-bottom:1px solid #e5e7eb}
-</style></head><body><main><h1>${escapeHtml(title)}</h1>${content}</main></body></html>`,
+</style></head><body><main><h1><img src="/favicon.svg" width="32" height="32" alt=""> ${escapeHtml(title)}</h1>${content}</main></body></html>`,
     {
       status,
       headers: HTML_HEADERS,

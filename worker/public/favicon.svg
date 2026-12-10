@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 320" width="320" height="320" role="img" aria-labelledby="title">
+  <title id="title">Soma</title>
+  <path fill="#0505AA" d="M0 0h320v320H0z"/>
+  <path fill="#FDF7DE" d="M132 51
+    C162 50 184 75 210 104
+    C237 132 262 150 269 176
+    C278 211 254 239 221 249
+    C192 261 158 271 124 268
+    C91 266 65 252 55 231
+    C43 207 56 181 64 155
+    C71 129 72 108 84 87
+    C96 66 112 51 132 51Z"/>
+  <circle fill="#0505AA" cx="156.5" cy="169" r="69.5"/>
+  <circle fill="#FDF7DE" cx="157.5" cy="169" r="37.5"/>
+</svg>

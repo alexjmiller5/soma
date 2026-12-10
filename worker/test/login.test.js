@@ -75,6 +75,10 @@ test("approval page is non-mutating and escapes the label", async () => {
   expect(response.status).toBe(200);
   expect(html).toContain("Mac &lt;Air&gt;");
   expect(html).toContain("This approval link does not expire");
+  expect(html).toContain('<link rel="icon" type="image/png" sizes="192x192" href="/favicon.png">');
+  expect(html).toContain('<link rel="icon" type="image/svg+xml" href="/favicon.svg">');
+  expect(html).toContain('<img src="/favicon.svg" width="32" height="32" alt="">');
+  expect(response.headers.get("Content-Security-Policy")).toContain("img-src 'self'");
   expect(response.headers.get("Content-Security-Policy")).toContain(
     "default-src 'none'",
   );

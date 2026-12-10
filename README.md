@@ -1,4 +1,4 @@
-# soma
+# <img src="worker/public/favicon.svg" width="48" height="48" alt=""> Soma
 
 A schema-agnostic personal data store: local-first SQLite with an
 agent-friendly CLI, and an optional sync service. Think "headless Notion" -

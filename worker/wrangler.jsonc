@@ -2,6 +2,7 @@
 	"$schema": "./node_modules/wrangler/config-schema.json",
 	"name": "soma",
 	"main": "src/main.js",
+	"assets": { "directory": "./public" },
 	"compatibility_date": "2026-07-06",
 	// AsyncLocalStorage: the usage meter attributes each D1 result to its request.
 	"compatibility_flags": ["nodejs_als"],
