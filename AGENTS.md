@@ -1275,12 +1275,13 @@ storage credentials never leave this service.
 
 | Consumer | Prefixes |
 |---|---|
+| Finance Review | `raw/finance/` (provider originals and import evidence) |
 | Flighty Sync | `raw/flighty/` |
 | Page Archiver | `captures/pages/` |
 | Iris Files property | `iris-files/` (read and write via enrolled workspace connection) |
 | Public Event Archiver pilot | `captures/event-pilot/` |
 | Screentime Dashboard | `raw/screentime/` |
-| Music Sync | `raw/spotify-pull/`, `raw/spotify-capture/` |
+| Music Sync | `raw/spotify-pull/`, `raw/spotify-capture/` (source observations and capture requests) |
 | People Sync | `photos/people/`, `photos/records/`, `profiles/` |
 | Circle (profile `circle-reader`, read only) | `photos/people/`, `photos/records/` |
 | Media Center YouTube offline (mini job) | `youtube/` |
