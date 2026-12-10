@@ -91,7 +91,7 @@ test('rejected legacy approval cannot promote an existing non-device credential'
 });
 
 import scopeFixture from '../../tests/fixtures/enrollment-scopes.json';
-import {enrollmentProfile} from '../src/enrollment-profile.js';
+import {enrollmentProfile,profileSecrets} from '../src/enrollment-profile.js';
 import {creationPolicies,creationGrant} from '../src/creation.js';
 import {validateDeviceSession} from '../../core/src/enrollment.ts';
 
@@ -160,28 +160,32 @@ test('deletion profiles disclose write access during approval',async()=>{
 });
 
 test('a gzip-compressed profile set resolves exactly like its JSON and stays bounded',async()=>{
- const {enrollmentProfile}=await import('../src/enrollment-profile.js');
+
  const gzip=text=>'gzip:'+Buffer.from(Bun.gzipSync(text)).toString('base64');
  const plain=await enrollmentProfile({ENROLLMENT_PROFILES:JSON.stringify(profiles)},'contact-reader-v1');
  expect(plain).not.toBeNull();
  expect(await enrollmentProfile({ENROLLMENT_PROFILES:gzip(JSON.stringify(profiles))},'contact-reader-v1')).toEqual(plain);
  const e=env();e.ENROLLMENT_PROFILES=gzip(JSON.stringify(profiles));await approval(e);
- const huge=JSON.stringify({...profiles,pad:{label:'x'.repeat(70000)}});
+ const huge=JSON.stringify({...profiles,pad:{label:'é'.repeat(65536)}});
+ expect(() => profileSecrets(huge)).toThrow('128 KiB');
+ expect(await enrollmentProfile({ENROLLMENT_PROFILES:huge},'contact-reader-v1')).toBeNull();
  for(const value of [gzip(huge),'gzip:not-base64!','gzip:'+Buffer.from('plain').toString('base64')])
   expect(await enrollmentProfile({ENROLLMENT_PROFILES:value},'contact-reader-v1')).toBeNull();
 });
 
 test('a profile set past one secret travels as numbered gzip parts that resolve exactly like its JSON',async()=>{
- const {enrollmentProfile,profileSecrets}=await import('../src/enrollment-profile.js');
- const big=JSON.stringify({...profiles,...Object.fromEntries(Array.from({length:150},(_,i)=>[`pad-${i}`,{label:`Pad ${i} ${crypto.randomUUID()}`,scopes:[`tables:read:t${crypto.randomUUID().replaceAll('-','')}`]}]))});
+
+ const big=JSON.stringify({...profiles,...Object.fromEntries(Array.from({length:700},(_,i)=>[`pad-${i}`,{label:`Pad ${i} ${crypto.randomUUID()}`,scopes:[`tables:read:t${crypto.randomUUID().replaceAll('-','')}`]}]))});
+ expect(big.length).toBeGreaterThan(65536);
  const secrets=profileSecrets(big);
  expect(Object.keys(secrets).length).toBeGreaterThan(1);
  for(const value of Object.values(secrets)) expect(value.length).toBeLessThan(5000);
  const plain=await enrollmentProfile({ENROLLMENT_PROFILES:big},'contact-reader-v1');
  expect(plain).not.toBeNull();
  expect(await enrollmentProfile(secrets,'contact-reader-v1')).toEqual(plain);
+ await approval({...env(),...secrets});
  // Parts left over from a larger earlier set are never read.
- expect(await enrollmentProfile({...secrets,ENROLLMENT_PROFILES_9:'stale'},'contact-reader-v1')).toEqual(plain);
+ expect(await enrollmentProfile({...secrets,[`ENROLLMENT_PROFILES_${Object.keys(secrets).length+1}`]:'stale'},'contact-reader-v1')).toEqual(plain);
  // A set that fits one secret keeps the single-part form a running older hub reads.
  const small=profileSecrets(JSON.stringify(profiles));
  expect(small).toEqual({ENROLLMENT_PROFILES:'gzip:'+Buffer.from(Bun.gzipSync(JSON.stringify(profiles))).toString('base64')});

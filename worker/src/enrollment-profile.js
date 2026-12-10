@@ -5,22 +5,29 @@ import {creationPolicies,creationGrant} from './creation.js';
 
 export const validProfileId = id => typeof id === 'string' && /^[a-z][a-z0-9-]{0,63}$/.test(id);
 
-const MAX_PROFILES_TEXT=65536,ONE_SECRET=5000,PART=4096;
+const MAX_PROFILES_BYTES=128*1024,ONE_SECRET=5000,PART=4096;
 // Cloudflare caps one secret at 5.1 kB, so the deploy stores the profile set
 // gzip-compressed and base64-encoded: `gzip:<base64>` when that fits one
 // secret, else numbered parts, ENROLLMENT_PROFILES = `gzip:<count>:<part 1>`
 // and ENROLLMENT_PROFILES_<n> = part n. The count makes parts left from a
 // larger earlier set inert.
 export function profileSecrets(text) {
+  if (!profileTextFits(text)) throw new Error('ENROLLMENT_PROFILES must be text no larger than 128 KiB');
   const b64=Buffer.from(Bun.gzipSync(text)).toString('base64'),parts=[];
   if (b64.length+5<=ONE_SECRET) return {ENROLLMENT_PROFILES:'gzip:'+b64};
   for (let i=0; i<b64.length; i+=PART) parts.push(b64.slice(i,i+PART));
   return Object.fromEntries(parts.map((part,i)=>i ? [`ENROLLMENT_PROFILES_${i+1}`,part] : ['ENROLLMENT_PROFILES',`gzip:${parts.length}:${part}`]));
 }
-// Decompression stops at the same bound as plain JSON.
+function profileTextFits(text) {
+  return typeof text === 'string' && text.length <= MAX_PROFILES_BYTES
+    && new TextEncoder().encode(text).byteLength <= MAX_PROFILES_BYTES;
+}
+
+// Decompression stops at the same UTF-8 byte limit as plain JSON.
 async function profilesText(env) {
   const value=env.ENROLLMENT_PROFILES;
-  if (typeof value !== 'string' || !value.startsWith('gzip:')) return value;
+  if (typeof value !== 'string') return null;
+  if (!value.startsWith('gzip:')) return profileTextFits(value) ? value : null;
   let b64=value.slice(5);
   const numbered=/^(\d{1,2}):/.exec(b64);
   if (numbered) {
@@ -32,11 +39,12 @@ async function profilesText(env) {
   }
   const bytes=Uint8Array.from(atob(b64),c=>c.charCodeAt(0));
   const reader=new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip')).getReader();
-  const decoder=new TextDecoder('utf-8',{fatal:true});let text='';
+  const decoder=new TextDecoder('utf-8',{fatal:true});let text='',size=0;
   for (;;) {
     const {done,value:chunk}=await reader.read();if(done)break;
+    size+=chunk.byteLength;
+    if (size>MAX_PROFILES_BYTES) {await reader.cancel();return null;}
     text+=decoder.decode(chunk,{stream:true});
-    if (text.length>MAX_PROFILES_TEXT) {await reader.cancel();return null;}
   }
   return text+decoder.decode();
 }
@@ -47,7 +55,7 @@ export async function enrollmentProfile(env,id) {
   if (!validProfileId(id)) return null;
   let text,profiles;
   try {text=await profilesText(env);} catch {return null;}
-  if (typeof text !== 'string' || text.length > MAX_PROFILES_TEXT) return null;
+  if (text === null) return null;
   try {profiles=JSON.parse(text);} catch {return null;}
   if (!profiles || typeof profiles !== 'object' || Array.isArray(profiles)
     || !Object.hasOwn(profiles,id)) return null;

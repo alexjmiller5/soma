@@ -60,6 +60,7 @@ jobs:
       - name: Sync service secrets
         working-directory: worker
         run: |
+          set -o pipefail
           bun -e 'import {profileSecrets} from "./src/enrollment-profile.js";const names=["APNS_CONFIG","APNS_PRIVATE_KEY","RESTRICTED_TABLES","ROW_CREATION_POLICIES","EDIT_AUDIT_KEYS","BACKUP_API_TOKEN","BACKUP_HEALTHCHECK_URL","CAPTURE_ADAPTERS","CAPTURE_INBOX_POLICIES","DERIVATIONS"];const v=Object.fromEntries(names.map(n=>[n,process.env[n]]));Object.assign(v,profileSecrets(process.env.ENROLLMENT_PROFILES));process.stdout.write(JSON.stringify(v))' | bunx wrangler@4 secret bulk
       # Nonsecret configuration stays a variable; replacing an existing var with
       # a same-named secret is rejected by Cloudflare.

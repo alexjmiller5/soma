@@ -884,7 +884,8 @@ capped at 5.1 kB, so the deploy step sends `ENROLLMENT_PROFILES` through
 `profileSecrets` (`worker/src/enrollment-profile.js`): `gzip:<base64>` when it
 fits one secret, else `gzip:<count>:<part 1>` plus `ENROLLMENT_PROFILES_<n>`
 parts (the count makes leftover parts inert); the Worker accepts plain JSON or
-either form and bounds decompression.
+either form. Deployment and the Worker share a 128 KiB UTF-8 limit on the
+uncompressed JSON.
 Requested unknown profiles never fall back to full. Auth storage binds
 the approved profile revision and scopes to the fingerprint atomically. Profile
 tokens get no governance authority. Core owns the optional profile expectation
