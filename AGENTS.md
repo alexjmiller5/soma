@@ -1298,6 +1298,7 @@ consumer reads them, never in this repo.
 | Consumer | Credential | Held in |
 |---|---|---|
 | Networth | profile `networth-reader-v2` (broad `tables:read`: it reads `provenance` slices) | Networth ENV `SOMA_HUB_TOKEN` (Worker secret) |
+| Networth marker editor | profile `networth-marker-editor-v1` (projected reads and checked edits and deletion on `networth_markers`, plus its own revision-bound draft creation policy) | Networth ENV `SOMA_MARKER_HUB_TOKEN` (Worker secret) |
 | Exercise Graph | profile `exercise-graph-v1` (read-only projected `workouts.started_at` and `cardio_workouts.date,activity`, plus `id,hub_at,deleted_at` on both tables for cursor pulls) | Exercise Graph ENV `SOMA_HUB_TOKEN` (Worker secret) |
 | Task Burndown | profile `task-burndown-reader-v3` (projected task and project reads, including task `lane` and `closed_date` and the `hub_at` cursor columns), enrolled headless with `soma login --profile ... --start/--claim` | Task Burndown ENV `SOMA_HUB_TOKEN` (Worker secret) |
 | Bookmarks Sync | profile `bookmarks-sync-writer-v1` | Bookmarks Sync ENV `SOMA_HUB_TOKEN` (Worker secret) |
@@ -1307,6 +1308,7 @@ consumer reads them, never in this repo.
 | Public Event Archiver pilot | profile `public-event-archiver-v1` (read `public_event_archive_sources` and `public_event_page_captures`, write `public_event_page_captures`, read/write `captures/event-pilot/`, consume only the isolated public-event subscription) | isolated consumer Keychain |
 | Music Sync | profile `music-sync-writer-v1` (broad read/write: catalog, derive, `provenance`) | Music Sync ENV `SOMA_HUB_TOKEN` (Modal secret) |
 | Screentime Dashboard | profile `screentime-dashboard-archive-v1` | Screentime Dashboard ENV `SOMA_HUB_TOKEN` (Worker secret) |
+| Screentime Dashboard marker editor | profile `screentime-marker-editor-v1` (projected reads and checked edits and deletion on `screentime_markers`, plus its own revision-bound draft creation policy) | Screentime Dashboard ENV `SOMA_MARKER_HUB_TOKEN` (Worker secret) |
 | Synapse | profile `synapse-workspace-v2` (158 exact grants: whole-table reads of the tables whose rows it reads, column and `catalog:read` grants for its prompt columns (catalog projection), source notes/execution and saved-target identity/revision/tombstone field reads for filing verification, `tables:write` on its 12 capture/log tables, `raw/synapse-executions/` files; grant rationale in synapse AGENTS.md), enrolled headless with `soma login --profile ... --start/--claim` | `synapse-state` workspace `default`, copy in Synapse ENV `SOMA_HUB_TOKEN` |
 | Reflex | profile `reflex-v2` | Reflex ENV |
 | Shared Album Reminders scoped creation | profile `shared-album-reminders-v2` (exact successor create policy; projected task reads of `id,deleted_at,due_date,hub_at,title`) | consumer's native Keychain |
