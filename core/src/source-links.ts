@@ -5,14 +5,6 @@ import { qident } from './validate.ts';
 import { parseIrisHref } from './mentions.ts';
 import { loadSavedView } from './saved-views.ts';
 
-/** A narrow source parser also works in hosts without the URL global. */
-function notionPage(url: string): string | undefined {
-  if (url.length > 4096 || /[\s\\\u0000-\u001f\u007f]/.test(url)) return;
-  const path = /^https:\/\/(?:notion\.so|www\.notion\.so|app\.notion\.com)\/([^?#]*)(?:[?#].*)?$/i.exec(url)?.[1];
-  const last = path?.split('/').at(-1);
-  return last?.match(/(?:^|-)([a-f0-9]{32}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/i)?.[1].replaceAll('-', '').toLowerCase();
-}
-
 // A move may retain a tombstone for history, but live rows always keep their identity.
 async function resolveRecord(db: SqlDriver, table: string, row: string): Promise<SourceLinkResult> {
   const catalog = await readCatalog(db);
@@ -55,19 +47,5 @@ export async function resolveSourceLink(db: SqlDriver, args: SourceLinkArgs): Pr
     const [, table, row] = direct;
     return resolveRecord(db, table, row);
   });
-  const page = notionPage(args.url);
-  if (!page) return {};
-  return db.transaction(async () => {
-    const exists = await db.all("SELECT name FROM sqlite_master WHERE type='table' AND name='provenance'");
-    if (!exists.length) return {};
-    const columns = new Set((await db.all("SELECT name FROM pragma_table_info('provenance')")).map(row=>row.name));
-    if (!['from_kind','from_ref','to_kind','to_ref','rel','field','deleted_at'].every(col=>columns.has(col))) throw Error('Source identity metadata is unavailable.');
-    const edges = await db.all(`SELECT DISTINCT to_kind,to_ref FROM provenance
-      WHERE from_kind IN ('notion','notion_media') AND lower(replace(from_ref,'-',''))=?
-      AND rel='imported_from' AND field IS NULL AND deleted_at IS NULL LIMIT 2`, [page]);
-    if (edges.length > 1) throw Error('This source has multiple imported destinations. Open the original link or review its source mappings.');
-    const edge=edges[0];
-    if (!edge || typeof edge.to_kind !== 'string' || typeof edge.to_ref !== 'string') return {};
-    return resolveRecord(db, edge.to_kind, edge.to_ref);
-  });
+  return {};
 }

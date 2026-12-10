@@ -134,10 +134,8 @@ reads never provision either store or rewrite saved definitions.
   reference to it (a saved view and its `view_defaults` pointer) land in one round.
   The Python client (`_push_order`) also places each table after the tables its
   enforced table invariants read, so `overlay` follows every `txns_*` table.
-- `core/src/source-links.ts` resolves explicit `table/id` identities against live
-  catalog tables and exact row IDs, and supported Notion URLs through live,
-  whole-record `imported_from` provenance. It never infers a destination from
-  coincidental row IDs. Missing mappings stay external; ambiguous mappings fail.
+- `core/src/source-links.ts` resolves explicit `table/id` and `iris://`
+  identities against the current catalog and exact record IDs.
   A cataloged `record_redirects` table can preserve an absent or tombstoned
   row's address after a move. Its columns are `source_table`, `source_row`,
   `target_table`, and `target_row`. A live source wins. A redirect must
