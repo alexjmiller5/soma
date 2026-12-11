@@ -920,10 +920,24 @@ async function streamManifest(env, stream, origin) {
   return { parquet: parquet.map(toUrl), landing: landing.map(toUrl) };
 }
 
+function streamDate(value) {
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value ?? '')) return null;
+  const date = new Date(value);
+  return Number.isFinite(+date) && date.toISOString() === value ? date : null;
+}
+
 async function streamRecords(env, stream, params) {
   const bad = () => json({error:'invalid stream page'},400);
-  if ([...params.keys()].some(key=>!['limit','cursor'].includes(key))
-    || params.getAll('limit').length > 1 || params.getAll('cursor').length > 1) return bad();
+  if ([...params.keys()].some(key=>!['limit','cursor','from','until'].includes(key)
+    || params.getAll(key).length > 1)) return bad();
+  const range = params.has('from') || params.has('until');
+  const prefix = `landing/${stream}/`;
+  const from = range ? streamDate(params.get('from')) : null;
+  const until = range ? streamDate(params.get('until')) : null;
+  if (range && (!from || !until || until <= from || until - from > 366 * 86_400_000)) return bad();
+  const start = from && prefix + from.toISOString().replaceAll(':','-');
+  const end = until && prefix + until.toISOString().replaceAll(':','-');
+  let startAfter = start;
   const limit = params.has('limit') ? Number(params.get('limit')) : 20;
   if (!Number.isInteger(limit) || limit < 1 || limit > 20) return bad();
   let cursor;
@@ -932,22 +946,38 @@ async function streamRecords(env, stream, params) {
       const encoded = params.get('cursor');
       if (encoded.length > 8192) return bad();
       const value = JSON.parse(atob(encoded));
-      if (!Array.isArray(value) || value.length !== 3 || value[0] !== 'stream-records-v1'
-        || value[1] !== stream || typeof value[2] !== 'string' || !value[2]) return bad();
-      cursor = value[2];
+      if (!Array.isArray(value) || value[1] !== stream) return bad();
+      if (range) {
+        if (value.length !== 5 || value[0] !== 'stream-range-v1' || value[2] !== start || value[3] !== end
+          || typeof value[4] !== 'string' || !value[4].startsWith(prefix)
+          || value[4] <= start || value[4] >= end) return bad();
+        startAfter = value[4];
+      } else {
+        if (value.length !== 3 || value[0] !== 'stream-records-v1'
+          || typeof value[2] !== 'string' || !value[2]) return bad();
+        cursor = value[2];
+      }
     } catch { return bad(); }
   }
   try {
-    const prefix = `landing/${stream}/`;
-    const page = await env.ARCHIVE.list({prefix, cursor, limit});
-    if (!Array.isArray(page.objects) || page.objects.length > limit || typeof page.truncated !== 'boolean'
+    const listLimit = limit + Number(range);
+    const page = await env.ARCHIVE.list(range ? {prefix, startAfter, limit:listLimit} : {prefix,cursor,limit});
+    if (!Array.isArray(page.objects) || page.objects.length > listLimit || typeof page.truncated !== 'boolean'
       || (page.truncated && (typeof page.cursor !== 'string' || !page.cursor || page.cursor === cursor))) {
       return json({error:'stream page unavailable'},503);
     }
     const entries = [];
     let bytes = 0;
+    let last = startAfter;
+    let next = range ? page.truncated : false;
     for (const item of page.objects) {
       if (typeof item.key !== 'string' || !item.key.startsWith(prefix)) return json({error:'stream page unavailable'},503);
+      if (range) {
+        if (item.key <= last) return json({error:'stream page unavailable'},503);
+        if (item.key >= end) { next = false; break; }
+        if (entries.length === limit) { next = true; break; }
+        last = item.key;
+      }
       if (item.size > 2_000_000) return json({error:'stream page too large'},413);
       const object = await env.ARCHIVE.get(item.key);
       if (!object) return json({error:'stream page unavailable'},503);
@@ -959,7 +989,10 @@ async function streamRecords(env, stream, params) {
       if (bytes > 2_000_000) return json({error:'stream page too large'},413);
       entries.push(entry);
     }
-    const result = {entries, next_cursor:page.truncated ? btoa(JSON.stringify(['stream-records-v1',stream,page.cursor])) : null};
+    if (range && next && entries.length === 0) return json({error:'stream page unavailable'},503);
+    const position = range ? (next && ['stream-range-v1',stream,start,end,last])
+      : (page.truncated && ['stream-records-v1',stream,page.cursor]);
+    const result = {entries, next_cursor:position ? btoa(JSON.stringify(position)) : null};
     if (new TextEncoder().encode(JSON.stringify(result)).byteLength > 2_000_000) return json({error:'stream page too large'},413);
     return Response.json(result,{headers:{'Cache-Control':'no-store'}});
   } catch { return json({error:'stream page unavailable'},503); }
@@ -971,7 +1004,9 @@ async function handleStreams(request, env, url, scopes) {
   if (parts.length !== 4 || !STREAM_NAME.test(stream ?? "")) return json({ error: "bad stream name" }, 400);
 
   if (op === 'records' && request.method === 'GET') {
-    return await indexedRecords(env,stream,url.searchParams) ?? streamRecords(env,stream,url.searchParams);
+    const params = url.searchParams;
+    if (params.has('from') || params.has('until')) return streamRecords(env,stream,params);
+    return await indexedRecords(env,stream,params) ?? streamRecords(env,stream,params);
   }
   if (op === 'index' && request.method === 'POST') {
     if (!scopes.some(s=>['admin','full'].includes(s))) return json({error:'forbidden'},403);

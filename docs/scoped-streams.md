@@ -34,6 +34,13 @@ never infer permanent absence from a completed walk. Collection/ingestion time
 does not establish observation freshness. Tail remains one latest append body
 for the entire stream. Source-specific reducers and policies belong to consumers.
 
+For historical landing reads, add both `from` (inclusive) and `until`
+(exclusive) as UTC ISO 8601 timestamps with millisecond precision. The range
+may span at most 366 days. A range cursor is valid only for the same stream and
+bounds. Ranges use ingest time, so clients interpreting timestamps inside each
+body must still enforce their own source-time window and freshness. The
+existing stream read grant and page limits apply.
+
 ## Implementation plan
 
 - [x] Exercise real authenticated routes with independent read/append tokens;

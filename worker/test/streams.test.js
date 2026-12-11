@@ -16,9 +16,9 @@ async function setup() {
       return bytes && {body:bytes, customMetadata:metadata.get(key), size:bytes.length, text:async()=>new TextDecoder().decode(bytes),
         arrayBuffer:async()=>bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength)};
     },
-    async list({prefix, cursor, limit}) {
+    async list({prefix, cursor, limit, startAfter}) {
       calls.push(prefix);
-      const keys = [...objects.keys()].filter(k=>k.startsWith(prefix)).sort();
+      const keys = [...objects.keys()].filter(k=>k.startsWith(prefix) && (startAfter === undefined || k > startAfter)).sort();
       const offset = cursor === undefined ? 0 : Number(cursor);
       const selected = keys.slice(offset, offset + limit);
       return {objects:selected.map(key=>({key, size:objects.get(key).length})),
@@ -325,4 +325,29 @@ test('archive-only initial reads remain available when index metadata is unavail
   const response=await request('root','/v1/streams/sample/records');
   expect(response.status).toBe(200);
   const p=await response.json();expect(p.entries).toHaveLength(1);expect(p.checkpoint).toBeUndefined();
+});
+
+test('scoped history seeks to the date range, pages within it, and excludes its end',async()=>{
+  const {request,mint,add,calls} = await setup();
+  const token=await mint('reader','streams:read:sample');
+  for(const [day,body] of [['01','old'],['02','first'],['03','second'],['04','end']])
+    await add('sample',`2026-12-${day}T00-00-00.000Z-a`,body);
+  const query='?from=2026-12-02T00:00:00.000Z&until=2026-12-04T00:00:00.000Z&limit=1';
+  const route='/v1/streams/sample/records'+query;
+  expect((await request(token,'/v1/streams/other/records'+query)).status).toBe(403);
+  expect((await request(token,route+'&from=2026-12-02T00:00:00.000Z')).status).toBe(400);
+  const first=await request(token,route);
+  expect(first.status).toBe(200);
+  const page=await first.json();
+  expect(page.entries.map(entry=>entry.body)).toEqual(['first']);
+  expect(page.next_cursor).toBeString();
+  const continuation='&cursor='+encodeURIComponent(page.next_cursor);
+  expect((await request(token,route.replace('12-04','12-05')+continuation)).status).toBe(400);
+  const last=await (await request(token,route+continuation)).json();
+  expect(last.entries.map(entry=>entry.body)).toEqual(['second']);
+  expect(last.next_cursor).toBeNull();
+  expect(calls.filter(key=>key.endsWith('.json'))).toEqual([
+    'landing/sample/2026-12-02T00-00-00.000Z-a.json',
+    'landing/sample/2026-12-03T00-00-00.000Z-a.json',
+  ]);
 });
