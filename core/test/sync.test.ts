@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { writeRow } from '../src/write.ts';
 import { sync } from '../src/sync.ts';
 import { setup, TestSql, T0, T1, T2 } from './support.ts';
 
@@ -411,4 +412,108 @@ test('fresh replica replays an absent view drop before its replacement', async (
   expect(await db.all('SELECT * FROM rollup')).toEqual([{total:42}]);
   await sync(db,hub);
   expect(await db.all("SELECT count(*) AS n FROM _schema_log WHERE ddl LIKE '%rollup%'")).toEqual([{n:2}]);
+});
+
+test('offline field changes merge against a newer hub row and send only the changed fields', async () => {
+  const {db,remote,hub,requests} = setup();
+  remote.db.exec(`INSERT INTO catalog_properties(id,tbl,col,type,updated_at,hub_at)
+    VALUES ('items.name','items','name','text','${T0}','${T1}'),('items.qty','items','qty','int','${T0}','${T1}');
+    INSERT INTO items(id,name,qty,created_at,updated_at,hub_at) VALUES ('x','Before',1,'${T0}','${T0}','${T1}')`);
+  await sync(db,hub);
+  await writeRow(db,'items',{id:'x',name:'Offline title'});
+  await hub.post('/v1/rows/push',{table:'items',columns:['id','qty','updated_at'],
+    rows:[{id:'x',qty:2,updated_at:new Date(Date.now()+25).toISOString()}]});
+  requests.length=0;
+  await sync(db,hub);
+  await sync(db,hub);
+  expect(remote.db.query("SELECT name,qty FROM items WHERE id='x'").get()).toEqual({name:'Offline title',qty:2});
+  expect(await db.all("SELECT name,qty FROM items WHERE id='x'")).toEqual([{name:'Offline title',qty:2}]);
+  expect(requests.find(r=>r.route==='/v1/rows/push'&&r.body.table==='items')?.body.rows).toEqual([
+    {id:'x',updated_at:expect.any(String),name:'Offline title'}
+  ]);
+});
+
+test('a deleted link target cannot block unrelated field changes and its attempt stays in history', async () => {
+  const {db,remote,hub} = setup();
+  const ddl='ALTER TABLE items ADD COLUMN link_id TEXT';
+  remote.db.exec(ddl);
+  remote.db.query('INSERT INTO _schema_log(applied_at,ddl) VALUES (?,?)').run(T0,ddl);
+  remote.db.exec(`INSERT INTO catalog_properties(id,tbl,col,type,ref_table,updated_at,hub_at)
+    VALUES ('items.name','items','name','text',NULL,'${T0}','${T1}'),
+    ('items.link_id','items','link_id','ref','items','${T0}','${T1}');
+    INSERT INTO items(id,name,created_at,updated_at,hub_at) VALUES
+    ('x','Before','${T0}','${T0}','${T1}'),('target','Target','${T0}','${T0}','${T1}')`);
+  await sync(db,hub);
+  await writeRow(db,'items',{id:'x',name:'Offline title',link_id:'target'});
+  const deletedAt=new Date(Date.now()+25).toISOString();
+  await hub.post('/v1/rows/push',{table:'items',columns:['id','updated_at','deleted_at'],
+    rows:[{id:'target',updated_at:deletedAt,deleted_at:deletedAt}]});
+  const result=await sync(db,hub);
+  expect(result.rejected).toEqual([]);
+  await sync(db,hub);
+  expect(remote.db.query("SELECT name,link_id FROM items WHERE id='x'").get()).toEqual({name:'Offline title',link_id:null});
+  expect(await db.all("SELECT name,link_id FROM items WHERE id='x'")).toEqual([{name:'Offline title',link_id:null}]);
+  expect(remote.db.query("SELECT new FROM history WHERE tbl='items' AND row_id='x' AND col='link_id'").all()).toContainEqual({new:'target'});
+  expect(await db.all("SELECT col,message FROM _core_sync_issues WHERE tbl='items' AND row_id='x'")).toEqual([
+    {col:'link_id',message:'The linked record was deleted or is unavailable.'}
+  ]);
+});
+
+test('a pending row reaches the hub before a changed unrelated table is pulled', async () => {
+  const {db,remote,hub,requests} = setup({batch:true});
+  const ddl='CREATE TABLE aa_unrelated (id TEXT PRIMARY KEY, updated_at TEXT, deleted_at TEXT, hub_at TEXT)';
+  remote.db.exec(ddl);
+  remote.db.query('INSERT INTO _schema_log(applied_at,ddl) VALUES (?,?)').run(T0,ddl);
+  remote.db.exec(`INSERT INTO catalog_properties(id,tbl,col,type,updated_at,hub_at)
+    VALUES ('items.name','items','name','text','${T0}','${T1}');
+    INSERT INTO items(id,name,created_at,updated_at,hub_at) VALUES ('x','Before','${T0}','${T0}','${T1}')`);
+  await sync(db,hub);
+  await writeRow(db,'items',{id:'x',name:'Priority'});
+  await hub.post('/v1/rows/push',{table:'aa_unrelated',columns:['id','updated_at'],
+    rows:[{id:'other',updated_at:new Date().toISOString()}]});
+  requests.length=0;
+  await sync(db,hub);
+  const send=requests.findIndex(r=>r.route==='/v1/rows/push'&&r.body.table==='items');
+  const pull=requests.findIndex(r=>r.route==='/v1/rows/pull'&&r.body.batch?.some((page:any)=>page.table==='aa_unrelated'));
+  expect(send).toBeGreaterThanOrEqual(0);
+  expect(pull).toBeGreaterThan(send);
+});
+
+test('a lost receipt followed by a newer local edit never discards the newer revision', async () => {
+  const {db,remote,hub} = setup();
+  remote.db.exec(`INSERT INTO catalog_properties(id,tbl,col,type,updated_at,hub_at)
+    VALUES ('items.name','items','name','text','${T0}','${T1}');
+    INSERT INTO items(id,name,created_at,updated_at,hub_at) VALUES ('x','Before','${T0}','${T0}','${T1}')`);
+  await sync(db,hub);
+  await writeRow(db,'items',{id:'x',name:'First'}, {origin:'fixture'});
+  const broken={...hub,async post(route:string,body:any) {
+    const reply=await hub.post(route,body);
+    if(route==='/v1/rows/push'&&body.table==='items') throw new Error('response lost');
+    return reply;
+  }};
+  await expect(sync(db,broken)).rejects.toThrow('response lost');
+  expect(remote.db.query("SELECT name FROM items WHERE id='x'").get()).toEqual({name:'First'});
+  await writeRow(db,'items',{id:'x',name:'Second'}, {origin:'fixture'});
+  await sync(db,hub);
+  await sync(db,hub);
+  expect(remote.db.query("SELECT name FROM items WHERE id='x'").get()).toEqual({name:'Second'});
+  expect(await db.all("SELECT name FROM items WHERE id='x'")).toEqual([{name:'Second'}]);
+  expect(remote.db.query("SELECT new FROM history WHERE tbl='items' AND col='name' ORDER BY updated_at").all())
+    .toEqual([{new:'First'},{new:'Second'}]);
+});
+
+test('a concurrent same-field value stays authoritative and the offline value is recoverable', async () => {
+  const {db,remote,hub} = setup();
+  remote.db.exec(`INSERT INTO catalog_properties(id,tbl,col,type,updated_at,hub_at)
+    VALUES ('items.name','items','name','text','${T0}','${T1}');
+    INSERT INTO items(id,name,created_at,updated_at,hub_at) VALUES ('x','Before','${T0}','${T0}','${T1}')`);
+  await sync(db,hub);
+  await writeRow(db,'items',{id:'x',name:'Offline'},{origin:'offline-device'});
+  await hub.post('/v1/rows/push',{table:'items',columns:['id','name','updated_at'],
+    rows:[{id:'x',name:'Already synced',updated_at:new Date(Date.now()+25).toISOString()}]});
+  expect((await sync(db,hub)).rejected).toEqual([]);
+  await sync(db,hub);
+  expect(await db.all("SELECT name FROM items WHERE id='x'")).toEqual([{name:'Already synced'}]);
+  expect(remote.db.query("SELECT new FROM history WHERE tbl='items' AND origin='offline-device'").all())
+    .toEqual([{new:'Offline'}]);
 });

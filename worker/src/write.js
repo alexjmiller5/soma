@@ -1,3 +1,4 @@
+import { reconcileEdits } from './replica-edits.js';
 // D1 has transactional batch(), not an interactive JavaScript transaction.
 // Keep preflight honest with read-set assertions inside the same batch.
 import { historyPlan, historyStatements } from './history.js';
@@ -354,10 +355,12 @@ export function queryBudget(db, maximum) {
 
 const rejectAll = (rows, rule, message) => ({accepted:[],rejected:rows.map(row=>({id:row.id,col:null,rule,message}))});
 
-export async function pushChecked(db, table, rows, upsertSql, stamping, history = [], insertOnly = false, policy = null, audit = null) {
+export async function pushChecked(db, table, rows, upsertSql, stamping, history = [], insertOnly = false, policy = null, audit = null, bases = new Map()) {
   // Include rollback-only isolation probes in the same request budget.
   db = queryBudget(db,750);
-  const attempt = (rows, probe=false) => pushAttempt(db,table,rows,upsertSql,stamping,history,probe,insertOnly,policy,audit);
+  const originals = new Map(rows.filter(row => bases.has(row.id)).map(row => [row.id, row]));
+  const attempt = (rows, probe=false) => pushAttempt(db,table,rows.map(row=>originals.get(row.id) ?? row),
+    upsertSql,stamping,history,probe,insertOnly,policy,audit,bases);
   try {
     return history.length ? await pushAtomicHistory(rows,attempt) : await pushGroup(rows,attempt);
   } catch (e) {
@@ -417,18 +420,20 @@ async function pushGroup(rows, attempt) {
       const left=await pushGroup(rows.slice(0,mid),attempt);
       const right=await pushGroup(rows.slice(mid),attempt);
       return {accepted:[...left.accepted,...right.accepted],rejected:[...left.rejected,...right.rejected],
-        existing:[...(left.existing ?? []),...(right.existing ?? [])]};
+        existing:[...(left.existing ?? []),...(right.existing ?? [])],issues:[...(left.issues ?? []),...(right.issues ?? [])]};
     }
     return {accepted:[],rejected:[...e.rejected,{id:rows[0].id,...e.failure}],existing:e.existing ?? []};
   }
 }
 
-async function pushAttempt(db, table, rows, upsertSql, stamping, history, probe, insertOnly, policy, audit) {
+async function pushAttempt(db, table, rows, upsertSql, stamping, history, probe, insertOnly, policy, audit, bases) {
   if (!rows.length) return {accepted:[],rejected:[]};
   const view=checkedReads(db);
   if (policy) await policy(view,table,true,rows.map(row=>row.id));
   await view.prepare("SELECT name, sql FROM sqlite_master WHERE type IN ('table','trigger') AND name NOT LIKE '_cf_%' AND name NOT GLOB '_life_write_*' ORDER BY name").all();
-  const {accepted,rejected,expected,props,transitions,existing}=await validatePush(view,table,rows,db,insertOnly);
+  const merged = await reconcileEdits(view,table,rows,bases,history);
+  const {accepted,rejected,expected,props,transitions,existing}=await validatePush(view,table,merged.rows,db,insertOnly);
+  rejected.push(...merged.rejected);
   if (!accepted.length) return {accepted,rejected,existing};
   const rules=await enforcedRules(view,table);
   let log;
@@ -457,7 +462,8 @@ async function pushAttempt(db, table, rows, upsertSql, stamping, history, probe,
         rule:'write-conflict',retryable:true,message:'No insert receipt; retry against current state.'});
       return {accepted:accepted.filter(row=>inserted.has(row.id)),rejected,existing};
     }
-    return {accepted,rejected};
+    const committed = new Set(accepted.map(row=>row.id));
+    return {accepted,rejected,issues:merged.issues.filter(issue=>committed.has(issue.id))};
   } catch (e) {
     const outbox = /life_outbox_(capacity|event_size)/.exec(String(e));
     if (outbox) {

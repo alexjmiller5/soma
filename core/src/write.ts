@@ -396,6 +396,14 @@ export async function commitWrite(
       }
       if (before || rules.length) await db.run('DROP TABLE temp._core_write_before');
       await initCore(db);
+      if (before) {
+        await db.run(`INSERT OR REPLACE INTO _core_edit_base(tbl,row_id,row)
+          SELECT ?,?,? WHERE NOT EXISTS (SELECT 1 FROM _core_pending WHERE tbl=? AND row_id=?)`,
+        [table,rowId,JSON.stringify(before),table,rowId]);
+      }
+      for (const col of Object.keys(values)) {
+        await db.run('DELETE FROM _core_sync_issues WHERE tbl=? AND row_id=? AND col=?',[table,rowId,col]);
+      }
       await db.run('INSERT OR REPLACE INTO _core_pending(tbl,row_id,updated_at) VALUES (?,?,?)', [table, rowId, stamp]);
       return { row: after, capture: capture ? {
         before: before ? { ...before } : null, after: { ...after }, columns: cols, shape,

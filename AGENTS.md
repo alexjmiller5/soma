@@ -726,6 +726,18 @@ An unbound replica's first HTTP sync keeps the plain full pull and push.
 TypeScript `_core_pending` remains that client's separate receipt mechanism;
 direct external writers retain the timestamp compatibility contract.
 
+TypeScript replicas retain the original row while an existing-row edit is
+pending. A hub advertising `merge_push: 1` accepts sparse field changes with
+their base values and revision through `/v1/rows/push`. The hub merges those
+changes against guarded reads of the live row before running the normal
+transactional catalog checks. Independent fields merge automatically.
+Conflicting scalar values keep the hub value and retain the original attempt
+in history. Unavailable reference values are reported per field and do not
+prevent independent valid fields from syncing. Original history and the row
+commit in one transaction. If a newer local revision exists, an older
+receipt advances its base only to the snapshot it actually sent.
+Catalog, creation, deletion, and restore traffic use the ordinary push shape.
+
 **Every hub request pays its D1 round trips (~45 ms each from the edge).**
 Idempotent setup (auth registry, plumbing tables, each table's arrival column)
 runs once per isolate. Governance setup (continuity guards, private storage) is

@@ -14,6 +14,8 @@ export async function initCore(db: SqlDriver): Promise<void> {
   await db.run("CREATE TABLE IF NOT EXISTS _core_sync (tbl TEXT PRIMARY KEY, pull TEXT NOT NULL DEFAULT '', push TEXT NOT NULL DEFAULT '')");
   await db.run('CREATE TABLE IF NOT EXISTS _core_rejected (tbl TEXT, row_id TEXT, row TEXT NOT NULL, errors TEXT NOT NULL, PRIMARY KEY(tbl,row_id))');
   await db.run('CREATE TABLE IF NOT EXISTS _core_pending (tbl TEXT NOT NULL, row_id TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(tbl,row_id))');
+  await db.run('CREATE TABLE IF NOT EXISTS _core_edit_base (tbl TEXT NOT NULL, row_id TEXT NOT NULL, row TEXT NOT NULL, PRIMARY KEY(tbl,row_id))');
+  await db.run('CREATE TABLE IF NOT EXISTS _core_sync_issues (tbl TEXT NOT NULL, row_id TEXT NOT NULL, col TEXT NOT NULL, message TEXT NOT NULL, PRIMARY KEY(tbl,row_id,col))');
   await db.run('CREATE TABLE IF NOT EXISTS _core_history_hold (tbl TEXT NOT NULL, row_id TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(tbl,row_id))');
   // An unfinished table pull: the first attempt's since and mark, and the last
   // applied page. Replay deletes it when the table's definition changes.
@@ -223,12 +225,20 @@ async function syncLocked(db: SqlDriver, hub: Hub, options: SyncOptions): Promis
       // Pending UI rows need our own receipt even when another writer/clock
       // has moved their state behind this client's timestamp checkpoint.
       await freezeRows(db,'row',table,columns.get(table)!, 'updated_at >= ? OR id IN (SELECT row_id FROM _core_pending WHERE tbl=?)',[since,table]);
+      if(marks.merge_push===1) await db.run(`INSERT INTO main._core_sync_snapshot(kind,tbl,row_id,payload)
+        SELECT 'base',b.tbl,b.row_id,b.row FROM _core_edit_base b
+        JOIN _core_pending p ON p.tbl=b.tbl AND p.row_id=b.row_id
+        JOIN main._core_sync_snapshot s ON s.kind='row' AND s.tbl=b.tbl AND s.row_id=b.row_id
+        WHERE b.tbl=?`,[table]);
       if(allTables.includes('history') && table!=='history') {
         const historyColumns=(await db.all('PRAGMA table_info(history)')).map(r=>String(r.name));
         await freezeRows(db,'history','history',historyColumns,"tbl=? AND (updated_at>=? OR row_id IN (SELECT row_id FROM _core_pending WHERE tbl=?)) AND row_id IN (SELECT row_id FROM main._core_sync_snapshot WHERE kind='row' AND tbl=?)",[table,since,table,table],table);
       }
     }
   });
+  const sending=new Set((await db.all("SELECT DISTINCT tbl FROM main._core_sync_snapshot WHERE kind='row' AND tbl!='history'")).map(row=>row.tbl));
+  const first=(table:string)=>table.startsWith('catalog_') || sending.has(table);
+  tables.sort((a,b)=>Number(first(b))-Number(first(a)));
   const withheld=new Set<unknown>();
   const deferred=new Set<string>();
   // Each table's walk: its first page (after a resumed one's last applied page)
@@ -267,7 +277,7 @@ async function syncLocked(db: SqlDriver, hub: Hub, options: SyncOptions): Promis
     const items=[item(table,after,limit)];
     let room=batching.rows-limit;
     for(const next of tables.slice(tables.indexOf(table)+1)) {
-      if(items.length>=batching.items || room<1) break;
+      if(items.length>=batching.items || room<1 || (sending.size>0 && first(table) && !first(next))) break;
       const walk=walks.get(next)!;
       if(walk.quiet || ahead.has(next)) continue;
       const nextLimit=Math.min(want(next,0),room);
@@ -338,19 +348,34 @@ async function syncLocked(db: SqlDriver, hub: Hub, options: SyncOptions): Promis
       if(!rows.length) continue;
       const ids=new Set(rows.map(r=>r.id));
       const history=(await db.all("SELECT payload FROM main._core_sync_snapshot WHERE kind='history' AND tbl=? AND row_id IN (SELECT value FROM json_each(?)) ORDER BY sequence",[table,JSON.stringify([...ids])])).map(r=>JSON.parse(String(r.payload)) as Row);
-      const push=async(part: Row[]): Promise<{upserted: number, rejected: Row[]}>=>{
+      const bases=new Map((await db.all("SELECT row_id,payload FROM main._core_sync_snapshot WHERE kind='base' AND tbl=? AND row_id IN (SELECT value FROM json_each(?))",[table,JSON.stringify([...ids])])).map(r=>[r.row_id, JSON.parse(String(r.payload)) as Row]));
+      const push=async(part: Row[]): Promise<{upserted: number, rejected: Row[], issues: Row[]}>=>{
         const partIds=new Set(part.map(r=>r.id));
         const events=history.filter(e=>partIds.has(e.row_id));
-        const out=await post('/v1/rows/push',{table,columns:cols,rows:part,...(events.length ? {history:events} : {})});
+        const edits: [unknown,{updated_at:unknown;fields:Row}][]=[];
+        const payload=part.map(row=>{
+          const base=bases.get(row.id);
+          // Creations, deletions and restorations retain the existing lifecycle protocol.
+          if(!base || /^(?:catalog_|history$|provenance$|purges$)/i.test(table) || row.deleted_at!==null || base.deleted_at!==null) return row;
+          const fields=cols.filter(col=>!['id','created_at','updated_at','hub_at','deleted_at'].includes(col) && Object.hasOwn(base,col) && row[col]!==base[col]);
+          edits.push([row.id,{updated_at:base.updated_at,fields:Object.fromEntries(fields.map(col=>[col,base[col]]))}]);
+          return {id:row.id,updated_at:row.updated_at,...Object.fromEntries(fields.map(col=>[col,row[col]]))};
+        });
+        const out=await post('/v1/rows/push',{table,columns:cols,rows:payload,
+          ...(events.length ? {history:events} : {}),...(edits.length ? {edits:Object.fromEntries(edits)} : {})});
+        const edited=new Map(edits);
+        const issues=out?.issues ?? [];
+        if(!Array.isArray(issues) || issues.some((issue:Row)=>!issue || typeof issue.col!=='string' ||
+          !Object.hasOwn(edited.get(issue.id)?.fields ?? {},issue.col) || typeof issue.message!=='string')) throw new Error('invalid edit issue response');
         if(!out||!Number.isInteger(out.upserted)||out.upserted<0||out.upserted>part.length||!Array.isArray(out.rejected)||out.rejected.some((r:Row)=>!r||!partIds.has(r.id))) throw new Error('invalid push response');
         if(out.upserted+new Set(out.rejected.map((r:Row)=>r.id)).size!==part.length) throw new Error('invalid push response');
         // The hub asks for a smaller batch when one request runs out of budget
         // or history search; halve those rows until a single row still fails.
         const retry=new Set(out.rejected.filter((r:Row)=>r.retryable===true||r.rule==='write-budget').map((r:Row)=>r.id));
-        if(part.length<2||!retry.size) return out;
+        if(part.length<2||!retry.size) return {...out,issues};
         const again=part.filter(r=>retry.has(r.id)), mid=Math.ceil(again.length/2);
         const halves=[await push(again.slice(0,mid)),...(again.length>1 ? [await push(again.slice(mid))] : [])];
-        return {upserted:out.upserted+halves.reduce((n,h)=>n+h.upserted,0),rejected:[...out.rejected.filter((r:Row)=>!retry.has(r.id)),...halves.flatMap(h=>h.rejected)]};
+        return {upserted:out.upserted+halves.reduce((n,h)=>n+h.upserted,0),rejected:[...out.rejected.filter((r:Row)=>!retry.has(r.id)),...halves.flatMap(h=>h.rejected)],issues:[...issues,...halves.flatMap(h=>h.issues)]};
       };
       const out=await push(rows);
       const rejectedIds=new Set(out.rejected.map((r:Row)=>r.id));
@@ -371,7 +396,21 @@ async function syncLocked(db: SqlDriver, hub: Hub, options: SyncOptions): Promis
           }
           else {
             await db.run('DELETE FROM _core_rejected WHERE tbl=? AND row_id=?',[table,String(row.id)]);
+            const next=(await db.all('SELECT updated_at FROM _core_pending WHERE tbl=? AND row_id=?',[table,String(row.id)]))[0];
+            const rowIssues=out.issues.filter(issue=>issue.id===row.id);
+            if(rowIssues.length) {
+              const current=(await db.all(`SELECT * FROM ${qident(table)} WHERE id=?`,[String(row.id)]))[0];
+              for(const issue of rowIssues) {
+                const col=String(issue.col);
+                if(current?.[col]===row[col])
+                  await db.run('INSERT OR REPLACE INTO _core_sync_issues(tbl,row_id,col,message) VALUES (?,?,?,?)',
+                    [table,String(row.id),col,String(issue.message)]);
+              }
+            }
             await db.run('DELETE FROM _core_pending WHERE tbl=? AND row_id=? AND updated_at<=?',[table,String(row.id),String(row.updated_at)]);
+            if(typeof next?.updated_at==='string' && next.updated_at>String(row.updated_at))
+              await db.run('INSERT OR REPLACE INTO _core_edit_base(tbl,row_id,row) VALUES (?,?,?)',[table,String(row.id),JSON.stringify(row)]);
+            else await db.run('DELETE FROM _core_edit_base WHERE tbl=? AND row_id=?',[table,String(row.id)]);
             await db.run('DELETE FROM _core_history_hold WHERE tbl=? AND row_id=? AND updated_at<=?',[table,String(row.id),String(row.updated_at)]);
           }
         }

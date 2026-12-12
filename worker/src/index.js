@@ -1,3 +1,4 @@
+import { editBases } from './replica-edits.js';
 import faviconPng from '../public/favicon.png';
 import faviconSvg from '../public/favicon.svg';
 import { deleteRow } from './delete.js';
@@ -654,9 +655,13 @@ const ROUTES = {
     // The same sparse payload must reach validation and SQL: unlisted keys
     // are not writes, and an omitted listed key is not an explicit NULL.
     const purged = policy ? new Map() : await purgeIndex(db);
-    const rows = uncovered(purged, table, (body.rows ?? []).map((row) => Object.fromEntries(
+    const incoming = (body.rows ?? []).map((row) => Object.fromEntries(
       columns.filter((col) => Object.hasOwn(row, col)).map((col) => [col, row[col]])
-    )));
+    ));
+    const bases = editBases(body.edits, incoming);
+    if (!bases || (bases.size && (policy || /^(?:_|catalog_|history$|provenance$|purges$)/i.test(table))))
+      return json({error: "invalid replica edit bases"}, 400);
+    const rows = uncovered(purged, table, incoming);
     const stamping = await hasHubAt(db, table);
     const ordinary=table!==PURGES && !/^(?:_|catalog_|history$|provenance$)/i.test(table);
     let writer;
@@ -667,9 +672,9 @@ const ROUTES = {
         return (await writer).sync(target,transitions,events);
       },
     } : null;
-    const { accepted, rejected } = await pushChecked(db, table,
+    const { accepted, rejected, issues } = await pushChecked(db, table,
       rows.filter(row => validEditTimestamp(row.updated_at)), upsertSql, stamping,
-      uncovered(purged, "history", body.history ?? []), false, policy, audit);
+      uncovered(purged, "history", body.history ?? []), false, policy, audit, bases);
     // The hub logs its own event for an accepted edit; a marker that covers
     // the row removes it again, old value included.
     if (!policy && table !== PURGES && accepted.length) {
@@ -697,7 +702,7 @@ const ROUTES = {
     const hubAt = stamping && accepted.length
       ? (await db.prepare(`SELECT max(hub_at) AS t FROM ${qident(table)} WHERE id IN (SELECT value FROM json_each(?))`)
         .bind(JSON.stringify(accepted.map(row => row.id))).first()).t ?? "" : "";
-    return { upserted: accepted.length, rejected, hub_at: hubAt };
+    return { upserted: accepted.length, rejected, hub_at: hubAt, ...(issues?.length ? { issues } : {}) };
   },
 
   "/v1/rows/patch": async (body, db, env, ctx, policy, tenant) => {
@@ -809,7 +814,7 @@ const ROUTES = {
     // max_updated_at kept for clients from before the hub_at cursor: same value, so an
     // old client keeps syncing (full-pull semantics) until it is upgraded.
     // pull_batch: this hub answers `/v1/rows/pull` with many pages per request.
-    return { ...cursorMarks(tables, rows), schema: rows[tables.length]?.m ?? 0, pull_batch: PULL_BATCH };
+    return { ...cursorMarks(tables, rows), schema: rows[tables.length]?.m ?? 0, pull_batch: PULL_BATCH, merge_push: 1 };
   },
 };
 
