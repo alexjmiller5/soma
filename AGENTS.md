@@ -1312,7 +1312,7 @@ consumer reads them, never in this repo.
 |---|---|---|
 | Networth | profile `networth-reader-v2` (broad `tables:read`: it reads `provenance` slices) | Networth ENV `SOMA_HUB_TOKEN` (Worker secret) |
 | Networth marker editor | profile `networth-marker-editor-v1` (projected reads and checked edits and deletion on `networth_markers`, plus its own revision-bound draft creation policy) | Networth ENV `SOMA_MARKER_HUB_TOKEN` (Worker secret) |
-| Exercise Graph | profile `exercise-graph-v1` (read-only projected `workouts.started_at` and `cardio_workouts.date,activity,distance_miles`, plus `id,hub_at,deleted_at` on both tables for cursor pulls) | Exercise Graph ENV `SOMA_HUB_TOKEN` (Worker secret) |
+| Exercise Graph | profile `exercise-graph-v1` (read-only projected `workouts.started_at` and `cardio_workouts.date,activity,distance_miles,duration_minutes,level` and `workout_sets.workout_id,exercise_id,weight_lbs`, plus `id,hub_at,deleted_at` on each table for cursor pulls) | Exercise Graph ENV `SOMA_HUB_TOKEN` (Worker secret) |
 | Task Burndown | profile `task-burndown-reader-v3` (projected task and project reads, including task `lane` and `closed_date` and the `hub_at` cursor columns), enrolled headless with `soma login --profile ... --start/--claim` | Task Burndown ENV `SOMA_HUB_TOKEN` (Worker secret) |
 | Bookmarks Sync | profile `bookmarks-sync-writer-v1` | Bookmarks Sync ENV `SOMA_HUB_TOKEN` (Worker secret) |
 | Media Center poller | profile `media-center-poller-v2` (46 exact grants: column reads, `feed_since` patches, item writes with `provenance:create:<table>`; definition in media-center `docs/poller-profile.json`) | Media Center ENV `SOMA_HUB_TOKEN` (Modal secret) |
