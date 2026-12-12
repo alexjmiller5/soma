@@ -785,6 +785,30 @@ def _statement_write_tables(conn: sqlite3.Connection, statement: str) -> set[str
         conn.set_authorizer(None)
 
 
+def altered_table(conn: sqlite3.Connection, statement: str) -> str | None:
+    """Let SQLite resolve the ALTER target, including quoting and schema aliases."""
+    target = None
+
+    def observe(action, schema, table, database, trigger):
+        nonlocal target
+        if action == sqlite3.SQLITE_ALTER_TABLE and schema == "main":
+            target = table
+        return sqlite3.SQLITE_OK
+
+    conn.set_authorizer(observe)
+    try:
+        conn.execute("EXPLAIN " + statement).fetchall()
+    finally:
+        conn.set_authorizer(None)
+    return target
+
+
+def physical_columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    return {
+        r["name"] for r in conn.execute("SELECT name FROM pragma_table_xinfo(?, 'main')", (table,))
+    }
+
+
 def write(path: Path, fn, *, ddl: bool = False, statement: str | None = None):
     """Run fn(conn) in one transaction; validate every changed row in every
     cataloged table; ROLLBACK and raise ValidationError on any violation."""
@@ -1210,27 +1234,62 @@ def rename_column_refs(conn, table: str, old: str, new: str) -> None:
             "UPDATE provenance SET field = ? WHERE to_kind = ? AND field = ? AND deleted_at IS NULL",
             (new, table, old),
         )
-    if _has_shared_views(conn):
-        for v in conn.execute(
-            "SELECT id, definition FROM views WHERE tbl = ?", (table,)
-        ).fetchall():
-            try:
-                definition = json.loads(v["definition"])
-            except (TypeError, ValueError):
-                continue  # an invalid definition is already unavailable; leave it as stored
-            if not isinstance(definition, dict):
-                continue
-            renamed = _rename_view_column(definition, old, new)
-            if renamed == definition:
-                continue
-            # Advance the revision past a synced one that may be ahead of this clock.
+    _rewrite_view_definitions(
+        conn, table, lambda definition: _rename_view_column(definition, old, new)
+    )
+    if _table_exists(conn, "history"):
+        conn.execute("UPDATE history SET col = ? WHERE tbl = ? AND col = ?", (new, table, old))
+
+
+def _rewrite_view_definitions(conn, table: str, rewrite) -> None:
+    if not _has_shared_views(conn):
+        return
+    for row in conn.execute("SELECT id, definition FROM views WHERE tbl = ?", (table,)).fetchall():
+        try:
+            definition = json.loads(row["definition"])
+        except (TypeError, ValueError):
+            continue  # an invalid definition is already unavailable
+        if not isinstance(definition, dict):
+            continue
+        revised = rewrite(definition)
+        if revised != definition:
+            # Advance past a synced revision that may be ahead of this clock.
             conn.execute(
                 f"UPDATE views SET definition = ?, updated_at = max({_pkg().NOW}, "
                 "strftime('%Y-%m-%dT%H:%M:%fZ',updated_at,'+0.001 seconds')) WHERE id = ?",
-                (json.dumps(renamed), v["id"]),
+                (json.dumps(revised), row["id"]),
             )
-    if _table_exists(conn, "history"):
-        conn.execute("UPDATE history SET col = ? WHERE tbl = ? AND col = ?", (new, table, old))
+
+
+def drop_view_filters(conn, table: str, removed: set[str]) -> None:
+    def prune(filters):
+        return [
+            rule
+            for rule in filters
+            if not (
+                isinstance(rule, dict)
+                and isinstance(col := rule.get("column"), str)
+                and col in removed
+            )
+        ]
+
+    def rewrite(definition):
+        revised = dict(definition)
+        if isinstance(filters := revised.get("filters"), list):
+            revised["filters"] = prune(filters)
+        if isinstance(groups := revised.get("groups"), list):
+            kept = []
+            for group in groups:
+                if isinstance(group, dict) and isinstance(filters := group.get("filters"), list):
+                    filtered = prune(filters)
+                    if filters and not filtered:
+                        continue
+                    group = {**group, "filters": filtered}
+                kept.append(group)
+            revised["groups"] = kept
+        return revised
+
+    _rewrite_view_definitions(conn, table, rewrite)
 
 
 # --- invariants --------------------------------------------------------------

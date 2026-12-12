@@ -132,13 +132,21 @@ def execute_sql(path: Path, sql: str) -> list[dict]:
         with connect(path) as conn:
             return [dict(r) for r in conn.execute(sql).fetchall()]
 
+    keyword = _first_word(sql)
+
     def run(conn):
+        target = catalog.altered_table(conn, sql) if keyword == "ALTER" else None
+        columns = catalog.physical_columns(conn, target) if target else set()
         rows = [dict(r) for r in conn.execute(sql).fetchall()]
-        if _first_word(sql) in DDL_KEYWORDS:
+        if keyword in DDL_KEYWORDS:
             conn.execute("INSERT INTO _schema_log (ddl) VALUES (?)", (sql,))
+        if target and (remaining := catalog.physical_columns(conn, target)):
+            removed = columns - remaining
+            if removed:
+                catalog.drop_view_filters(conn, target, removed)
         return rows
 
-    return catalog.write(path, run, ddl=_first_word(sql) in DDL_KEYWORDS, statement=sql)
+    return catalog.write(path, run, ddl=keyword in DDL_KEYWORDS, statement=sql)
 
 
 def insert_rows(path: Path, table: str, rows: list[dict]) -> int:

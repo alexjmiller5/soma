@@ -600,6 +600,12 @@ reads never provision either store or rewrite saved definitions.
   the DDL recompile in `write` rejects the rename if any rule still fails.
   Replay skips a RENAME TO whose source table is already gone
   (`_already_applied(exc, ddl)`; the hub mirrors it).
+- A physical column drop through `soma sql` removes that column's filters
+  from recognized saved views on the same table in the DDL transaction.
+  Fully removed filter groups are omitted and changed view revisions sync
+  through ordinary row replication. Saved-view reads discard filters whose
+  physical column is missing and suspend deprecated filters in the query
+  while retaining their stored definitions.
 - **`provenance` is ONE table for every value's origin.** Hub derivations
   write rows with `rel='derived_from'`, `asserted_by='hub'`, `from_kind =
   'http:<name>'`, `from_ref = _source_ref ?? inputs_hash`, id

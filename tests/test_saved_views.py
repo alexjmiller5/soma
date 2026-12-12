@@ -266,3 +266,52 @@ def test_view_rename_revision_reaches_existing_and_fresh_replicas(
         {"row_id": "shared", "col": "tbl", "old": "items", "new": "records"},
         {"row_id": "trash", "col": "tbl", "old": "items", "new": "records"},
     ]
+
+
+def test_drop_column_prunes_saved_filters_and_syncs_the_revised_view(db, tmp_path, rename_hub):
+    hub, _ = rename_hub
+    removed = {"column": "qty", "op": "not_empty"}
+    kept = {"column": "name", "op": "not_empty"}
+    definition = {
+        "version": 2,
+        "filters": [removed, kept],
+        "groups": [
+            {"match": "any", "filters": [removed, kept]},
+            {"match": "all", "filters": [removed]},
+        ],
+    }
+    revised = {
+        "version": 2,
+        "filters": [kept],
+        "groups": [{"match": "any", "filters": [kept]}],
+    }
+    with connect(db) as conn:
+        conn.execute("UPDATE views SET definition=? WHERE id='shared'", (json.dumps(definition),))
+    insert_rows(
+        db,
+        "views",
+        [{"id": "other", "name": "Other", "tbl": "views", "definition": definition}],
+    )
+    assert sync(db, hub)["rejected"] == []
+    replica = init(tmp_path / "drop-replica.db")
+    assert sync(replica, hub)["rejected"] == []
+    before = client(replica, "listViews", {"table": "items"})["views"][0]
+
+    execute_sql(db, 'ALTER TABLE main."items" DROP COLUMN "qty"')
+    assert (
+        json.loads(
+            execute_sql(db, "SELECT definition FROM views WHERE id='shared'")[0]["definition"]
+        )
+        == revised
+    )
+    assert sync(db, hub)["rejected"] == []
+    assert sync(replica, hub)["rejected"] == []
+    after = client(replica, "listViews", {"table": "items"})["views"][0]
+    assert after["definition"] == revised
+    assert after["updated_at"] > before["updated_at"]
+    assert (
+        json.loads(
+            execute_sql(replica, "SELECT definition FROM views WHERE id='other'")[0]["definition"]
+        )
+        == definition
+    )

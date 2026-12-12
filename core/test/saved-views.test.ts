@@ -519,3 +519,32 @@ test('a table keeps distinct live view names; legacy duplicates still save uncha
   expect(edited.definition?.widths).toEqual({ name: 200 });
   expect((await save(db, { table: 'items', id: first.id, expectedUpdatedAt: first.updated_at, name: 'Daily', definition: { version: 1 } })).name).toBe('Daily');
 });
+
+test('old missing filters are removed from the read definition and deprecated filters stay reversible', async () => {
+  const db = await local();
+  await db.run('ALTER TABLE items ADD COLUMN retired TEXT');
+  await db.run("INSERT INTO catalog_properties(id,tbl,col,type,deprecated) VALUES ('items.retired','items','retired','text',1)");
+  const removed: core.Filter = { column: 'qty', op: 'empty' };
+  const deprecated: core.Filter = { column: 'retired', op: 'not_empty' };
+  const active: core.Filter = { column: 'name', op: 'not_empty' };
+  const original = {
+    version: 2,
+    filters: [removed, deprecated, active],
+    groups: [{ match: 'any', filters: [removed, deprecated, active] }, { match: 'all', filters: [removed] }],
+  };
+  await insert(db, 'old', original);
+  await db.run('ALTER TABLE items DROP COLUMN qty');
+  const opened = (await list(db)).views[0];
+  expect(opened.unavailable).toBeNull();
+  expect(opened.definition).toEqual({
+    version: 2, filters: [deprecated, active], groups: [{ match: 'any', filters: [deprecated, active] }],
+  });
+  expect(opened.view).toEqual({
+    table: 'items', filters: [active], groups: [{ match: 'any', filters: [active] }],
+  });
+  expect(JSON.parse(String((await db.all('SELECT definition FROM views'))[0].definition))).toEqual(original);
+  await save(db, { id: 'old', name: 'Renamed', table: 'items', expectedUpdatedAt: opened.updated_at, definition: opened.definition });
+  await db.run("UPDATE catalog_properties SET deprecated=0 WHERE col='retired' AND tbl='items'");
+  expect((await list(db)).views[0].view?.filters).toEqual([deprecated, active]);
+  await expect(save(db, { name: 'New', table: 'items', definition: original })).rejects.toThrow(/absent/);
+});

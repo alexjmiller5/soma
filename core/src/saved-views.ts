@@ -84,7 +84,26 @@ function presentationColumns(value: unknown, catalog: Catalog, table: string): s
 
 class UnavailableView extends Error {}
 
-async function definitionView(db: SqlDriver, catalog: Catalog, table: string, value: unknown): Promise<View> {
+function withoutFilters<T extends Pick<View, 'filters' | 'groups'>>(definition: T, remove: (column: string) => boolean): T {
+  const keep = (filter: NonNullable<View['filters']>[number]) =>
+    typeof filter?.column !== 'string' || !remove(filter.column);
+  const { filters, groups } = definition;
+  return {
+    ...definition,
+    ...(Array.isArray(filters) ? { filters: filters.filter(keep) } : {}),
+    ...(Array.isArray(groups) ? { groups: groups.flatMap(group => {
+      if (!Array.isArray(group?.filters) || !group.filters.length) return [group];
+      const remaining = group.filters.filter(keep);
+      return remaining.length ? [{ ...group, filters: remaining }] : [];
+    }) } : {}),
+  };
+}
+
+async function physicalColumns(db: SqlDriver, table: string): Promise<Set<unknown>> {
+  return new Set((await db.all(`PRAGMA main.table_info(${qident(table)})`)).map(c => c.name));
+}
+
+async function definitionView(db: SqlDriver, catalog: Catalog, table: string, value: unknown, knownColumns?: Set<unknown>): Promise<View> {
   let view: View;
   let referenced: string[];
   try {
@@ -123,7 +142,7 @@ async function definitionView(db: SqlDriver, catalog: Catalog, table: string, va
   }
   // Keep driver errors outside the validation catch. No partial list or write
   // succeeds after a failed schema read.
-  const physical = new Set((await db.all(`PRAGMA main.table_info(${qident(table)})`)).map(c => c.name));
+  const physical = knownColumns ?? await physicalColumns(db, table);
   if (!physical.has('id') || !physical.has('deleted_at')) throw new UnavailableView('Saved-view target schema is unavailable.');
   if (referenced.some(c => !physical.has(c))) throw new UnavailableView('Saved-view column is absent from the local schema.');
   return view;
@@ -142,8 +161,20 @@ async function record(db: SqlDriver, catalog: Catalog, row: Row): Promise<SavedV
   // Only definition/schema validation is per-view. Driver failures must abort
   // the whole operation, especially after a write inside its transaction.
   try {
-    result.view = await definitionView(db, catalog, result.tbl, definition);
-    result.definition = definition as SavedViewDefinition;
+    if (definition && typeof definition === 'object' && !Array.isArray(definition)
+      && catalog.tables.some(t => t.id === result.tbl)) {
+      const physical = await physicalColumns(db, result.tbl);
+      const stored = definition as SavedViewDefinition;
+      const saved = withoutFilters(stored, column => !physical.has(column));
+      const query = await definitionView(db, catalog, result.tbl, saved, physical);
+      const deprecated = new Set(catalog.properties
+        .filter(property => property.tbl === result.tbl && property.deprecated)
+        .map(property => property.col));
+      result.definition = saved;
+      result.view = withoutFilters(query, column => deprecated.has(column));
+    } else {
+      await definitionView(db, catalog, result.tbl, definition);
+    }
   } catch (error) {
     if (!(error instanceof UnavailableView)) throw error;
     result.unavailable = error.message;
