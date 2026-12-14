@@ -2,7 +2,7 @@ import {restrictedColumns} from './restricted-tables.js';
 // One policy-bound initialization. No caller selects edge fields or a writer.
 import { checkedReads, prepareChecked, readGuards, enforcedRules, queryBudget } from './write.js';
 import { qident, sha256hex, validEditTimestamp, validatePush } from './validate.js';
-import { scopedTable, scopedOrigin, ScopeDenied } from './scopes.js';
+import { scopedInsertTable, scopedTable, scopedOrigin, ScopeDenied } from './scopes.js';
 import { markChanged } from './changes.js';
 import { editAuditWriter } from './edit-audit.js';
 
@@ -155,7 +155,7 @@ export async function handleCreation(request,tenant,env,restricted=new Map()) {
     if(!validEditTimestamp(body.updatedAt))return reply('invalid_creation',400);
     if(!columns.some(c=>c.name==='hub_at') || !columns.some(c=>c.name==='deleted_at'))return reply('creation_unavailable',503);
     if(Object.keys(body.values).some(c=>!columns.some(column=>column.name===c)))return reply('creation_unavailable',503);
-    await scopedTable(view,p.table,true,[id]);
+    await scopedInsertTable(Object.keys(body.values))(view,p.table,true,[id]);
     if(p.origin.table) {
       await binaryIdentity(view,p.origin.table);
       if(await purged(view,p.origin.table,body.sourceId))return reply('creation_rejected',422);

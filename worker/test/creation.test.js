@@ -121,6 +121,29 @@ test('HTTP creation capability and exact current grant create one target and ori
   expect(JSON.stringify(receipt)).not.toContain('private source title');
 });
 
+for (const hasDefault of [false,true]) test('scoped creation checks only applicable entity references: default='+hasDefault,async()=>{
+  const {env,call}=await setup();
+  env.DB.db.exec(`
+    CREATE TABLE documents(id TEXT PRIMARY KEY,updated_at TEXT,deleted_at TEXT);
+    INSERT INTO catalog_tables VALUES ('documents','entity',NULL);
+    INSERT INTO documents VALUES ('fixture-document',NULL,NULL);
+    ALTER TABLE items ADD COLUMN document_id TEXT ${hasDefault ? "DEFAULT 'fixture-document'" : ''};
+    INSERT INTO catalog_properties(id,tbl,col,type,ref_table)
+      VALUES ('document-ref','items','document_id','ref','documents');
+  `);
+  const result=await call();
+  if (hasDefault) {
+    expect(result.status).toBe(503);
+    expect(snapshot(env.DB)).toEqual({items:[],provenance:[],history:[]});
+  } else {
+    expect(result.status).toBe(200);
+    expect((await result.json()).kind).toBe('created');
+    expect(env.DB.db.query('SELECT document_id FROM items').get()).toEqual({document_id:null});
+    expect((await (await call()).json()).kind).toBe('existing');
+    expect(snapshot(env.DB).provenance).toHaveLength(1);
+  }
+});
+
 test('Python consumer accepts real Worker session, created and existing receipts',async()=>{
   const {input,request,token,call,policy}=await setup();
   const session=await (await request(token,'/v1/session',undefined,'GET')).json();

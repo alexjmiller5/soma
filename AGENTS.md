@@ -958,8 +958,9 @@ not its name. Broad callers retain their existing behavior.
 target initializer columns and origin semantics; no consumer-specific values
 belong in source. Only `rows:create:<policy-id>:<revision>` authorizes this
 route, including for operator callers. Session capability `atomic-origin-v1`
-is advertised only for current grants. New target and origin use two existing
-checked writer plans in one transaction. Existing or tombstoned targets remain
+is advertised only for current grants. Target eligibility uses the scoped
+insert checks for submitted fields and configured defaults. New target and
+origin use two existing checked writer plans in one transaction. Existing or tombstoned targets remain
 unchanged; missing adopted targets fail closed. Creation grants confer no
 governance authority. `scopedOrigin` is an internal, bounded provenance dependency
 validator, never a general provenance grant. The canonical contract and limits
