@@ -15,7 +15,7 @@ import { pushChecked, queryBudget, checkedReads, readGuards } from "./write.js";
 import {pushConfiguration,pushCapability,pushRegistrationRoute,handlePushRegistration} from './apple-push.js';
 import {handleCreation,creationCapability,hasCreationScope,creationPolicies,creationGrant} from "./creation.js";
 import {captureGateway,captureCapability} from './capture-gateway.js';
-import {intake,intakeCapability,intakeSubject} from './intake.js';
+import {intake,intakeCapability,intakeHealthy,intakeSubject} from './intake.js';
 import {rowsQuery} from './rows-query.js';
 import {restrictedTables,restrictedColumns,restrictedRead,withRestrictedViews,mentionsRestricted} from './restricted-tables.js';
 import {consumerConfig, catalogProjection} from './consumer-config.js';
@@ -45,7 +45,7 @@ import { hasSchemaAccess, scopedReplicaUnsupported, sessionCapabilities, broadTa
 // Must match the trigger in wrangler.jsonc.
 const SWEEP_CRON = "*/15 * * * *";
 
-async function pingBackupHealthcheck(base, suffix = "") {
+async function pingHealthcheck(base, check, suffix = "") {
   if (!base) return;
   try {
     const response = await fetch(base + suffix, {
@@ -54,9 +54,9 @@ async function pingBackupHealthcheck(base, suffix = "") {
       redirect: "manual",
       signal: AbortSignal.timeout(5000),
     });
-    if (!response.ok) console.warn("Soma backup Healthchecks ping rejected", response.status);
+    if (!response.ok) console.warn(`Soma ${check} Healthchecks ping rejected`, response.status);
   } catch {
-    console.warn("Soma backup Healthchecks ping failed");
+    console.warn(`Soma ${check} Healthchecks ping failed`);
   }
 }
 
@@ -1189,6 +1189,10 @@ export default {
     return withChangeSignal(env, ctx, async () => {
       // One Worker, two schedules — dispatch on which trigger fired.
       if (event.cron === SWEEP_CRON) {
+        if (env.CAPTURE_HEALTHCHECK_URL) {
+          ctx.waitUntil(intakeHealthy(env, event.scheduledTime).catch(() => false).then(healthy =>
+            pingHealthcheck(env.CAPTURE_HEALTHCHECK_URL, "capture intake", healthy ? "" : "/fail")));
+        }
         ctx.waitUntil(logDerive(sweep(env.DB, env)));
         ctx.waitUntil(repairStreamIndexes(env).catch(()=>console.warn('stream index maintenance pending')));
       }
@@ -1198,10 +1202,10 @@ export default {
         try {
           await backup(env, new Date(event.scheduledTime));
         } catch (error) {
-          await pingBackupHealthcheck(env.BACKUP_HEALTHCHECK_URL, "/fail");
+          await pingHealthcheck(env.BACKUP_HEALTHCHECK_URL, "backup", "/fail");
           throw error;
         }
-        await pingBackupHealthcheck(env.BACKUP_HEALTHCHECK_URL);
+        await pingHealthcheck(env.BACKUP_HEALTHCHECK_URL, "backup");
       }
     });
   },

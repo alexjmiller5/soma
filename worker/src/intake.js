@@ -82,6 +82,26 @@ async function planFor(policy,id,input){
  }
  return {bindings:policy,rows};
 }
+export async function intakeHealthy(env, scheduledTime) {
+ const policies = Object.entries(inboxPolicies(env));
+ if (!policies.length) return false;
+ for (const [id, policy] of policies) {
+  const view = checkedReads(queryBudget(env.DB, 750));
+  // Exercise the same policy and table checks as a submission without writing a row.
+  const plan = await planFor(policy, id, {capture_id: crypto.randomUUID(), raw_text: 'Capture check'});
+  for (const {table, row} of plan.rows) {
+   await scopedInsertTable(Object.keys(row))(view, table, true, [row.id]);
+  }
+ }
+ await ledger(env.AUTH_DB);
+ const cutoff = new Date(scheduledTime - 10 * 60_000).toISOString();
+ const from = env.CAPTURE_HEALTHCHECK_FROM ? new Date(env.CAPTURE_HEALTHCHECK_FROM).toISOString() : '';
+ const stalled = await env.AUTH_DB.prepare(`SELECT 1 FROM _capture_inbox
+  WHERE complete=0 AND policy IN (SELECT value FROM json_each(?))
+    AND json_extract(plan,'$.rows[0].row.created_at') BETWEEN ? AND ?
+  LIMIT 1`).bind(JSON.stringify(policies.map(([id]) => id)), from, cutoff).first();
+ return !stalled;
+}
 async function deliver(tenant,plan){
  const db=queryBudget(tenant.db,750),view=checkedReads(db),prepared=[];
  for(const {table,row} of plan.rows){

@@ -1487,6 +1487,14 @@ Intake uses scoped insert validation. Scoped inserts and revision-checked patche
 inspect reference targets only for fields they supply or defaults an insert can
 apply. Unused references to document entities do not block capture or dispatch.
 
+The optional Soma Capture Inbox Healthchecks check runs every 15 minutes UTC
+with five minutes of grace. It runs the scoped insert preflight without
+creating tasks and fails if an intake plan remains incomplete for ten
+minutes. `CAPTURE_HEALTHCHECK_FROM` is the earliest planned timestamp to monitor
+when older retained captures are outside the live backlog. The check uses its
+own `CAPTURE_HEALTHCHECK_URL`, with email delivery in the Soma project (check
+`dc0b46be-22c2-45b7-b41c-695a782e19e4`).
+
 Native devices have only policy-specific `intake:submit`/`intake:read` scopes;
 filing operators enroll separately with `intake:finalize`. Profiles never acquire
 SQL, table, admin or replica permissions from these scopes. A receipt read returns

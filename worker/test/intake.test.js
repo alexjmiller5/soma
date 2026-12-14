@@ -309,3 +309,54 @@ test('cleanup proof is absent for incomplete and archive-only captures',async()=
  const archive=await (await call(read)).json();
  expect(archive.state).toBe('captured');expect(archive.task).toBeUndefined();
 });
+
+test('scheduled intake check reports schema failures and overdue captures without creating tasks', async () => {
+ const {env, db, authDb, call} = await setup();
+ const pings = [];
+ const realFetch = globalThis.fetch;
+ env.CAPTURE_HEALTHCHECK_URL = 'https://checks.example.invalid/intake';
+ env.CAPTURE_HEALTHCHECK_FROM = '2026-12-14T11:00:00.000Z';
+ env.DERIVATIONS = '{}';
+ const scheduledTime = Date.parse('2026-12-14T12:15:00.000Z');
+ const run = async () => {
+   const tasks = [];
+   await worker.scheduled({cron:'*/15 * * * *', scheduledTime}, env, {waitUntil: task => tasks.push(task)});
+   await Promise.all(tasks);
+ };
+ try {
+   globalThis.fetch = async (url, options) => {
+     pings.push({url, method: options.method});
+     return new Response(null, {status: 200});
+   };
+   await run();
+   expect(pings.at(-1)).toEqual({url: env.CAPTURE_HEALTHCHECK_URL, method:'POST'});
+   expect(db.db.query('SELECT count(*) n FROM work_items').get().n).toBe(0);
+   expect(db.db.query('SELECT count(*) n FROM capture_logs').get().n).toBe(0);
+
+   db.db.exec("UPDATE catalog_tables SET kind='entity' WHERE id='capture_logs'");
+   await run();
+   expect(pings.at(-1).url).toBe(env.CAPTURE_HEALTHCHECK_URL + '/fail');
+   db.db.exec("UPDATE catalog_tables SET kind='table' WHERE id='capture_logs'");
+
+   expect((await call(input)).status).toBe(200);
+   const withAge = time => authDb.prepare(`UPDATE _capture_inbox SET complete=0,
+     plan=json_set(plan,'$.rows[0].row.created_at',?)`).bind(time).run();
+   await withAge('2026-12-14T12:10:00.000Z');
+   await run();
+   expect(pings.at(-1).url).toBe(env.CAPTURE_HEALTHCHECK_URL);
+   await withAge('2026-12-14T10:55:00.000Z');
+   await run();
+   expect(pings.at(-1).url).toBe(env.CAPTURE_HEALTHCHECK_URL);
+   await withAge('2026-12-14T11:55:00.000Z');
+   await run();
+   expect(pings.at(-1).url).toBe(env.CAPTURE_HEALTHCHECK_URL + '/fail');
+
+   await authDb.prepare('UPDATE _capture_inbox SET complete=1').run();
+   await run();
+   expect(pings.at(-1).url).toBe(env.CAPTURE_HEALTHCHECK_URL);
+   expect(db.db.query('SELECT count(*) n FROM work_items').get().n).toBe(1);
+   expect(pings).toHaveLength(6);
+ } finally {
+   globalThis.fetch = realFetch;
+ }
+});
