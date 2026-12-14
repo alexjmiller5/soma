@@ -1483,6 +1483,10 @@ DATA writes. Acceptance requires verified outputs; retries use the original UUID
 never overwrite user edits or restore tombstones. Uncertain commits reconcile the
 frozen rows, and a mismatch stays held.
 
+Intake uses scoped insert validation. Scoped inserts and revision-checked patches
+inspect reference targets only for fields they supply or defaults an insert can
+apply. Unused references to document entities do not block capture or dispatch.
+
 Native devices have only policy-specific `intake:submit`/`intake:read` scopes;
 filing operators enroll separately with `intake:finalize`. Profiles never acquire
 SQL, table, admin or replica permissions from these scopes. A receipt read returns

@@ -2,7 +2,7 @@
 // service state; no application schema or model interpretation belongs here.
 import {sha256hex,qident,validatePush} from './validate.js';
 import {checkedReads,readGuards,prepareChecked,enforcedRules,queryBudget} from './write.js';
-import {scopedTable} from './scopes.js';
+import {scopedInsertTable,scopedTable} from './scopes.js';
 import {markChanged} from './changes.js';
 import {enrollmentProfile} from './enrollment-profile.js';
 
@@ -85,7 +85,7 @@ async function planFor(policy,id,input){
 async function deliver(tenant,plan){
  const db=queryBudget(tenant.db,750),view=checkedReads(db),prepared=[];
  for(const {table,row} of plan.rows){
-  await scopedTable(view,table,true,[row.id]);
+  await scopedInsertTable(Object.keys(row))(view,table,true,[row.id]);
   const existing=await view.prepare(`SELECT * FROM ${qident(table)} WHERE id=?`).bind(row.id).first();
   if(existing){if(String(existing.id)!==row.id||Object.entries(row).some(([k,v])=>!Object.is(existing[k],v)))throw Error('capture conflict');continue;}
   if(await view.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='purges'").first()

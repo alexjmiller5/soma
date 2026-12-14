@@ -320,7 +320,13 @@ async function inspectTable(view, table, write, rowIds, origin, livePatch=false,
   const {results:props}=await view.prepare('SELECT * FROM catalog_properties WHERE tbl=? AND deleted_at IS NULL ORDER BY id').bind(table).all();
   if (!props.length || props.some(p=>(p.options_sql && !(changeset && supportedRuleSql(p.options_sql)) && !(origin && originOptions.get(p.col)?.has(p.options_sql))) || (p.derived_by && !(livePatch && Array.isArray(patched) && derivationUntouched(p,patched)) && !(Array.isArray(inserted) && !inserted.includes(p.col))) || String(p.default_value ?? '').startsWith('sql:'))) deny();
   if(changeset && columns.some(c=>!['id','created_at','updated_at','hub_at'].includes(c.name) && /\b(?:strftime|randomblob)\s*\(/i.test(c.dflt_value ?? '')))deny();
-  for (const prop of props) if (prop.ref_table) await scopedTable(view,prop.ref_table);
+  for (const prop of props) {
+    if (!prop.ref_table || (patched && !patched.includes(prop.col))) continue;
+    // An omitted insert column can still be populated by a configured default.
+    if (inserted && !inserted.includes(prop.col) && prop.default_value == null
+      && columns.find(column=>column.name===prop.col)?.dflt_value == null) continue;
+    await scopedTable(view,prop.ref_table);
+  }
   if (await view.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='catalog_rules'").first()) {
     const {results:rules}=await view.prepare("SELECT * FROM catalog_rules WHERE deleted_at IS NULL AND kind='invariant' AND enforce != 0 AND (tbl=? OR scope='estate') ORDER BY id").bind(table).all();
     // Inserted rows are live when deleted_at is neither listed nor defaulted.

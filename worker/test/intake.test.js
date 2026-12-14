@@ -42,6 +42,41 @@ test('HTTP capture preserves whole input, creates rows and acknowledges exact pe
  expect(db.db.query('SELECT count(*) n FROM history').get().n).toBe(0);
 });
 
+test('capture and dispatch ignore an unused entity reference but cannot write it', async () => {
+ const {call, db, env, authDb} = await setup();
+ db.db.exec(`
+   CREATE TABLE documents(id TEXT PRIMARY KEY, updated_at TEXT, deleted_at TEXT);
+   INSERT INTO catalog_tables VALUES('documents','entity',NULL);
+   INSERT INTO documents VALUES('fixture-document',NULL,NULL);
+   ALTER TABLE work_items ADD COLUMN document_id TEXT;
+   INSERT INTO catalog_properties(id,tbl,col,type,ref_table)
+     VALUES('work_items-document_id','work_items','document_id','ref','documents');
+ `);
+ expect((await call(input)).status).toBe(200);
+ const task = db.db.query('SELECT id, updated_at, hub_at, document_id FROM work_items').get();
+ expect(task.document_id).toBeNull();
+
+ await authDb.prepare('INSERT INTO _tokens(hash,name,scopes) VALUES(?,?,?)').bind(
+   await hashToken('dispatch-secret'), 'dispatch-fixture',
+   ['id','updated_at','hub_at','dispatch','document_id'].map(column => 'tables:read:work_items:' + column)
+     .concat(['tables:patch:work_items:dispatch','tables:patch:work_items:document_id']).join(','),
+ ).run();
+ const patch = (values, task) => call({
+   table: 'work_items', id: task.id, values,
+   expected_revision: {updated_at: task.updated_at, hub_at: task.hub_at},
+ }, 'dispatch-secret', '/v1/rows/patch');
+ expect((await patch({dispatch: 'Started'}, task)).status).toBe(200);
+ const updated = db.db.query('SELECT id, updated_at, hub_at, dispatch FROM work_items').get();
+ expect(updated.dispatch).toBe('Started');
+ expect((await patch({document_id: 'fixture-document'}, updated)).status).toBe(403);
+
+ const configured = structuredClone(policy);
+ configured.tasks.defaults.document_id = 'fixture-document';
+ env.CAPTURE_INBOX_POLICIES = JSON.stringify({fixture: configured});
+ expect((await call({...input, capture_id: crypto.randomUUID()})).status).toBe(503);
+ expect(db.db.query('SELECT count(*) n FROM work_items').get().n).toBe(1);
+});
+
 test('retry after lost reply preserves edited user rows and rejects conflicting input or caller',async()=>{
  const {call,db}=await setup();expect((await call(input)).status).toBe(200);
  db.db.query("UPDATE work_items SET status='Done',details='user-edited' ").run();
