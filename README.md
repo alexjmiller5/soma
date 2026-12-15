@@ -282,7 +282,10 @@ binding, and set the non-secret `LOGIN_ACCESS_AUD` variable to the audience
 returned by `scripts/cf-login.py`. If the existing hub has `_tokens`, run
 `scripts/migrate-auth-registry.py` once before switching clients to the new
 worker. The Access application protects `<domain>/login` and its children
-with email OTP; `/v1` remains bearer-token authenticated.
+with a choice of Cloudflare account or email one-time PIN sign-in. App sessions
+last 730 hours and automatic provider redirect is off. Pass `--domain` with
+the hub origin and repeat `--email` for each allowed user. Check `--dry-run`
+before applying changes. `/v1` remains bearer-token authenticated.
 
 Browser clients (a web app on its own origin) need that origin listed in the
 non-secret `CORS_ORIGINS` variable, comma-separated exact origins. Only listed

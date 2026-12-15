@@ -17,7 +17,7 @@ import urllib.request
 from urllib.parse import urlencode, urlparse
 
 API = "https://api.cloudflare.com/client/v4"
-SESSION = "24h"
+SESSION = "730h"
 
 
 class ApiError(RuntimeError):
@@ -116,14 +116,14 @@ def destination(domain: str) -> str:
     return domain.rstrip("/") + "/login"
 
 
-def desired_app(name: str, domain: str, emails: list[str], idp: str) -> dict:
+def desired_app(name: str, domain: str, emails: list[str], provider_ids: list[str]) -> dict:
     return {
         "name": name,
         "type": "self_hosted",
         "destinations": [{"type": "public", "uri": destination(domain)}],
         "session_duration": SESSION,
-        "allowed_idps": [idp],
-        "auto_redirect_to_identity": True,
+        "allowed_idps": provider_ids,
+        "auto_redirect_to_identity": False,
         "app_launcher_visible": False,
         "policies": [
             {
@@ -136,10 +136,11 @@ def desired_app(name: str, domain: str, emails: list[str], idp: str) -> dict:
 
 
 def drifted(want: dict, have: dict) -> bool:
+    if set(want["allowed_idps"]) != set(have.get("allowed_idps") or []):
+        return True
     fields = (
         "name",
         "session_duration",
-        "allowed_idps",
         "auto_redirect_to_identity",
         "app_launcher_visible",
     )
@@ -200,14 +201,22 @@ def main(argv: list[str] | None = None) -> int:
     token = os.environ.get("CLOUDFLARE_API_TOKEN")
     if not token:
         raise SystemExit("CLOUDFLARE_API_TOKEN is required")
-    with Client(headers={"Authorization": f"Bearer {token}"}, timeout=30) as client:
+    with Client(
+        headers={"Authorization": f"Bearer {token}", "User-Agent": "soma-cf-login"}, timeout=30
+    ) as client:
         account = account_id(client)
         idps = paged_get(client, f"/accounts/{account}/access/identity_providers")
-        idp = next((item["id"] for item in idps if item.get("type") == "onetimepin"), None)
-        if not idp:
-            raise SystemExit("the account has no email OTP identity provider")
+        provider_ids = []
+        for kind in ("cloudflare", "onetimepin"):
+            matches = [item["id"] for item in idps if item.get("type") == kind]
+            if len(matches) != 1:
+                raise SystemExit(f"Expected one {kind} identity provider, found {len(matches)}")
+            provider_ids.append(matches[0])
         result = converge(
-            client, account, desired_app(args.name, args.domain, args.emails, idp), args.dry_run
+            client,
+            account,
+            desired_app(args.name, args.domain, args.emails, provider_ids),
+            args.dry_run,
         )
     print(f"{result['action']}: {args.name}")
     if result["aud"]:
