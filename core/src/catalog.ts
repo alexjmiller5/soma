@@ -20,7 +20,16 @@ export async function readCatalog(db: SqlDriver, tables?: readonly string[]): Pr
   const existing=new Set((await db.all("SELECT name FROM sqlite_master WHERE type='table'")).map(r=>r.name));
   const scope=tables===undefined ? [] : [JSON.stringify([...new Set(tables)])];
   const read=(table:string,key:string)=>existing.has(table) ? db.all(`SELECT * FROM ${qident(table)} WHERE deleted_at IS NULL${scope.length?` AND ${key} IN (SELECT value FROM json_each(?))`:''} ORDER BY id`,scope) : Promise.resolve([]);
-  return {tables:await read('catalog_tables','id'), properties:(await read('catalog_properties','tbl')).map(decodeProperty), rules:await read('catalog_rules','tbl')};
+  const properties=(await read('catalog_properties','tbl')).map(decodeProperty);
+  if(existing.has('catalog_history_dates') && existing.has('_core_date_sources') && existing.has('_core_date_events')){
+    const ready=await db.all('SELECT tbl,col FROM _core_date_sources');
+    for(const d of await read('catalog_history_dates','tbl')){
+      if(!ready.some(s=>s.tbl===d.tbl && s.col===d.source_col) || properties.some(p=>p.tbl===d.tbl && p.col===d.col))continue;
+      properties.push(decodeProperty({...d,type:'date_or_datetime',immutable:1,inputs:[d.source_col],
+        derived_by:`history:cached:${d.transition}:${d.match_values}`}));
+    }
+  }
+  return {tables:await read('catalog_tables','id'), properties, rules:await read('catalog_rules','tbl')};
 }
 
 /** Changes whenever a catalog row is added, edited, retired, pulled or removed. Every soma
@@ -34,7 +43,7 @@ export async function catalogRevision(db: SqlDriver): Promise<CatalogRevision> {
 
 /** The SQL expression behind catalogRevision, so callers can compare it inside SQLite. */
 export async function catalogRevisionSQL(db: SqlDriver): Promise<string> {
-  const names=['catalog_tables','catalog_properties','catalog_rules'];
+  const names=['catalog_tables','catalog_properties','catalog_rules','catalog_history_dates'];
   const columns=new Map<string,string[]>();
   for(const r of await db.all(`SELECT m.name AS tbl,p.name AS col FROM sqlite_master AS m JOIN pragma_table_info(m.name) AS p
     WHERE m.type='table' AND m.name IN ('${names.join("','")}')`)) columns.set(String(r.tbl),[...columns.get(String(r.tbl))??[],String(r.col)]);

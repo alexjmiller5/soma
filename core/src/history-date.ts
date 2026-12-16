@@ -6,7 +6,7 @@ export function historySource(table:string, props:Map<string,Property>, used: Se
   const expressions:string[]=[];
   for (const p of props.values()) {
     if ((used && !used.has(p.col)) || p.deprecated || !p.derived_by?.startsWith('history:')) continue;
-    const match=/^history:(entered|left):(.+)$/.exec(p.derived_by);
+    const match=/^history:(?:cached:)?(entered|left):(.+)$/.exec(p.derived_by);
     const source=p.inputs?.[0];
     const input=source && props.get(source);
     if (!match || !source || !input || input.derived_by || input.deprecated || p.inputs?.length!==1 ||
@@ -23,10 +23,13 @@ export function historySource(table:string, props:Map<string,Property>, used: Se
     const entered=match[1]==='entered';
     const current=`base.${qident(source)}`;
     const active=`${current} IS NOT NULL AND ${entered?'':'NOT '}${inside(current)}`;
+    const events=p.derived_by.startsWith('history:cached:')
+      ? '(SELECT tbl,row_id,col,old,new,created_at,deleted_at FROM main._core_date_events UNION ALL SELECT tbl,row_id,col,old,new,created_at,deleted_at FROM main.history WHERE hub_at IS NULL AND NOT EXISTS (SELECT 1 FROM main._core_date_events e WHERE e.id=history.id))'
+      : 'main.history';
     const scope=`h.tbl=${bind(table)} AND h.row_id=base.id AND h.col=${bind(source)} AND h.deleted_at IS NULL`;
     const change=entered ? `NOT ${inside('h.old')} AND ${inside('h.new')}`
       : `${inside('h.old')} AND h.new IS NOT NULL AND NOT ${inside('h.new')}`;
-    expressions.push(`CASE WHEN ${active} THEN (SELECT MAX(h.created_at) FROM main.history h WHERE ${scope} AND ${change}) END AS ${qident(p.col)}`);
+    expressions.push(`CASE WHEN ${active} THEN (SELECT MAX(h.created_at) FROM ${events} h WHERE ${scope} AND ${change}) END AS ${qident(p.col)}`);
   }
   return expressions.length ? `(SELECT base.*, ${expressions.join(', ')} FROM main.${qident(table)} AS base)` : qident(table);
 }

@@ -1,3 +1,4 @@
+import { syncDateEvents } from './history-sync.ts';
 import type { SqlDriver, Hub } from './driver.ts';
 import { qident, validEditTimestamp, type Row } from './validate.ts';
 import { COVERAGE_VERSION, coverageProblem, coverageSchema, incrementalProof, initCoverage } from './coverage.ts';
@@ -436,6 +437,8 @@ async function syncLocked(db: SqlDriver, hub: Hub, options: SyncOptions): Promis
     });
     if(!quiet) { progress.tablesDone++; report(); }
   }
+  if(tables.includes('catalog_history_dates') && allTables.includes('history'))
+    await syncDateEvents(db,post,tables,String(marks.max_hub_at),String(marks.tables.history),marks.at_mark?.history);
   // Certification and completion commit only after every request succeeds.
   // Rejected rows wait in the inbox; they do not make a finished round unsuccessful.
   await db.transaction(async()=>{

@@ -1540,3 +1540,13 @@ online reads, scheduled and push-triggered lookups, and `soma check`'s missing
 or stale proof reporting. Configure it with `soma property set TABLE.COLUMN
 --derive-when FLAG`. Existing unscoped properties keep their full-table behavior.
 The hub's endpoint restrictions also apply to online-only lookups.
+
+## Read-only transition dates
+
+The optional synced catalog_history_dates table defines virtual date_or_datetime
+properties. Each definition names a table, virtual column, source column, label,
+entered or left transition and a JSON array of matching strings. The TypeScript
+core pulls only the configured source cells through filtered history reads,
+keeps independent per-source cursors, and exposes each property after its
+initial walk commits. This cache never certifies full history coverage.
+Portable plans cannot reference these dates. No physical column is written.
