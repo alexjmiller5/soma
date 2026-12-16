@@ -56,20 +56,18 @@ def mint_deploy_token() -> str:
         account = account_id(c)
         base = f"/accounts/{account}"
         scripts = c.get(base + "/workers/scripts").raise_for_status().json()["result"]
-        names = {NAME}
-        workers = {f"com.cloudflare.edge.worker.script.{w['tag']}": "*" for w in scripts if w["id"] in names and w.get("tag")}
-        if len(workers) != len(names):
+        if not any(w["id"] == NAME for w in scripts):
             raise RuntimeError("Create the project Worker with operator credentials before minting CI access")
         groups = c.get(base + "/tokens/permission_groups").raise_for_status().json()["result"]
         ids = {g["name"]: g["id"] for g in groups}
         resource = f"com.cloudflare.api.account.{account}"
         policies = [{
             "effect": "allow",
-            "resources": {resource: workers},
-            "permission_groups": [{"id": ids["Individual Workers Editor"]}],
+            "resources": {resource: "*"},
+            "permission_groups": [
+                {"id": ids[name]} for name in ("D1 Write", "Pipelines Write", "Workers Scripts Write")
+            ],
         }]
-        policies.append({"effect": "allow", "resources": {resource: "*"},
-                         "permission_groups": [{"id": ids["D1 Write"]}, {"id": ids["Pipelines Write"]}]})
         result = c.post(base + "/tokens", json={
             "name": f"{NAME}-deploy",
             "policies": policies,

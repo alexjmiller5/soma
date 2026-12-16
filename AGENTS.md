@@ -1191,9 +1191,13 @@ Beta gotchas, all hit at build time (2026-09-02):
   `{stream, ...}` fail validation SILENTLY (binding send still succeeds).
 - The wrangler `pipelines` binding wants the stream **ID**, not name; the
   ID changes when the stream is recreated - update wrangler.jsonc + deploy.
-- Sinks with auto-created R2 credentials derive them from the token used at
-  creation: deleting that API token strands the sink ("authentication
-  failed", pipeline → failed state). Recreate sink + pipeline.
+- The `soma_archive` sink uses `soma-archive-write` from the Soma vault
+  (`Soma Platform Token`, field `sink-token`). Cloudflare requires account-wide
+  R2 Storage Write and R2 Data Catalog Write for this sink. This approved
+  exception allows writes across buckets. Keep the credential confined to
+  the sink. To rotate, update sink credentials, update `soma_pipeline` to
+  the new sink version, then confirm it is running and fresh rows arrive
+  in `soma.events` before revoking the predecessor.
 - Rebuilding the table (a recreated sink or catalog) = replay each landing object
   through `POST /v1/streams/<name>/replay?ingested_at=<the time in its key>`; the
   route tees without writing landing and keeps that original ingest time.
@@ -1559,4 +1563,9 @@ Direct SQL and raw replica writes do not invoke this helper.
 
 ## Cloudflare provisioning
 
-`scripts/provision.py` mints the `soma-deploy` account token with Individual Workers Editor on `soma`. D1 Write is account-wide. Pipeline bindings also require account-wide Pipelines Write. The separate backup account token needs D1 Write for exports.
+`scripts/provision.py` mints the `soma-deploy` account token for Soma CI
+with account-wide Workers Scripts Write, D1 Write and Pipelines Write.
+This approved exception allows CI to edit other Workers. Individual Workers
+Editor fails when deploying the EVENTS binding (Cloudflare error 10164).
+Keep this token in Soma CI only. The separate backup account token needs
+D1 Write for exports.
