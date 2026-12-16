@@ -1556,3 +1556,7 @@ omitted fields in CLI inserts and shared core creates. Each rule specifies
 tbl, col, time_zone, day_start_minutes and optional exclude_col and
 exclude_values for multi-select exceptions. Explicit values take precedence.
 Direct SQL and raw replica writes do not invoke this helper.
+
+## Cloudflare provisioning
+
+`scripts/provision.py` mints the `soma-deploy` account token with Individual Workers Editor on `soma`. D1 Write is account-wide. Pipeline bindings also require account-wide Pipelines Write. The separate backup account token needs D1 Write for exports.

@@ -9,16 +9,16 @@ ONLY the secret to stdout, progress on stderr).
 
 Nothing here should ever be typed by hand. Runs under whatever `op` auth the
 caller has; needs read access to the AI Agent vault (the admin CF token).
-Idempotent per field.
+Preserve existing credentials until cutover.
 """
 
 import argparse
+import os
 import subprocess
 import sys
 
 import httpx
 
-CF_ACCOUNT = "1e69de15e5dc3dddea6db7b3ae8087bc"
 NAME = "soma"
 # AI Agent vault items, by ID (names are mutable, IDs aren't)
 OP_CF_TOKEN = "op://4eeyrkqibibn7k4j6rz2fbzvxm/mxxpo6neiz3grdyrjj7rv7nume/credential"
@@ -34,52 +34,72 @@ def op_read(ref: str) -> str:
     ).stdout.strip()
 
 
-def mint_token(token_name: str, want: set[str]) -> str:
-    """Account-scoped CF token with exactly the `want` permission groups.
-    Needs 'User API Tokens: Edit' on the AI Agent token. Recreates if it
-    already exists (a token's value is only shown at creation)."""
-    admin = op_read(OP_CF_TOKEN)
-    c = httpx.Client(
+def client() -> httpx.Client:
+    return httpx.Client(
         base_url="https://api.cloudflare.com/client/v4",
-        headers={"Authorization": f"Bearer {admin}"},
+        headers={"Authorization": "Bearer " + (os.environ.get("CF_PROVISION_TOKEN") or op_read(OP_CF_TOKEN))},
         timeout=30,
     )
-    existing = c.get("/user/tokens", params={"per_page": 100}).raise_for_status().json()["result"]
-    for t in existing or []:
-        if t["name"] == token_name:
-            log(f"deleting existing token {token_name} (value not re-readable)")
-            c.delete(f"/user/tokens/{t['id']}").raise_for_status()
-    groups = c.get("/user/tokens/permission_groups").raise_for_status().json()["result"]
-    ids = [{"id": g["id"]} for g in groups if g["name"] in want]
-    assert len(ids) == len(want), f"permission groups not found: {want}"
-    r = c.post(
-        "/user/tokens",
-        json={
-            "name": token_name,
-            "policies": [
-                {
-                    "effect": "allow",
-                    "resources": {f"com.cloudflare.api.account.{CF_ACCOUNT}": "*"},
-                    "permission_groups": ids,
-                }
-            ],
-        },
-    ).raise_for_status()
-    log(f"✓ scoped token '{token_name}' minted ({', '.join(sorted(want))})")
-    return r.json()["result"]["value"]
+
+
+def account_id(c: httpx.Client) -> str:
+    if value := os.environ.get("CLOUDFLARE_ACCOUNT_ID"):
+        return value
+    accounts = c.get("/accounts").raise_for_status().json()["result"]
+    if len(accounts) != 1:
+        raise RuntimeError("Set CLOUDFLARE_ACCOUNT_ID to select the deployment account")
+    return accounts[0]["id"]
+
+
+def mint_deploy_token() -> str:
+    with client() as c:
+        account = account_id(c)
+        base = f"/accounts/{account}"
+        scripts = c.get(base + "/workers/scripts").raise_for_status().json()["result"]
+        names = {NAME}
+        workers = {f"com.cloudflare.edge.worker.script.{w['tag']}": "*" for w in scripts if w["id"] in names and w.get("tag")}
+        if len(workers) != len(names):
+            raise RuntimeError("Create the project Worker with operator credentials before minting CI access")
+        groups = c.get(base + "/tokens/permission_groups").raise_for_status().json()["result"]
+        ids = {g["name"]: g["id"] for g in groups}
+        resource = f"com.cloudflare.api.account.{account}"
+        policies = [{
+            "effect": "allow",
+            "resources": {resource: workers},
+            "permission_groups": [{"id": ids["Individual Workers Editor"]}],
+        }]
+        policies.append({"effect": "allow", "resources": {resource: "*"},
+                         "permission_groups": [{"id": ids["D1 Write"]}, {"id": ids["Pipelines Write"]}]})
+        result = c.post(base + "/tokens", json={
+            "name": f"{NAME}-deploy",
+            "policies": policies,
+        }).raise_for_status().json()
+        if not result.get("success"):
+            raise RuntimeError("Cloudflare refused the deployment credential")
+        log(f"Minted deployment token {result['result']['id']}; previous tokens remain active until verification")
+        return result["result"]["value"]
+
+
+def deployment_account() -> str:
+    with client() as c:
+        return account_id(c)
+
+
+def mint_backup_token() -> str:
+    with client() as c:
+        account = account_id(c)
+        base = f"/accounts/{account}/tokens"
+        groups = c.get(base + "/permission_groups").raise_for_status().json()["result"]
+        d1 = next(g["id"] for g in groups if g["name"] == "D1 Write")
+        policy = {"effect": "allow", "resources": {f"com.cloudflare.api.account.{account}": "*"},
+                  "permission_groups": [{"id": d1}]}
+        return c.post(base, json={"name": f"{NAME}-backup", "policies": [policy]}).raise_for_status().json()["result"]["value"]
 
 
 MINTERS = {
-    # CI deploys: Pipelines Write because deploys bind the events stream,
-    # which the API checks.
-    "api-token": lambda: mint_token(
-        f"{NAME}-deploy", {"Workers Scripts Write", "D1 Write", "Pipelines Write"}
-    ),
-    # The backup cron's D1 export calls (worker/src/backup.js). The export
-    # endpoint refuses D1 Read (verified), and D1 grants are account-wide:
-    # Cloudflare offers no per-database token scope.
-    "BACKUP_API_TOKEN": lambda: mint_token(f"{NAME}-backup", {"D1 Write"}),
-    "account-id": lambda: CF_ACCOUNT,
+    "api-token": mint_deploy_token,
+    "BACKUP_API_TOKEN": mint_backup_token,
+    "account-id": deployment_account,
 }
 
 
@@ -91,7 +111,7 @@ def ensure() -> None:
     buckets exist. wrangler bindings reference them but cannot create them."""
     admin = op_read(OP_CF_TOKEN)
     c = httpx.Client(
-        base_url=f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT}/r2",
+        base_url=f"https://api.cloudflare.com/client/v4/accounts/{deployment_account()}/r2",
         headers={"Authorization": f"Bearer {admin}"},
         timeout=30,
     )
