@@ -213,6 +213,7 @@ function allowed(pathname, method, scopes) {
     pathname === "/v1/schema/pull" ||
     pathname === "/v1/rows/pull" ||
     pathname === "/v1/cursor" ||
+    pathname === "/v1/views/snapshot" ||
     (method === "GET" && pathname === "/v1/changes") ||
     pathname === "/v1/catalog" ||
     pathname === "/v1/stats" ||
@@ -596,6 +597,33 @@ function upsertSql(table, cols, stampHubAt = false, insertOnly = false) {
 }
 
 const ROUTES = {
+  // A full replacement, never a delta. D1 batches all views and the schema
+  // check together so even joins and disappearing rows share one snapshot.
+  "/v1/views/snapshot": async (body, db, _env, _ctx, _policy, _tenant, restricted, policyReads) => {
+    const {views}=body;
+    if (Object.keys(body).length!==1 || !Array.isArray(views) || !views.length || views.length>4 ||
+        new Set(views).size!==views.length || views.some(v=>typeof v!=='string' || !/^[a-z][a-z0-9_]{0,63}$/.test(v))) {
+      return json({error:'expected one to four named views'},400);
+    }
+    if (views.some(v=>restrictedColumns(restricted,v))) throw new ScopeDenied();
+    const named=db.prepare("SELECT name FROM sqlite_master WHERE type='view' AND name IN (SELECT value FROM json_each(?))").bind(JSON.stringify(views));
+    if ((await named.all()).results.length!==views.length) return json({error:'expected views only'},400);
+    const guards=readGuards(db,policyReads);
+    const [schema,...pages]=(await db.batch([...guards,named,
+      ...views.map(v=>db.prepare(`SELECT * FROM ${qident(v)} LIMIT 20001`)),
+    ])).slice(guards.length);
+    if (schema.results.length!==views.length) return json({error:'expected views only'},400);
+    const entries=[];
+    for (const [i,{results}] of pages.entries()) {
+      if (results.length>20000) return json({error:'snapshot too large'},413);
+      const ids=new Set(results.map(r=>r.id));
+      if (ids.size!==results.length || results.some(r=>typeof r.id!=='string' || !r.id)) {
+        return json({error:'view requires unique text ids'},409);
+      }
+      entries.push([views[i],results]);
+    }
+    return Object.fromEntries(entries);
+  },
   "/v1/schema/pull": async (_body, db) => {
     const { results } = await db
       .prepare("SELECT applied_at, ddl FROM _schema_log ORDER BY applied_at, id")
@@ -1213,7 +1241,7 @@ export default {
 
 // Called every round or page. schema/pull (once per schema change) keeps the
 // full setup: it is what initializes governance storage on a fresh hub.
-const REPLICA_READS = new Set(["/v1/rows/pull", "/v1/cursor", "/v1/stats"]);
+const REPLICA_READS = new Set(["/v1/views/snapshot", "/v1/rows/pull", "/v1/cursor", "/v1/stats"]);
 
 async function handle(request, env, ctx, url) {
   if (url.pathname === "/health") return json({ ok: true });

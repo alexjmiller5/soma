@@ -1569,3 +1569,13 @@ This approved exception allows CI to edit other Workers. Individual Workers
 Editor fails when deploying the EVENTS binding (Cloudflare error 10164).
 Keep this token in Soma CI only. The separate backup account token needs
 D1 Write for exports.
+
+### Read-only SQL snapshots
+
+POST /v1/views/snapshot accepts only a views array of one to four lowercase
+SQL view names. Define these through normal logged schema DDL. A broad table
+reader can read unrestricted views, subject to transitive restriction checks.
+Each view must return a unique nonempty text id per row and at most 20,000
+rows. A response maps each name to its complete rows in one D1 batch.
+Replace the whole previous result on success, including removals. Never use
+base-table arrival cursors for joins. No caller SQL or view writes.

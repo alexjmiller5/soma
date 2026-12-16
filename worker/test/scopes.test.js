@@ -778,3 +778,32 @@ test('restricted deployment reserves full database downloads for owners',async()
   const {call}=await setup(['backups:read'],preferenceFixture(),restrictions);
   expect((await call('/v1/backups/daily/data-2026-12-09T00-00-00.sql.gz')).status).toBe(403);
 });
+
+test('named snapshots replace removed rows and reflect changes to joined inputs',async()=>{
+  const db=rowDb();
+  db.db.exec("CREATE VIEW projected_items AS SELECT a.id,s.value FROM articles a JOIN secrets s WHERE a.deleted_at IS NULL; CREATE VIEW projected_more AS SELECT * FROM projected_items");
+  const {call}=await setup(['tables:read'],db);
+  const read=()=>call('/v1/views/snapshot','POST',{views:['projected_items','projected_more']}).then(r=>r.json());
+  const rows=[{id:'a',value:'denied-value'}];
+  expect(await read()).toEqual({projected_items:rows,projected_more:rows});
+  db.db.exec("UPDATE secrets SET value='changed'");
+  expect((await read()).projected_items[0].value).toBe('changed');
+  db.db.exec("UPDATE articles SET deleted_at='now'");
+  expect(await read()).toEqual({projected_items:[],projected_more:[]});
+  for(const body of [{views:['articles']},{views:['projected_items'],sql:'SELECT 1'},{views:['bad name']},{views:[]}]){
+    expect((await call('/v1/views/snapshot','POST',body)).ok).toBe(false);
+  }
+  for(const scopes of [['tables:read:articles'],['tables:read']]){
+    const client=await setup(scopes,db,{RESTRICTED_TABLES:JSON.stringify({secrets:['id']})});
+    expect((await client.call('/v1/views/snapshot','POST',{views:['projected_more']})).status).toBe(403);
+  }
+});
+
+test('invalid snapshot keys never produce partial results',async()=>{
+  const db=rowDb();
+  db.db.exec("CREATE VIEW duplicates AS SELECT id FROM articles UNION ALL SELECT id FROM articles; CREATE VIEW missing_key AS SELECT url FROM articles");
+  const {call}=await setup(['tables:read'],db);
+  for(const v of ['duplicates','missing_key']){
+    expect((await call('/v1/views/snapshot','POST',{views:[v]})).status).toBe(409);
+  }
+});
