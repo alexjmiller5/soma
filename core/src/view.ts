@@ -1,3 +1,4 @@
+import { historySource } from './history-date.ts';
 import { qident, validEditTimestamp, validLocalTime, type Property, type Row } from "./validate.ts";
 import { compileSearch } from './search.ts';
 
@@ -70,13 +71,15 @@ export function validateCalendarContext(value: CalendarContext | undefined): Cal
 function compile(view: View, properties: Property[], requireCalendar: boolean | 'plan', maximum=200, reference?:IncomingReference): { sql: string; parameters: ReadPlanParameter[] } {
   checkObject(view, ["table", "columns", "filters", "sort", "limit", "offset", "trash", "search", "groups", "calendar"], "view");
   if (typeof view.table !== "string") throw new Error("Invalid table");
-  const table = qident(view.table);
+  qident(view.table);
   const props = new Map(properties.filter((p) => p.tbl === undefined || p.tbl === view.table).map((p) => [p.col, p]));
   // Qualify every column: json_each has its own id/value columns.
   const row = qident("_view_row");
+  const used = new Set<string>();
   const column = (name: unknown): string => {
     if (typeof name !== "string") throw new Error("Invalid column");
     const quoted = qident(name);
+    used.add(name);
     if (!SYSTEM_COLUMNS.has(name) && !props.has(name)) throw new Error(`Unknown column: ${name}`);
     return `${row}.${quoted}`;
   };
@@ -227,6 +230,14 @@ function compile(view: View, properties: Property[], requireCalendar: boolean | 
     if (sort.column === "id") sortedById = true;
   }
   if (!sortedById) order.push(`${column("id")} ASC`);
+  // FROM placeholders precede predicates and sort parameters in SQL.
+  const sourceParams: ReadPlanParameter[] = [];
+  const table = historySource(view.table, props, selected.length ? used : undefined, value => {
+    if (requireCalendar === 'plan') throw Error('Portable plans cannot depend on history');
+    sourceParams.push({kind:'literal',value});
+    return '?';
+  });
+  parameters.unshift(...sourceParams);
   const sql = `SELECT ${selected.length ? selected.join(", ") : `${row}.*`} FROM ${table} AS ${row} WHERE ${where.join(" AND ")} ORDER BY ${order.join(", ")} LIMIT ${bind(Math.min(limit, maximum))} OFFSET ${bind(offset)}`;
   return { sql, parameters };
 }

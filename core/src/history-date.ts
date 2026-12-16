@@ -1,0 +1,32 @@
+import { qident, type Property } from './validate.ts';
+
+// Values are parameters, never SQL from the catalog. Only the source cell
+// of this same record can contribute a transition.
+export function historySource(table:string, props:Map<string,Property>, used: Set<string> | undefined, bind:(value:string)=>string) {
+  const expressions:string[]=[];
+  for (const p of props.values()) {
+    if ((used && !used.has(p.col)) || p.deprecated || !p.derived_by?.startsWith('history:')) continue;
+    const match=/^history:(entered|left):(.+)$/.exec(p.derived_by);
+    const source=p.inputs?.[0];
+    const input=source && props.get(source);
+    if (!match || !source || !input || input.derived_by || input.deprecated || p.inputs?.length!==1 ||
+        p.type!=='date_or_datetime' || p.required || p.default_value!=null ||
+        !['bool','select','text'].includes(input.type??'') ||
+        ['id','created_at','updated_at','deleted_at','hub_at'].includes(p.col))
+      throw Error('Invalid history date property');
+    const values:unknown=JSON.parse(match[2]!);
+    if (!Array.isArray(values) || !values.length || values.length>100 ||
+        values.some(v=>typeof v!=='string'||!v.length||v.length>512))
+      throw Error('Invalid history date values');
+    const list=()=>values.map(bind).join(',');
+    const inside=(col:string)=>`COALESCE(CAST(${col} AS TEXT) IN (${list()}),0)`;
+    const entered=match[1]==='entered';
+    const current=`base.${qident(source)}`;
+    const active=`${current} IS NOT NULL AND ${entered?'':'NOT '}${inside(current)}`;
+    const scope=`h.tbl=${bind(table)} AND h.row_id=base.id AND h.col=${bind(source)} AND h.deleted_at IS NULL`;
+    const change=entered ? `NOT ${inside('h.old')} AND ${inside('h.new')}`
+      : `${inside('h.old')} AND h.new IS NOT NULL AND NOT ${inside('h.new')}`;
+    expressions.push(`CASE WHEN ${active} THEN (SELECT MAX(h.created_at) FROM main.history h WHERE ${scope} AND ${change}) END AS ${qident(p.col)}`);
+  }
+  return expressions.length ? `(SELECT base.*, ${expressions.join(', ')} FROM main.${qident(table)} AS base)` : qident(table);
+}
