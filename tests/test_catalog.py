@@ -1371,3 +1371,22 @@ def test_option_colors_use_the_notion_palette(db):
     assert prop["options"] == [{"v": "want", "color": "blue"}, {"v": "been"}, {"v": "live"}]
     with pytest.raises(ValueError, match="color"):
         set_property(db, "places", "status", options=[{"v": "want", "color": "teal"}])
+
+
+def test_logical_day_default(db):
+    from datetime import datetime
+
+    from soma.catalog import apply_defaults
+
+    create_table(db, "items", ["due:date_or_datetime", "labels:multi_select"])
+    with connect(db) as conn:
+        conn.execute(
+            "CREATE TABLE catalog_date_defaults(tbl,col,time_zone,day_start_minutes,exclude_col,exclude_values,deleted_at)"
+        )
+        conn.execute(
+            """INSERT INTO catalog_date_defaults VALUES ('items','due','America/New_York',180,'labels','["skip"]',NULL)"""
+        )
+        moment = datetime.fromisoformat("2026-03-08T06:59:00+00:00")
+        assert apply_defaults(conn, "items", {}, now=moment)["due"] == "2026-03-07"
+        assert "due" not in apply_defaults(conn, "items", {"labels": ["skip"]}, now=moment)
+        assert apply_defaults(conn, "items", {"due": None}, now=moment)["due"] is None

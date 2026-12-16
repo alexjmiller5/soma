@@ -720,9 +720,15 @@ def _extra_options(conn):
     return extra
 
 
-def apply_defaults(conn: sqlite3.Connection, tbl: str, row: dict) -> dict:
+def apply_defaults(
+    conn: sqlite3.Connection, tbl: str, row: dict, *, now: datetime | None = None
+) -> dict:
+    from datetime import UTC, timedelta
+    from zoneinfo import ZoneInfo
+
     out = dict(row)
-    for p in properties(conn, tbl):
+    props = {p["col"]: p for p in properties(conn, tbl)}
+    for p in props.values():
         d = p.get("default_value")
         if d is None or p["col"] in out:
             continue
@@ -730,6 +736,33 @@ def apply_defaults(conn: sqlite3.Connection, tbl: str, row: dict) -> dict:
             out[p["col"]] = conn.execute(f"SELECT ({d[4:]})").fetchone()[0]
         else:
             out[p["col"]] = d
+    if _table_exists(conn, "catalog_date_defaults"):
+        moment = now or datetime.now(UTC)
+        for rule in conn.execute(
+            "SELECT * FROM main.catalog_date_defaults WHERE tbl=? AND deleted_at IS NULL", (tbl,)
+        ):
+            col = rule["col"]
+            prop = props.get(col)
+            if (
+                col in out
+                or not prop
+                or prop.get("deprecated")
+                or prop.get("derived_by")
+                or prop["type"] not in ("date", "date_or_datetime")
+            ):
+                continue
+            start = rule["day_start_minutes"]
+            if not isinstance(start, int) or not 0 <= start < 1440:
+                raise ValueError("Invalid logical day boundary")
+            tags = out.get(rule["exclude_col"])
+            if isinstance(tags, str):
+                tags = json.loads(tags)
+            if set(tags or []) & set(json.loads(rule["exclude_values"] or "[]")):
+                continue
+            local = moment.astimezone(ZoneInfo(rule["time_zone"]))
+            out[col] = (
+                local.date() - timedelta(days=int(local.hour * 60 + local.minute < start))
+            ).isoformat()
     return out
 
 

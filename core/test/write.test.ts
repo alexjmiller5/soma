@@ -511,3 +511,19 @@ test('a pending-marker storage failure rolls back the row and its cell history',
   expect(await db.all('SELECT * FROM history')).toEqual([]);
   expect(await db.all('SELECT * FROM _core_pending')).toEqual([{ tbl: 'items', row_id: before.id, updated_at: T1 }]);
 });
+
+test('logical date defaults use local wall time through DST and preserve exclusions and overrides', async () => {
+  const db=await local();
+  await db.run('ALTER TABLE items ADD COLUMN due TEXT');
+  await db.run('ALTER TABLE items ADD COLUMN labels TEXT');
+  await property(db,'due',{type:'date_or_datetime'});
+  await property(db,'labels',{type:'multi_select',options:'[{"v":"skip"}]'});
+  await db.run('CREATE TABLE catalog_date_defaults(tbl,col,time_zone,day_start_minutes,exclude_col,exclude_values,deleted_at)');
+  await db.run(`INSERT INTO catalog_date_defaults VALUES ('items','due','America/New_York',180,'labels','["skip"]',NULL)`);
+  const create=(id:string,time:string,extra:Row={})=>writeRow(db,'items',{name:id,...extra},{id:()=>id,now:()=>new Date(time)});
+  expect((await create('a','2026-03-08T06:59:00Z')).due).toBe('2026-03-07');
+  expect((await create('b','2026-03-08T07:00:00Z')).due).toBe('2026-03-08');
+  expect((await create('c',T1,{labels:['skip']})).due).toBeNull();
+  expect((await create('d',T1,{due:'2025-10-01'})).due).toBe('2025-10-01');
+  expect((await create('e',T1,{due:null})).due).toBeNull();
+});

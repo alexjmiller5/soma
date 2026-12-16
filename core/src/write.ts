@@ -323,6 +323,22 @@ export async function commitWrite(
             ? (await db.all(`SELECT (${p.default_value.slice(4)}) AS value`))[0]!.value : p.default_value;
           values[p.col] = encode(p.col, value);
         }
+        if (await exists('catalog_date_defaults')) {
+          for (const rule of await db.all('SELECT * FROM main.catalog_date_defaults WHERE tbl=? AND deleted_at IS NULL',[table])) {
+            const col=String(rule.col), prop=byCol.get(col);
+            if (Object.hasOwn(values,col) || !prop || prop.deprecated || prop.derived_by || !['date','date_or_datetime'].includes(prop.type??'')) continue;
+            const start=Number(rule.day_start_minutes);
+            if (!Number.isInteger(start) || start<0 || start>=1440) fail(col,'catalog','Invalid logical day boundary');
+            const tags=rule.exclude_col ? JSON.parse(String(values[String(rule.exclude_col)]??'[]')) : [];
+            const excluded=JSON.parse(String(rule.exclude_values??'[]'));
+            if (Array.isArray(tags) && tags.some(value=>excluded.includes(value))) continue;
+            const format=new Intl.DateTimeFormat('en-US',{timeZone:String(rule.time_zone),year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+            const local=Object.fromEntries(format.formatToParts(instant).map(part=>[part.type,Number(part.value)]));
+            // Compare local clock components before moving by a calendar day across DST.
+            const previous=local.hour!*60+local.minute!<start;
+            values[col]=new Date(Date.UTC(local.year!,local.month!-1,local.day!-Number(previous))).toISOString().slice(0,10);
+          }
+        }
         values.id = rowId;
         values.created_at = stamp;
         if (cols.includes('hub_at')) values.hub_at = null;

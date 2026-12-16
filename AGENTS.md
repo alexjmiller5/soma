@@ -1550,3 +1550,9 @@ core pulls only the configured source cells through filtered history reads,
 keeps independent per-source cursors, and exposes each property after its
 initial walk commits. This cache never certifies full history coverage.
 Portable plans cannot reference these dates. No physical column is written.
+
+The optional catalog_date_defaults table supplies local calendar dates for
+omitted fields in CLI inserts and shared core creates. Each rule specifies
+tbl, col, time_zone, day_start_minutes and optional exclude_col and
+exclude_values for multi-select exceptions. Explicit values take precedence.
+Direct SQL and raw replica writes do not invoke this helper.
