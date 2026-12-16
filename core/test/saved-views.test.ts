@@ -548,3 +548,18 @@ test('old missing filters are removed from the read definition and deprecated fi
   expect((await list(db)).views[0].view?.filters).toEqual([deprecated, active]);
   await expect(save(db, { name: 'New', table: 'items', definition: original })).rejects.toThrow(/absent/);
 });
+
+test('a covered transition date survives saved view schema checks and filter cleanup',async()=>{
+  const db=await local();
+  await db.run('CREATE TABLE catalog_history_dates(id,tbl,col,source_col,transition,match_values,deleted_at)');
+  await db.run('CREATE TABLE _core_date_sources(tbl,col)');
+  await db.run('CREATE TABLE _core_date_events(id,tbl,col,row_id,old,new,created_at,deleted_at)');
+  await db.run(`INSERT INTO catalog_history_dates VALUES ('a','items','finished','name','entered','["done"]',NULL)`);
+  await db.run("INSERT INTO _core_date_sources VALUES ('items','name')");
+  const filters=[{column:'finished',op:'gte' as const,value:'2026-01-01'}];
+  await insert(db,'dates',{version:2,columns:['name','finished'],filters,sort:[]});
+  const result=(await list(db)).views[0]!;
+  expect(result.unavailable).toBeNull();
+  expect(result.view?.filters).toEqual(filters);
+  expect(await core.readRows(db,result.view!)).toEqual([]);
+});

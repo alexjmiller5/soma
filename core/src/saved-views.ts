@@ -99,8 +99,12 @@ function withoutFilters<T extends Pick<View, 'filters' | 'groups'>>(definition: 
   };
 }
 
-async function physicalColumns(db: SqlDriver, table: string): Promise<Set<unknown>> {
-  return new Set((await db.all(`PRAGMA main.table_info(${qident(table)})`)).map(c => c.name));
+async function availableColumns(db: SqlDriver, catalog: Catalog, table: string): Promise<Set<unknown>> {
+  const columns = new Set((await db.all(`PRAGMA main.table_info(${qident(table)})`)).map(c => c.name));
+  for (const p of catalog.properties) {
+    if (p.tbl===table && p.derived_by?.startsWith('history:cached:') && p.inputs?.length===1 && columns.has(p.inputs[0])) columns.add(p.col);
+  }
+  return columns;
 }
 
 async function definitionView(db: SqlDriver, catalog: Catalog, table: string, value: unknown, knownColumns?: Set<unknown>): Promise<View> {
@@ -142,7 +146,7 @@ async function definitionView(db: SqlDriver, catalog: Catalog, table: string, va
   }
   // Keep driver errors outside the validation catch. No partial list or write
   // succeeds after a failed schema read.
-  const physical = knownColumns ?? await physicalColumns(db, table);
+  const physical = knownColumns ?? await availableColumns(db, catalog, table);
   if (!physical.has('id') || !physical.has('deleted_at')) throw new UnavailableView('Saved-view target schema is unavailable.');
   if (referenced.some(c => !physical.has(c))) throw new UnavailableView('Saved-view column is absent from the local schema.');
   return view;
@@ -163,7 +167,7 @@ async function record(db: SqlDriver, catalog: Catalog, row: Row): Promise<SavedV
   try {
     if (definition && typeof definition === 'object' && !Array.isArray(definition)
       && catalog.tables.some(t => t.id === result.tbl)) {
-      const physical = await physicalColumns(db, result.tbl);
+      const physical = await availableColumns(db, catalog, result.tbl);
       const stored = definition as SavedViewDefinition;
       const saved = withoutFilters(stored, column => !physical.has(column));
       const query = await definitionView(db, catalog, result.tbl, saved, physical);
