@@ -89,6 +89,18 @@ test("a stale mirror cell pushed without a history event never clobbers the hub'
   expect(row(db, "groups", "g2")).toMatchObject({ name: "Two", item_ids: null, updated_at: at(6) });
 });
 
+test("a writer that sends no history for a row claims its paired cell in full", async () => {
+  const db = hub();
+  await accepted(db, "items", [{ id: "i1", group_ids: list(["g1"]), updated_at: at(1) }]);
+  // an API client carries no events: its cell is the value it means
+  await accepted(db, "items", [{ id: "i1", group_ids: list(["g2"]), updated_at: at(2) }]);
+  expect(ids(db, "items", "i1", "group_ids")).toEqual(["g2"]);
+  expect([ids(db, "groups", "g1", "item_ids"), ids(db, "groups", "g2", "item_ids")]).toEqual([[], ["i1"]]);
+  // an older revision of it changes nothing
+  await accepted(db, "items", [{ id: "i1", group_ids: list(["g3"]), updated_at: at(1) }]);
+  expect(ids(db, "items", "i1", "group_ids")).toEqual(["g2"]);
+});
+
 test("two replicas that each add a link while offline both keep it", async () => {
   const db = hub();
   await accepted(db, "items", [{ id: "i1", name: "One", group_ids: list(["g1"]), updated_at: at(1) }]);

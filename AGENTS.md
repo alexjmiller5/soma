@@ -1593,8 +1593,10 @@ restoring a row changes no link.
   event is applied as a delta (ids it added and removed) on the hub's current
   value, including when the pushed revision is stale, in which case only the
   paired cells are written at the stored revision plus one millisecond. A cell
-  without such an event on a stored row keeps the hub's value. A new row claims
-  its cell in full. Added ids that name no row yet are dropped and arrive with
+  without such an event keeps the hub's value when the push carries any event
+  for that row. A row pushed with no events comes from a writer that keeps no
+  history: its paired cell is a claim in full under the row's revision. A new
+  row claims its cell in full. Added ids that name no row yet are dropped and arrive with
   that row's own push, so new rows that name each other land in either table
   order. Whenever the stored result differs from what the writer pushed, the
   row's `updated_at` moves one millisecond past it so the writer's next pull

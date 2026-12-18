@@ -17,9 +17,11 @@ const mirrorOf = async (view, p) => (await propertiesFor(view, p.ref_table)).fin
 // keeps each event it applies, so an unseen event is exactly one edit: it is
 // applied as a delta (what it added and removed) on top of the hub's value,
 // whatever the row's revision, so links added on two offline devices both
-// survive. A cell with no unseen event on a stored row keeps the hub's value:
-// it is an echo of a mirror the replica wrote locally, or of a stale pull. A
-// new row claims its cell in full. Ids naming no row yet are left for that
+// survive. A cell with no unseen event on a row the push does carry events
+// for keeps the hub's value: it is an echo of a mirror the replica wrote
+// locally, or of a stale pull. A row pushed with no events at all comes from
+// a writer that keeps no history (an API client): its cell is a claim in
+// full, under the row's revision. A new row claims its cell in full. Ids naming no row yet are left for that
 // row's own arrival, which mirrors them back.
 export async function claimPaired(view, table, rows, originals, history) {
   if (!rows.length) return rows;
@@ -39,6 +41,7 @@ export async function claimPaired(view, table, rows, originals, history) {
     for (const e of results) seen.add(e.id);
   }
   const fresh = events.filter(e => !seen.has(e.id));
+  const replica = new Set(history.filter(e => e && e.tbl === table).map(e => e.row_id));
   const known = new Map();
   for (const p of sides) {
     const named = new Set([
@@ -76,7 +79,9 @@ export async function claimPaired(view, table, rows, originals, history) {
           ids = [...ids.filter(id => !before.includes(id) || after.includes(id)), ...added];
         }
       }
-      const has = Object.hasOwn(pushed, c), agrees = has && sameIds(linkIds(p, pushed[c]), ids);
+      const has = Object.hasOwn(pushed, c);
+      if (has && !replica.has(row.id) && row.updated_at > live.updated_at) ids = present(p, linkIds(p, pushed[c]));
+      const agrees = has && sameIds(linkIds(p, pushed[c]), ids);
       delete row[c];
       if (!sameIds(ids, held)) claims[c] = agrees ? pushed[c] : cellValue(p, ids);
       if (has && !agrees) diverged = true;
