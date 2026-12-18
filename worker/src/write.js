@@ -6,6 +6,8 @@ import { literal, qident, validatePush } from './validate.js';
 import {assertPublicSql} from './governance-isolation.js';
 import { markChanged } from './changes.js';
 import { supportedRuleSql } from '../../core/src/rule-sql.ts';
+import { paired } from '../../core/src/inverse.ts';
+import { claimPaired, mirrorPlan } from './inverse.js';
 
 const quoteColumn = (v) => '"' + v.replaceAll('"', '""') + '"';
 const JSON_BYTES = 256 * 1024;
@@ -44,8 +46,7 @@ function jsonChunks(rows) {
   return chunks;
 }
 
-export function checkedReads(db) {
-  const reads = new Map();
+export function checkedReads(db, reads = new Map()) {
   return {
     reads,
     prepare(sql) {
@@ -319,14 +320,16 @@ function prepareHistoryAudit(db, records) {
 
 // Every participating read guard runs before the plan setup and mutations.
 export async function commitChecked(db, reads, table, rules, statements, now, history = null, expected = [], props = [], transitions = [], probe = false, syncAudit = null) {
+  // Mirrored reference pairs: planned before the guards so its reads are guarded too.
+  const mirror=props.some(paired) ? await mirrorPlan(checkedReads(db,reads),db,table,props,transitions,jsonChunks) : null;
   const guards=readGuards(db,reads);
   const plan=await prepareChecked(db,table,rules,statements,now,history,expected,props,transitions,probe);
   const capture=prepareSyncAudit(db,table,syncAudit?.rows ?? []);
   const importedReceipts=prepareHistoryAudit(db,syncAudit?.history ?? []);
   const offset=guards.length+plan.begin.length+capture.begin.length;
   try {
-    const result = await db.batch([...guards,...plan.begin,...capture.begin,...plan.statements,...capture.end,...plan.end,...importedReceipts]);
-    if (!probe && transitions.length) markChanged([table]);
+    const result = await db.batch([...guards,...plan.begin,...capture.begin,...plan.statements,...capture.end,...plan.end,...(mirror?.statements ?? []),...importedReceipts]);
+    if (!probe && transitions.length) markChanged([table,...(mirror?.tables ?? [])]);
     return result.slice(offset,offset+plan.statements.length);
   }
   catch (e) {
@@ -432,7 +435,10 @@ async function pushAttempt(db, table, rows, upsertSql, stamping, history, probe,
   if (policy) await policy(view,table,true,rows.map(row=>row.id));
   await view.prepare("SELECT name, sql FROM sqlite_master WHERE type IN ('table','trigger') AND name NOT LIKE '_cf_%' AND name NOT GLOB '_life_write_*' ORDER BY name").all();
   const merged = await reconcileEdits(view,table,rows,bases,history);
-  const {accepted,rejected,expected,props,transitions,existing}=await validatePush(view,table,merged.rows,db,insertOnly);
+  // rows/insert never changes a stored row, and a new row claims its cells in full.
+  const claimed = insertOnly ? merged.rows
+    : await claimPaired(view,table,merged.rows,new Map(rows.filter(row=>bases.has(row.id)).map(row=>[row.id,row])),history);
+  const {accepted,rejected,expected,props,transitions,existing}=await validatePush(view,table,claimed,db,insertOnly);
   rejected.push(...merged.rejected);
   if (!accepted.length) return {accepted,rejected,existing};
   const rules=await enforcedRules(view,table);
@@ -472,6 +478,7 @@ async function pushAttempt(db, table, rows, upsertSql, stamping, history, probe,
         rule:retryable?'outbox-capacity':'outbox-event-size',retryable,
         message:retryable?'Change outbox capacity reached; drain pending events and retry.':'Change event exceeds the durable delivery size limit.'}});
     }
+    if (e.inverse) throw Object.assign(e,{accepted,rejected,existing,failure:{col:e.inverse.col,rule:'max_items',message:e.inverse.message}});
     if (!/life_invariant_|life_property_|life_write_conflict|integer overflow/.test(String(e))) throw e;
     const property=/life_property_(\d+)_(ref|options)/.exec(String(e));
     const index=/life_invariant_(\d+)/.exec(String(e));

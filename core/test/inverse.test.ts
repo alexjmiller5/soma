@@ -1,10 +1,16 @@
 import { afterEach, expect, test } from 'bun:test';
 import { writeRow, ValidationError } from '../src/write.ts';
+import { sync as syncCore } from '../src/sync.ts';
+import type { Hub } from '../src/driver.ts';
 import { TestSql, T0, T1 } from './support.ts';
+// @ts-ignore The production Worker is JavaScript, exercised through its real HTTP interface.
+import worker from '../../worker/src/index.js';
+// @ts-ignore Existing D1-compatible SQLite test adapter.
+import { D1Shim } from '../../worker/test/d1shim.js';
 
 const databases: { close(): void }[] = [];
 afterEach(() => { for (const db of databases.splice(0)) db.close(); });
-const sync = 'created_at TEXT, updated_at TEXT, deleted_at TEXT, hub_at TEXT';
+const stamps = 'created_at TEXT, updated_at TEXT, deleted_at TEXT, hub_at TEXT';
 const now = { now: () => new Date(T1), origin: 'test-device' };
 const stamp = (name: string) => `CREATE TRIGGER ${name}_updated_at AFTER UPDATE ON ${name} FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at BEGIN UPDATE ${name} SET updated_at = (strftime('%Y-%m-%dT%H:%M:%fZ','now')) WHERE rowid = NEW.rowid; END`;
 
@@ -12,14 +18,14 @@ async function local() {
   const db = new TestSql();
   databases.push(db.db);
   for (const ddl of [
-    `CREATE TABLE groups (id TEXT PRIMARY KEY, name TEXT, item_ids TEXT, task_ids TEXT, ${sync})`,
-    `CREATE TABLE items (id TEXT PRIMARY KEY, name TEXT, group_ids TEXT, plain_ids TEXT, ${sync})`,
-    `CREATE TABLE tasks (id TEXT PRIMARY KEY, group_id TEXT, ${sync})`,
-    `CREATE TABLE nodes (id TEXT PRIMARY KEY, up TEXT, down TEXT, ${sync})`,
+    `CREATE TABLE groups (id TEXT PRIMARY KEY, name TEXT, item_ids TEXT, task_ids TEXT, ${stamps})`,
+    `CREATE TABLE items (id TEXT PRIMARY KEY, name TEXT, group_ids TEXT, plain_ids TEXT, ${stamps})`,
+    `CREATE TABLE tasks (id TEXT PRIMARY KEY, group_id TEXT, ${stamps})`,
+    `CREATE TABLE nodes (id TEXT PRIMARY KEY, up TEXT, down TEXT, ${stamps})`,
     stamp('groups'), stamp('items'), stamp('tasks'), stamp('nodes'),
-    `CREATE TABLE catalog_properties (id TEXT PRIMARY KEY, tbl TEXT, col TEXT, type TEXT, required INTEGER, sort INTEGER, options TEXT, inputs TEXT, default_value TEXT, options_sql TEXT, max_items INTEGER, ref_table TEXT, inverse TEXT, derived_by TEXT, immutable INTEGER, deprecated INTEGER, ${sync})`,
-    `CREATE TABLE catalog_rules (id TEXT PRIMARY KEY, tbl TEXT, col TEXT, kind TEXT, enforce INTEGER, sql TEXT, text TEXT, ${sync})`,
-    `CREATE TABLE history (id TEXT PRIMARY KEY, tbl TEXT, row_id TEXT, col TEXT, old TEXT, new TEXT, origin TEXT, ${sync})`,
+    `CREATE TABLE catalog_properties (id TEXT PRIMARY KEY, tbl TEXT, col TEXT, type TEXT, required INTEGER, sort INTEGER, options TEXT, inputs TEXT, default_value TEXT, options_sql TEXT, max_items INTEGER, ref_table TEXT, inverse TEXT, derived_by TEXT, immutable INTEGER, deprecated INTEGER, ${stamps})`,
+    `CREATE TABLE catalog_rules (id TEXT PRIMARY KEY, tbl TEXT, col TEXT, kind TEXT, enforce INTEGER, sql TEXT, text TEXT, ${stamps})`,
+    `CREATE TABLE history (id TEXT PRIMARY KEY, tbl TEXT, row_id TEXT, col TEXT, old TEXT, new TEXT, origin TEXT, ${stamps})`,
   ]) await db.run(ddl);
   const property = (tbl: string, col: string, type: string, ref: string | null = null, inverse: string | null = null) =>
     db.run('INSERT INTO catalog_properties(id,tbl,col,type,ref_table,inverse) VALUES (?,?,?,?,?,?)', [`${tbl}.${col}`, tbl, col, type, ref, inverse]);
@@ -129,4 +135,73 @@ test('unpaired and half-declared reference columns are left alone', async () => 
   await db.run("UPDATE catalog_properties SET inverse=NULL WHERE id='groups.item_ids'");
   await writeRow(db, 'items', { id: 'i1', group_ids: ['g1'] }, now);
   expect(await db.all('SELECT id FROM groups WHERE item_ids IS NOT NULL OR updated_at<>?', [T0])).toEqual([]);
+});
+
+// Real replicas against the real hub: the edited row is pushed with its event,
+// the engine-written row never is, and the hub's mirror comes back by pull.
+async function fleet() {
+  const remote = new D1Shim();
+  databases.push(remote.db);
+  const source = await local();
+  remote.db.exec('CREATE TABLE _schema_log (id INTEGER PRIMARY KEY, applied_at TEXT, ddl TEXT)');
+  for (const { sql } of await source.all("SELECT sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND name NOT LIKE '\\_%' ESCAPE '\\' ORDER BY rowid")) {
+    remote.db.exec(String(sql));
+    remote.db.query('INSERT INTO _schema_log(applied_at,ddl) VALUES (?,?)').run(T0, String(sql));
+  }
+  for (const table of ['catalog_properties', 'groups']) {
+    for (const row of await source.all(`SELECT * FROM ${table}`)) {
+      const keys = Object.keys(row);
+      remote.db.query(`INSERT INTO ${table}(${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')})`)
+        .run(...keys.map(k => (k === 'hub_at' || k === 'updated_at' || k === 'created_at' ? T0 : row[k]) as string | null));
+    }
+  }
+  const requests: { route: string; body: any }[] = [];
+  const hub: Hub = { endpoint: 'https://hub.test', async post(route, body) {
+    requests.push({ route, body });
+    const response = await worker.fetch(new Request('https://hub.test' + route, {
+      method: 'POST', headers: { Authorization: 'Bearer fixture', 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    }), { DB: remote, HUB_TOKEN: 'fixture' }, { waitUntil() {} });
+    if (!response.ok) throw new Error(`hub HTTP ${response.status}`);
+    return { data: await response.json(), date: new Date().toUTCString() };
+  } };
+  const replica = async () => { const db = new TestSql(); databases.push(db.db); await syncCore(db, hub); return db; };
+  return { remote, hub, requests, replica };
+}
+const soon = (ms: number) => ({ now: () => new Date(Date.now() + ms), origin: 'replica' });
+
+test('sync pushes the edited row only, and the hub mirror reaches every replica', async () => {
+  const { remote, hub, requests, replica } = await fleet();
+  const one = await replica(), two = await replica();
+  await writeRow(one, 'items', { group_ids: ['g1'] }, { ...soon(0), id: () => 'i1' });
+  expect(await cell(one, 'groups', 'g1', 'item_ids')).toEqual(['i1']);
+  requests.length = 0;
+  expect((await syncCore(one, hub)).rejected).toEqual([]);
+  const pushed = requests.filter(r => r.route === '/v1/rows/push' && r.body.table !== 'history').map(r => [r.body.table, r.body.rows.map((row: any) => row.id)]);
+  expect(pushed).toEqual([['items', ['i1']]]);
+  expect(remote.db.query("SELECT item_ids,updated_at FROM groups WHERE id='g1'").get()).toEqual({ item_ids: '["i1"]', updated_at: '2026-01-01T00:00:00.001Z' });
+  await syncCore(two, hub);
+  expect(await cell(two, 'groups', 'g1', 'item_ids')).toEqual(['i1']);
+  await syncCore(one, hub);
+  expect(await one.all("SELECT item_ids,updated_at FROM groups WHERE id='g1'")).toEqual([{ item_ids: '["i1"]', updated_at: '2026-01-01T00:00:00.001Z' }]);
+  expect(await one.all('SELECT * FROM _core_pending')).toEqual([]);
+});
+
+test('links added on two offline replicas both survive and both replicas converge', async () => {
+  const { remote, hub, replica } = await fleet();
+  const one = await replica();
+  await writeRow(one, 'items', { group_ids: ['g1'] }, { ...soon(0), id: () => 'i1' });
+  await syncCore(one, hub);
+  const two = await replica();
+  await writeRow(one, 'items', { id: 'i1', group_ids: ['g1', 'g2'] }, soon(50));
+  await writeRow(two, 'items', { id: 'i1', group_ids: ['g1', 'g3'] }, soon(20));
+  // the second device also drops a link the first one keeps
+  await writeRow(two, 'items', { id: 'i1', group_ids: ['g3'] }, soon(30));
+  expect((await syncCore(one, hub)).rejected).toEqual([]);
+  expect((await syncCore(two, hub)).rejected).toEqual([]);
+  expect(JSON.parse(String((remote.db.query("SELECT group_ids FROM items WHERE id='i1'").get() as any).group_ids))).toEqual(['g2', 'g3']);
+  for (const db of [one, two, one, two]) await syncCore(db, hub);
+  const state = async (db: TestSql) => [await db.all('SELECT id,group_ids,updated_at FROM items'), await db.all('SELECT id,item_ids,updated_at FROM groups ORDER BY id')];
+  expect(await state(one)).toEqual(await state(two));
+  expect((await state(one))[1]!.map(g => g.item_ids)).toEqual(['[]', '["i1"]', '["i1"]']);
+  expect(remote.db.query('SELECT id,item_ids FROM groups ORDER BY id').all().map((g: any) => g.item_ids)).toEqual(['[]', '["i1"]', '["i1"]']);
 });

@@ -95,7 +95,7 @@ export async function commitPreparedPatch(plan,{before=[],after=[],probe=false}=
   } catch (error) {
     const message=String(error);
     if (/life_write_conflict|integer overflow/.test(message)) return reply('revision_conflict',409);
-    if (/life_invariant_|life_property_/.test(message)) return reply('validation_failed',422);
+    if (/life_invariant_|life_property_|life_inverse_max/.test(message)) return reply('validation_failed',422);
     if (/life_outbox_capacity|life_write_budget/.test(message)) return reply('write_capacity',503);
     if (/life_outbox_event_size/.test(message)) return reply('event_too_large',422);
     throw error;
