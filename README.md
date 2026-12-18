@@ -53,6 +53,7 @@ soma sql "SELECT * FROM people"            # results as JSON
 soma sql "ALTER TABLE people ADD COLUMN likes TEXT"
 soma table rename people humans            # the ONLY way to rename a table
 soma property rename humans.likes interests # the ONLY way to rename a column
+soma property pair tasks.project projects.tasks # store each link on both rows
 soma sql "SELECT * FROM history WHERE tbl = 'humans' ORDER BY created_at"
 soma export > backup.sql                   # portable dump, no cloud involved
 ```
@@ -401,6 +402,22 @@ it is a complete backup. Never put the data dir inside a file-sync folder
   <table>.<column>` refuses trashing a row while a live row links to it
   through that column (`--off` lifts it); `soma check` lists references
   whose target is trashed or missing.
+- **Reference pairs store a link on both rows.** `soma property pair X.a Y.b
+  [--type ref|multi_ref] [--description TEXT]` pairs a reference column with
+  one on the table it points at, creating `Y.b` (a `multi_ref` unless
+  `--type` says otherwise) when it does not exist and filling it from `X.a`.
+  From then on every writer keeps the two in step: adding `y` to `x.a` adds
+  `x` to `y.b`, removing it removes it, and either side can be edited. A side
+  that holds one row (`ref`, or a list with `max_items` 1) moves: the row that
+  held it before loses the link. A list that is already at its `max_items`
+  rejects the write. A table can pair two of its own columns (parent and
+  children). The hub is the authority: it applies each edit as the links it
+  added and removed, so links added on two offline devices both survive, and
+  it sends the other row to every replica. `soma check` reports a pair whose
+  sides disagree (rule `inverse`); `soma property pair X.a Y.b --rebuild`
+  rebuilds `Y.b` from `X.a`, and `soma property unpair X.a` stops mirroring
+  and keeps the data. A client that edits a paired cell of an existing row
+  through the row API uses `rows/patch`.
 - **`history`** records every edit to every cataloged table, one row per
   changed cell (`tbl`, `row_id`, `col`, `old`, `new`, `origin` = hostname,
   `created_at` = when), in the same transaction as the edit. Updates only:

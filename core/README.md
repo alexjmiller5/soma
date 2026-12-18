@@ -60,6 +60,14 @@ source imports no platform modules. Inject a `SqlDriver` and a `Hub`.
   table, row and revision. Repeated edits coalesce into one pending row.
   An accepted sync receipt clears only markers at or below its submitted
   revision; newer concurrent edits, rejections and lost receipts stay pending.
+- Mirrored reference pairs: a property may carry `inverse`, the column of its
+  `ref_table` that stores the same link from the other row. When `writeRow`
+  changes such a cell it updates the rows it names in the same transaction
+  (`src/inverse.ts`): a list appends, a single holder is replaced and its
+  previous holder loses the link, and a full list rejects the write with rule
+  `max_items`. Those rows get no history event, revision or pending marker, so
+  only the edited row is pushed; the hub mirrors it and the other rows return
+  by pull. A row the write itself links back to is returned as stored.
 - `syncStatus(driver)` returns `{ lastSuccessfulSync, pendingUiEdits, rejected, skippedTables, skippedDetails }`
   from local durable state. The timestamp is the last completed core round's
   checkpoint, or `null`; rejected rows do not hold it back. Counts are pending UI-written rows and rows in the

@@ -144,6 +144,10 @@ reads never provision either store or rewrite saved definitions.
   `target_table`, and `target_row`. A live source wins. A redirect must
   point directly to a live target, and conflicting destinations fail closed.
   Hosts re-read the returned destination through their usual navigation guards.
+- `core/src/inverse.ts` is the one mirrored-reference rule the JavaScript writers
+  share (`mirrorChange` over a small cell store): `core/src/write.ts` applies it
+  to the local replica, `worker/src/inverse.js` on the hub. `catalog._mirror` is
+  its Python image. See "Mirrored reference pairs".
 - `core/src/references.ts` owns incoming catalog relations. `referenceSources`
   lists metadata without scanning data; `referencedBy` reads one bounded local
   group (20 default, 100 maximum). Identity comparisons use the target primary
@@ -1547,6 +1551,70 @@ online reads, scheduled and push-triggered lookups, and `soma check`'s missing
 or stale proof reporting. Configure it with `soma property set TABLE.COLUMN
 --derive-when FLAG`. Existing unscoped properties keep their full-table behavior.
 The hub's endpoint restrictions also apply to online-only lookups.
+
+## Mirrored reference pairs
+
+`catalog_properties.inverse` pairs two reference columns: `X.a` has
+`ref_table = Y, inverse = b` and `Y.b` has `ref_table = X, inverse = a`. Both are
+ordinary `ref`/`multi_ref` columns, either may be edited, and a table may pair
+two of its own columns. A pair is active only while both properties are live and
+point straight back at each other; anything else behaves as unpaired and
+`soma check` reports it. The invariant: for a live row `x`, `y` is in `x.a`
+exactly when `x` is in `y.b`. Ids naming no row are not mirrored, and trashing or
+restoring a row changes no link.
+
+- **Setter.** `soma property pair X.a Y.b [--type ref|multi_ref] [--description]`
+  (`catalog.pair`) requires `X.a` to reference `Y`, adds `Y.b` when absent (logged
+  `ALTER TABLE ... ADD COLUMN ... TEXT`, cataloged `multi_ref` by default with a
+  generated description), then in one transaction sets `inverse` on both and
+  rebuilds `Y.b` from the live rows of `X.a`. Kept ids keep their order and new
+  ones append. A rebuilt cell is a claim: it bumps its row and writes a `history`
+  event (without row validation), which is what carries it to the hub. Running
+  it again, or `--rebuild`, repairs a pair. `soma property unpair X.a` clears
+  both `inverse` fields and leaves the data. `core/src/catalog-edit.ts` does not
+  accept `inverse`: pairing needs the rebuild.
+- **Rule** (`mirrorChange`, `catalog._mirror`). When a paired cell of row `x`
+  changes, each removed id loses `x` on its row and each added id gains it. A
+  `multi_ref` counterpart appends. A counterpart that holds one target (`ref`, or
+  `max_items = 1`) is replaced and its previous holder loses the link. A
+  `multi_ref` counterpart already at `max_items > 1` rejects the write with rule
+  `max_items` on the edited cell. One pass, never recursive.
+- **Local writers.** The Python write path runs the rule after the caller's
+  statements, over the `temp._before_<t>` diff, and the core writer after its
+  history insert. Their counterpart writes are engine writes: no `history` row,
+  no validation, the row keeps its `updated_at` (the cell is written with a
+  different stamp so the timestamp trigger stays quiet, then the stored stamp is
+  put back), and no `_sync_dirty` receipt or `_core_pending` marker is added. So
+  a row only the engine touched is never pushed. A counterpart row pushed for
+  its own edit carries the cell, which the hub does not take as a claim.
+- **Hub** (`worker/src/inverse.js`), the authority. `claimPaired` runs in
+  `pushAttempt` after `reconcileEdits`: a pushed paired cell is a claim only
+  through an attached `history` event the hub has not stored yet. Each such
+  event is applied as a delta (ids it added and removed) on the hub's current
+  value, including when the pushed revision is stale, in which case only the
+  paired cells are written at the stored revision plus one millisecond. A cell
+  without such an event on a stored row keeps the hub's value. A new row claims
+  its cell in full. Added ids that name no row yet are dropped and arrive with
+  that row's own push, so new rows that name each other land in either table
+  order. Whenever the stored result differs from what the writer pushed, the
+  row's `updated_at` moves one millisecond past it so the writer's next pull
+  replaces its copy. `rows/insert` is not rewritten. `mirrorPlan` runs in
+  `commitChecked` for every transition that carries a before and after (push,
+  insert, patch): it reads counterpart rows through the write's guarded reads
+  and appends one `UPDATE ... FROM json_each` per table and column set after
+  the write's helper triggers are dropped, so the counterpart writes add no
+  history, need no approval and need no grant on the other table. Each is
+  stamped `updated_at` = stored plus one millisecond and a fresh `hub_at`. A
+  full counterpart list throws `life_inverse_max`, which isolates and rejects
+  that row (`max_items`); `rows/patch` answers 422. Writers that bypass
+  `commitChecked` (creation, intake, changesets, derivations) and `LocalHub` do
+  not mirror.
+- **check, rename, doc.** `catalog.unmirrored` reports rule `inverse` for a live
+  row naming a row that does not name it back, and for a half-declared pair.
+  Column and table renames keep `inverse` and `ref_table` in step. `soma doc`
+  shows `mirrors Y.b`.
+- A non-replica API client that updates a paired cell of an existing row must
+  use `rows/patch` or attach a history event: `rows/push` alone is an echo.
 
 ## Read-only transition dates
 
