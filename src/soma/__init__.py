@@ -2006,6 +2006,20 @@ def main(argv: list[str] | None = None) -> int:
     )
     pr_rename.add_argument("ref")
     pr_rename.add_argument("new")
+    pr_pair = pr_sub.add_parser(
+        "pair",
+        help="store each link on both rows: <table>.<column> <other>.<column>; "
+        "creates the second column if absent and rebuilds it from the first",
+    )
+    pr_pair.add_argument("ref")
+    pr_pair.add_argument("other")
+    pr_pair.add_argument("--type", choices=catalog.REFERENCES, help="for a new second column")
+    pr_pair.add_argument("--description", help="for a new second column")
+    pr_pair.add_argument(
+        "--rebuild", action="store_true", help="repair an existing pair (pairing again does too)"
+    )
+    pr_unpair = pr_sub.add_parser("unpair", help="stop mirroring a pair; both columns keep data")
+    pr_unpair.add_argument("ref")
     p_rule = sub.add_parser("rule", help="catalog rules (invariant, doctrine, audit)")
     ru_sub = p_rule.add_subparsers(dest="rule_command", required=True)
     ru_set = ru_sub.add_parser("set", help="upsert a rule by id")
@@ -2289,6 +2303,17 @@ def _dispatch(args: argparse.Namespace, path: Path) -> int:
             tbl, col = args.ref.split(".", 1)
             rename_column(path, tbl, col, args.new)
             print(f"renamed {args.ref} -> {tbl}.{args.new}")
+        elif args.property_command == "pair":
+            out = catalog.pair(
+                path,
+                *args.ref.split(".", 1),
+                *args.other.split(".", 1),
+                type=args.type,
+                description=args.description,
+            )
+            print(json.dumps(out, indent=2))
+        elif args.property_command == "unpair":
+            print(json.dumps(catalog.unpair(path, *args.ref.split(".", 1)), indent=2))
         else:
             tbl, col = args.ref.split(".", 1)
             catalog.rm_property(path, tbl, col)

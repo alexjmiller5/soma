@@ -41,6 +41,8 @@ CATALOG_TABLES = {
         "max_items:integer",
         "pattern:text",
         "ref_table:text",
+        # the column of `ref_table` that mirrors this one (a reference pair)
+        "inverse:text",
         "derived_by:text",
         "derive_when:text",
         "inputs:text",
@@ -424,6 +426,11 @@ def set_property(path: Path, tbl: str, col: str, **fields) -> dict:
         raise ValueError(
             "a derived column cannot be required: it is filled by the hub after the row lands"
         )
+    if fields.get("inverse"):
+        with _pkg().connect(path) as conn:
+            stored = next((p for p in properties(conn, tbl) if p["col"] == col), {})
+        if fields.get("ref_table", stored.get("ref_table")) == tbl and fields["inverse"] == col:
+            raise ValueError("a column cannot be its own inverse")
     if "derive_when" in fields:
         gate = fields["derive_when"] or None
         fields["derive_when"] = gate
@@ -923,7 +930,9 @@ def write(path: Path, fn, *, ddl: bool = False, statement: str | None = None):
             finally:
                 if targets is not None:
                     conn.set_authorizer(None)
+            mirrored = _mirror(conn, marks)
             violations, changes = _validate_changed(conn, marks, t0)
+            violations = mirrored + violations
             if ddl:
                 for rid in compile_all(conn):
                     violations.append(
@@ -1012,6 +1021,290 @@ def _validate_changed(conn, marks, t0) -> tuple[list[Violation], list[tuple]]:
             for h in hits:
                 out.append(Violation(t, h.get("id"), rule.get("col"), rule["id"], rule["text"]))
     return out, changes
+
+
+# --- mirrored reference pairs --------------------------------------------------
+# `X.a` (ref_table Y, inverse b) and `Y.b` (ref_table X, inverse a) store one
+# link on both rows. The write path below keeps them in step; core/src/write.ts
+# and worker/src/inverse.js are the same rules for the other writers.
+
+REFERENCES = ("ref", "multi_ref")
+
+
+def _single(p: dict) -> bool:
+    """Does this side hold one target at most?"""
+    return p.get("type") == "ref" or p.get("max_items") == 1
+
+
+def _ids(p: dict, value) -> list:
+    if value is None or value == "":
+        return []
+    return [value] if p.get("type") == "ref" else list(_as_list(value) or [])
+
+
+def _cell_value(p: dict, ids: list):
+    """Stored form shared by every writer: a scalar, or compact JSON."""
+    if p.get("type") == "ref":
+        return ids[-1] if ids else None
+    return json.dumps(ids, separators=(",", ":"), ensure_ascii=False)
+
+
+def _pairs(conn) -> dict:
+    """Every live paired property by (table, column); empty in an estate without pairs."""
+    try:
+        rows = conn.execute(
+            "SELECT * FROM catalog_properties WHERE inverse IS NOT NULL AND deleted_at IS NULL"
+        ).fetchall()
+    except sqlite3.OperationalError:  # no catalog, or one from before pairs
+        return {}
+    return {(r["tbl"], r["col"]): dict(r) for r in rows}
+
+
+def _partner(pairs: dict, p: dict) -> dict | None:
+    q = pairs.get((p["ref_table"], p["inverse"]))
+    ok = (
+        q
+        and p.get("type") in REFERENCES
+        and q.get("type") in REFERENCES
+        and q["ref_table"] == p["tbl"]
+        and q["inverse"] == p["col"]
+        and q is not p
+    )
+    return q if ok else None
+
+
+def _engine_write(conn, p: dict, row_id, ids: list) -> None:
+    """Set one mirrored cell as the engine: no revision, dirty receipt, validation or
+    history. The hub computes the same cell from the edited side and sends it back."""
+    tbl, col = p["tbl"], p["col"]
+    value = _cell_value(p, ids)
+    stamp = conn.execute(f"SELECT updated_at FROM {qi(tbl)} WHERE id = ?", (row_id,)).fetchone()[0]
+    dirty = conn.execute(
+        "SELECT 1 FROM _sync_dirty WHERE tbl = ? AND row_id = ?", (tbl, row_id)
+    ).fetchone()
+    # A changed stamp keeps the updated_at trigger quiet; the stored one then returns.
+    conn.execute(
+        f"UPDATE {qi(tbl)} SET {qi(col)} = ?, updated_at = ? WHERE id = ?",
+        (value, "" if stamp else " ", row_id),
+    )
+    conn.execute(f"UPDATE {qi(tbl)} SET updated_at = ? WHERE id = ?", (stamp, row_id))
+    if not dirty:
+        conn.execute("DELETE FROM _sync_dirty WHERE tbl = ? AND row_id = ?", (tbl, row_id))
+    if _table_exists_temp(conn, f"_before_{tbl}"):
+        conn.execute(
+            f"UPDATE temp.{qi(f'_before_{tbl}')} SET {qi(col)} = ? WHERE id = ?", (value, row_id)
+        )
+
+
+def _mirror(conn, marks) -> list[Violation]:
+    """Carry this transaction's changes to paired cells onto the rows they name."""
+    pairs = _pairs(conn)
+    changed = []
+    for (tbl, col), p in pairs.items():
+        q = _partner(pairs, p)
+        if not q or tbl not in marks or not _table_exists(conn, tbl):
+            continue
+        try:
+            rows = conn.execute(
+                f"SELECT a.id, b.{qi(col)} AS old, a.{qi(col)} AS new FROM {qi(tbl)} a "
+                f"LEFT JOIN temp.{qi(f'_before_{tbl}')} b ON b.id = a.id "
+                f"WHERE a.{qi(col)} IS NOT b.{qi(col)} ORDER BY a.rowid"
+            ).fetchall()
+        except sqlite3.OperationalError:
+            continue  # this transaction's DDL added or renamed the column
+        changed += [(p, q, r["id"], _ids(p, r["old"]), _ids(p, r["new"])) for r in rows]
+
+    def cell(p, row_id):
+        try:
+            row = conn.execute(
+                f"SELECT {qi(p['col'])} FROM {qi(p['tbl'])} WHERE id = ?", (row_id,)
+            ).fetchone()
+        except sqlite3.OperationalError:
+            return None
+        return None if row is None else _ids(p, row[0])  # None: no such row, not mirrored
+
+    out = []
+    for p, q, x, old, new in changed:
+        for y in old:
+            held = None if y in new else cell(q, y)
+            if held and x in held:
+                _engine_write(conn, q, y, [i for i in held if i != x])
+        for y in new:
+            held = None if y in old else cell(q, y)
+            if held is None or x in held:
+                continue
+            if _single(q):
+                for previous in held:  # the row that held y until now lets go
+                    theirs = cell(p, previous)
+                    if theirs and y in theirs:
+                        _engine_write(conn, p, previous, [i for i in theirs if i != y])
+                _engine_write(conn, q, y, [x])
+            elif q.get("max_items") and len(held) >= q["max_items"]:
+                out.append(
+                    Violation(
+                        p["tbl"],
+                        x,
+                        p["col"],
+                        "max_items",
+                        f"{q['tbl']}.{q['col']} of {y} allows at most {q['max_items']}.",
+                    )
+                )
+            else:
+                _engine_write(conn, q, y, [*held, x])
+    return out
+
+
+def _rebuild(conn, a: dict, b: dict) -> int:
+    """Make `b` say exactly what the live rows of `a` say. Each changed cell is a
+    claim: it leaves a history event, which is what carries it to the hub."""
+    want: dict = {}
+    for r in conn.execute(
+        f"SELECT id, {qi(a['col'])} AS v FROM {qi(a['tbl'])} WHERE deleted_at IS NULL ORDER BY rowid"
+    ).fetchall():
+        for y in _ids(a, r["v"]):
+            want.setdefault(y, []).append(r["id"])
+    tbl, col, changed = b["tbl"], b["col"], 0
+    for r in conn.execute(f"SELECT id, {qi(col)} AS v FROM {qi(tbl)}").fetchall():
+        held, target = _ids(b, r["v"]), want.get(r["id"], [])
+        ids = [i for i in held if i in target] + [i for i in target if i not in held]
+        if ids == held:
+            continue
+        limit = 1 if _single(b) else b.get("max_items")
+        if limit and len(ids) > limit:
+            raise ValueError(
+                f"{tbl}.{col} holds at most {limit}, but {len(ids)} {a['tbl']} rows link {r['id']}"
+            )
+        value = _cell_value(b, ids)
+        conn.execute(f"UPDATE {qi(tbl)} SET {qi(col)} = ? WHERE id = ?", (value, r["id"]))
+        # Engine data, not a row edit: keep it out of this write's validation diff.
+        conn.execute(
+            f"UPDATE temp.{qi(f'_before_{tbl}')} SET {qi(col)} = ?, updated_at = "
+            f"(SELECT updated_at FROM {qi(tbl)} WHERE id = ?) WHERE id = ?",
+            (value, r["id"], r["id"]),
+        )
+        conn.execute(
+            "INSERT INTO history (tbl, row_id, col, old, new, origin) VALUES (?, ?, ?, ?, ?, ?)",
+            (tbl, r["id"], col, r["v"], value, ORIGIN),
+        )
+        changed += 1
+    return changed
+
+
+def pair(
+    path: Path,
+    tbl: str,
+    col: str,
+    other_tbl: str,
+    other_col: str,
+    *,
+    type: str | None = None,
+    description: str | None = None,
+) -> dict:
+    """Pair `tbl.col` with `other_tbl.other_col` and rebuild the second from the
+    first. Creates the second column when it does not exist; running it again
+    on a pair repairs it."""
+    pkg = _pkg()
+    ensure_catalog(path)
+    if type is not None and type not in REFERENCES:
+        raise ValueError("--type is ref or multi_ref")
+    if (tbl, col) == (other_tbl, other_col):
+        raise ValueError("a column cannot be its own inverse")
+    with pkg.connect(path) as conn:
+        a = next((p for p in properties(conn, tbl) if p["col"] == col), None)
+        b = next((p for p in properties(conn, other_tbl) if p["col"] == other_col), None)
+        physical = _table_exists(conn, other_tbl) and other_col in physical_columns(conn, other_tbl)
+    if not a or a.get("type") not in REFERENCES or not a.get("ref_table"):
+        raise ValueError(f"{tbl}.{col} is not a reference column")
+    if a["ref_table"] != other_tbl:
+        raise ValueError(f"{tbl}.{col} references {a['ref_table']}, not {other_tbl}")
+    if b and (b.get("type") not in REFERENCES or b.get("ref_table") != tbl):
+        raise ValueError(f"{other_tbl}.{other_col} is not a reference to {tbl}")
+    if b and type and b["type"] != type:
+        raise ValueError(f"{other_tbl}.{other_col} is already a {b['type']} column")
+    for p, mate in ((a, other_col), (b or {}, col)):
+        if p.get("inverse") and p["inverse"] != mate:
+            raise ValueError(f"{p['tbl']}.{p['col']} is already paired with {p['inverse']}")
+    if not physical:
+        pkg.execute_sql(path, f"ALTER TABLE {qi(other_tbl)} ADD COLUMN {qi(other_col)} TEXT")
+    if not b:
+        set_property(
+            path,
+            other_tbl,
+            other_col,
+            type=type or "multi_ref",
+            ref_table=tbl,
+            description=description
+            or f"The {tbl} rows whose {col} names this row. Soma keeps both sides in step.",
+        )
+
+    def run(conn):
+        _upsert_in(conn, "catalog_properties", f"{tbl}.{col}", {"inverse": other_col})
+        _upsert_in(conn, "catalog_properties", f"{other_tbl}.{other_col}", {"inverse": col})
+        pairs = _pairs(conn)
+        return _rebuild(conn, pairs[(tbl, col)], pairs[(other_tbl, other_col)])
+
+    rebuilt = write(path, run)
+    return {"pair": [f"{tbl}.{col}", f"{other_tbl}.{other_col}"], "rebuilt": rebuilt}
+
+
+def unpair(path: Path, tbl: str, col: str) -> dict:
+    """Stop mirroring a pair. Both columns keep their data."""
+    ensure_catalog(path)
+    with _pkg().connect(path) as conn:
+        a = next((p for p in properties(conn, tbl) if p["col"] == col), None)
+        mate = a and a.get("inverse") and (a["ref_table"], a["inverse"])
+        other = mate and next((p for p in properties(conn, mate[0]) if p["col"] == mate[1]), None)
+    if not mate:
+        raise ValueError(f"{tbl}.{col} is not paired")
+
+    def run(conn):
+        _upsert_in(conn, "catalog_properties", f"{tbl}.{col}", {"inverse": None})
+        if other and other.get("inverse") == col:
+            _upsert_in(conn, "catalog_properties", other["id"], {"inverse": None})
+
+    write(path, run)
+    return {"unpaired": [f"{tbl}.{col}", f"{mate[0]}.{mate[1]}"]}
+
+
+def _links(p: dict, live: str = "deleted_at IS NULL") -> str:
+    """(src, dst) for every link a reference column holds, on live rows unless told otherwise."""
+    tbl, col = qi(p["tbl"]), qi(p["col"])
+    if p.get("type") == "ref":
+        return (
+            f"SELECT id AS src, {col} AS dst FROM {tbl} "
+            f"WHERE {live} AND {col} IS NOT NULL AND {col} != ''"
+        )
+    return (
+        f"SELECT t.id AS src, j.value AS dst FROM {tbl} t, "
+        f"json_each(CASE WHEN json_valid(t.{col}) AND json_type(t.{col}) = 'array' "
+        f"THEN t.{col} ELSE '[]' END) j WHERE {live}"
+    )
+
+
+def unmirrored(conn) -> list[Violation]:
+    """Pairs whose sides disagree: a live row names a row that does not name it back."""
+    pairs, out = _pairs(conn), []
+    for p in pairs.values():
+        q = _partner(pairs, p)
+        mate = f"{p['ref_table']}.{p['inverse']}"
+        if not q:
+            out.append(
+                Violation(p["tbl"], None, p["col"], "inverse", f"{mate} does not pair back.")
+            )
+            continue
+        try:
+            rows = conn.execute(
+                f"SELECT src, dst FROM ({_links(p)}) WHERE dst IN (SELECT id FROM {qi(q['tbl'])}) "
+                f"EXCEPT SELECT dst, src FROM ({_links(q, '1')})"
+            ).fetchall()
+        except sqlite3.OperationalError as e:
+            out.append(Violation(p["tbl"], None, p["col"], "inverse", f"cannot check {mate}: {e}"))
+            continue
+        out += [
+            Violation(p["tbl"], r["src"], p["col"], "inverse", f"{mate} of {r['dst']} lacks it.")
+            for r in rows
+        ]
+    return out
 
 
 # --- rename -------------------------------------------------------------------
@@ -1275,6 +1568,11 @@ def rename_column_refs(conn, table: str, old: str, new: str) -> None:
                 "UPDATE catalog_properties SET inputs = ? WHERE id = ?",
                 (json.dumps([new if c == old else c for c in inputs]), p["id"]),
             )
+    conn.execute(
+        "UPDATE catalog_properties SET inverse = ? WHERE ref_table = ? AND inverse = ? "
+        "AND deleted_at IS NULL",
+        (new, table, old),
+    )
     conn.execute(
         "UPDATE catalog_tables SET display = ? WHERE id = ? AND display = ?", (new, table, old)
     )
@@ -1656,7 +1954,7 @@ def check(path: Path, as_of: str | None = None) -> list[dict]:
                         rule["text"],
                     )
                 )
-        out += stale(conn) + underived(conn)
+        out += stale(conn) + underived(conn) + unmirrored(conn)
     return [v.as_dict() for v in out]
 
 
@@ -2064,6 +2362,8 @@ def _constraint(p: dict) -> str:
         parts.append(f"matches `{p['pattern']}`")
     if p.get("ref_table"):
         parts.append(f"→ {p['ref_table']}")
+    if p.get("inverse"):
+        parts.append(f"mirrors `{p['ref_table']}.{p['inverse']}`")
     if p.get("derived_by"):
         parts.append(f"derived by `{p['derived_by']}` from {', '.join(p.get('inputs') or [])}")
         if p.get("derive_when"):
