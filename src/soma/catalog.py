@@ -344,7 +344,7 @@ def cataloged_tables(conn: sqlite3.Connection) -> list[str]:
 def _upsert(path: Path, table: str, row_id: str, fields: dict) -> dict:
     """Upsert one catalog row and log it. JSON-encodes list/dict fields."""
     ensure_catalog(path)
-    return write(path, lambda conn: _upsert_in(conn, table, row_id, fields))
+    return write(path, lambda conn: _upsert_in(conn, table, row_id, fields), only={table})
 
 
 def _upsert_in(conn, table: str, row_id: str, fields: dict) -> dict:
@@ -382,7 +382,7 @@ def _soft_delete(path: Path, table: str, row_id: str) -> None:
             (table, row_id),
         )
 
-    write(path, run)
+    write(path, run, only={table})
 
 
 # Option chip colors: the Notion palette names, stored lowercase (core OPTION_COLORS).
@@ -884,9 +884,11 @@ def physical_columns(conn: sqlite3.Connection, table: str) -> set[str]:
     }
 
 
-def write(path: Path, fn, *, ddl: bool = False, statement: str | None = None):
+def write(path: Path, fn, *, ddl: bool = False, statement: str | None = None, only=None):
     """Run fn(conn) in one transaction; validate every changed row in every
-    cataloged table; ROLLBACK and raise ValidationError on any violation."""
+    cataloged table; ROLLBACK and raise ValidationError on any violation.
+    `only` names the tables fn writes, so the rest of the estate is not
+    snapshotted while the write lock is held."""
     pkg = _pkg()
     conn = pkg.connect(path, manual_tx=True)
     try:
@@ -901,6 +903,8 @@ def write(path: Path, fn, *, ddl: bool = False, statement: str | None = None):
                 conn.execute("INSERT INTO _schema_log (ddl) VALUES (?)", (stmt,))
         t0 = conn.execute(f"SELECT {pkg.NOW}").fetchone()[0]
         pkg.changes.track(conn)
+        if only is not None:
+            tables = [t for t in tables if t in only]
         targets = None
         if statement is not None and not ddl:
             targets = _statement_write_tables(conn, statement)
@@ -1243,7 +1247,7 @@ def pair(
         pairs = _pairs(conn)
         return _rebuild(conn, pairs[(tbl, col)], pairs[(other_tbl, other_col)])
 
-    rebuilt = write(path, run)
+    rebuilt = write(path, run, only={tbl, other_tbl, "catalog_properties"})
     return {"pair": [f"{tbl}.{col}", f"{other_tbl}.{other_col}"], "rebuilt": rebuilt}
 
 
@@ -1262,7 +1266,7 @@ def unpair(path: Path, tbl: str, col: str) -> dict:
         if other and other.get("inverse") == col:
             _upsert_in(conn, "catalog_properties", other["id"], {"inverse": None})
 
-    write(path, run)
+    write(path, run, only={"catalog_properties"})
     return {"unpaired": [f"{tbl}.{col}", f"{mate[0]}.{mate[1]}"]}
 
 

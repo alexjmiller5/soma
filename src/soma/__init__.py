@@ -163,7 +163,7 @@ def insert_rows(path: Path, table: str, rows: list[dict]) -> int:
             )
         return len(rows)
 
-    return catalog.write(path, run)
+    return catalog.write(path, run, only={table})
 
 
 COLSPEC = re.compile(r"^(?P<col>\w+):(?P<type>\w+)(?P<req>!)?(?:\((?P<opts>[^)]*)\))?$")

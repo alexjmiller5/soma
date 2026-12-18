@@ -1422,3 +1422,28 @@ def test_protect_reference_needs_a_reference_column(db):
     create_table(db, "shows", ["name:text"])
     with pytest.raises(ValueError, match="not a reference"):
         protect_reference(db, "shows", "name")
+
+
+def test_single_table_writes_snapshot_only_their_table(db, monkeypatch):
+    import soma
+
+    create_table(db, "big", ["name:text"])
+    create_table(db, "small", ["name:text"])
+    seen = []
+    real = soma.connect
+
+    def traced(*args, **kwargs):
+        conn = real(*args, **kwargs)
+        conn.set_trace_callback(seen.append)
+        return conn
+
+    monkeypatch.setattr(soma, "connect", traced)
+    insert_rows(db, "small", [{"id": "s1", "name": "a"}])
+    set_property(db, "small", "name", description="Display name.")
+    set_rule(db, "note", scope="table", tbl="small", kind="doctrine", text="A note.")
+    snapshots = [s for s in seen if "CREATE TEMP TABLE" in s and "_before_" in s]
+    assert snapshots and not [s for s in snapshots if "_before_big" in s]
+    # the written table is still validated
+    set_property(db, "small", "name", type="int")
+    with pytest.raises(ValidationError):
+        insert_rows(db, "small", [{"id": "s2", "name": "not a number"}])
