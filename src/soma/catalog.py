@@ -470,6 +470,38 @@ def rm_rule(path: Path, rule_id: str) -> None:
     _soft_delete(path, "catalog_rules", rule_id)
 
 
+def protect_reference(path: Path, tbl: str, col: str, on: bool = True) -> dict | None:
+    """The delete switch of a reference column: while on, a target row cannot
+    be trashed while a live `tbl` row links to it through `col`."""
+    # shortcut: an enforced rule on the target table, which reads `tbl`, so a
+    # narrow tables:write token on the target gets 403; make it a validator
+    # check when a protected target needs a narrow writer.
+    rule_id = f"keep-{tbl}-{col}"
+    if not on:
+        rm_rule(path, rule_id)
+        return None
+    with _pkg().connect(path) as conn:
+        prop = next((p for p in properties(conn, tbl) if p["col"] == col), None)
+    if not prop or prop.get("type") not in ("ref", "multi_ref") or not prop.get("ref_table"):
+        raise ValueError(f"{tbl}.{col} is not a reference column with a ref_table")
+    holds = (
+        f"r.{qi(col)} = c.id"
+        if prop["type"] == "ref"
+        else f"EXISTS (SELECT 1 FROM json_each(coalesce(r.{qi(col)}, '[]')) j WHERE j.value = c.id)"
+    )
+    return set_rule(
+        path,
+        rule_id,
+        scope="table",
+        tbl=prop["ref_table"],
+        kind="invariant",
+        enforce=1,
+        text=f"Cannot trash this row while a live {tbl} row links to it through {col}.",
+        sql="SELECT c.id FROM changed c WHERE c.deleted_at IS NOT NULL AND EXISTS "
+        f"(SELECT 1 FROM {qi(tbl)} r WHERE r.deleted_at IS NULL AND {holds})",
+    )
+
+
 def set_table(path: Path, table_id: str, **fields) -> dict:
     if fields.get("display"):
         with _pkg().connect(path) as conn:

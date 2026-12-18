@@ -2020,6 +2020,12 @@ def main(argv: list[str] | None = None) -> int:
     ru_set.add_argument("--enforce", type=int, choices=(0, 1))
     ru_list = ru_sub.add_parser("list", help="list rules, optionally for one table")
     ru_list.add_argument("table", nargs="?")
+    ru_protect = ru_sub.add_parser(
+        "protect",
+        help="refuse trashing a row while <table>.<column> links to it (--off removes it)",
+    )
+    ru_protect.add_argument("ref")
+    ru_protect.add_argument("--off", action="store_true")
     ru_rm = ru_sub.add_parser("rm", help="soft-delete a rule")
     ru_rm.add_argument("id")
     args = parser.parse_args(argv)
@@ -2292,6 +2298,9 @@ def _dispatch(args: argparse.Namespace, path: Path) -> int:
             skip = {"command", "rule_command", "id"}
             fields = {k: v for k, v in vars(args).items() if k not in skip and v is not None}
             print(json.dumps(catalog.set_rule(path, args.id, **fields), indent=2))
+        elif args.rule_command == "protect":
+            tbl, col = args.ref.split(".", 1)
+            print(json.dumps(catalog.protect_reference(path, tbl, col, on=not args.off), indent=2))
         elif args.rule_command == "list":
             with connect(path) as conn:
                 print(json.dumps(catalog.rules(conn, args.table), indent=2))

@@ -20,6 +20,7 @@ from soma.catalog import (
     infer,
     inputs_hash,
     properties,
+    protect_reference,
     rm_property,
     rm_rule,
     rules,
@@ -1390,3 +1391,34 @@ def test_logical_day_default(db):
         assert apply_defaults(conn, "items", {}, now=moment)["due"] == "2026-03-07"
         assert "due" not in apply_defaults(conn, "items", {"labels": ["skip"]}, now=moment)
         assert apply_defaults(conn, "items", {"due": None}, now=moment)["due"] is None
+
+
+def test_protect_reference_blocks_trashing_a_linked_row(db):
+    create_table(db, "shows", ["name:text"])
+    create_table(db, "episodes", ["show_id:ref", "guest_ids:multi_ref"])
+    create_table(db, "people", ["name:text"])
+    set_property(db, "episodes", "show_id", ref_table="shows")
+    set_property(db, "episodes", "guest_ids", ref_table="people")
+    insert_rows(db, "shows", [{"id": "s1"}, {"id": "s2"}])
+    insert_rows(db, "people", [{"id": "p1"}, {"id": "p2"}])
+    insert_rows(db, "episodes", [{"id": "e1", "show_id": "s1", "guest_ids": ["p1"]}])
+    assert protect_reference(db, "episodes", "show_id")["id"] == "keep-episodes-show_id"
+    protect_reference(db, "episodes", "guest_ids")
+    trash = "UPDATE {} SET deleted_at = updated_at WHERE id = '{}'"
+    with pytest.raises(ValidationError, match="episodes row links to it"):
+        execute_sql(db, trash.format("shows", "s1"))
+    with pytest.raises(ValidationError, match="episodes row links to it"):
+        execute_sql(db, trash.format("people", "p1"))
+    execute_sql(db, trash.format("shows", "s2"))  # nothing links here
+    execute_sql(db, trash.format("people", "p2"))
+    execute_sql(db, trash.format("episodes", "e1"))  # a trashed source no longer holds it
+    execute_sql(db, trash.format("shows", "s1"))
+    protect_reference(db, "episodes", "guest_ids", on=False)
+    insert_rows(db, "episodes", [{"id": "e2", "guest_ids": ["p1"]}])
+    execute_sql(db, trash.format("people", "p1"))
+
+
+def test_protect_reference_needs_a_reference_column(db):
+    create_table(db, "shows", ["name:text"])
+    with pytest.raises(ValueError, match="not a reference"):
+        protect_reference(db, "shows", "name")

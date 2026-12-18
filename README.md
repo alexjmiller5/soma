@@ -388,6 +388,11 @@ it is a complete backup. Never put the data dir inside a file-sync folder
   `soma check` evaluates `changed` against the full table to report existing
   gaps. Configure naming and documentation rules through `soma rule set`;
   the application ships no user-specific catalog policy.
+- **References name each target once and can protect it.** A `multi_ref`
+  list that repeats an id is rejected (`duplicate`). `soma rule protect
+  <table>.<column>` refuses trashing a row while a live row links to it
+  through that column (`--off` lifts it); `soma check` lists references
+  whose target is trashed or missing.
 - **`history`** records every edit to every cataloged table, one row per
   changed cell (`tbl`, `row_id`, `col`, `old`, `new`, `origin` = hostname,
   `created_at` = when), in the same transaction as the edit. Updates only:
