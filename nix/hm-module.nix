@@ -62,10 +62,21 @@ in
           Commands run only while sync is enabled, with bounded retries on failure.
         '';
       };
+      heartbeatCommand = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        example = ''curl -fsS -m 8 -o /dev/null "$(fetch-secret heartbeat-url)"'';
+        description = ''
+          Optional shell command the runner executes after a successful sync
+          round, at most once a minute, for an external liveness monitor. It has
+          ten seconds; its output is discarded and its failure never affects sync.
+          Have it fetch the monitor URL at run time rather than embedding it.
+        '';
+      };
       packages = lib.mkOption {
         type = lib.types.listOf lib.types.package;
         default = [ ];
-        description = "Extra packages watch.tokenCommand needs on PATH (the daemon's PATH is minimal).";
+        description = "Extra packages watch.tokenCommand and watch.heartbeatCommand need on PATH (the daemon's PATH is minimal).";
       };
     };
   };
@@ -84,6 +95,7 @@ in
       lib.optionalAttrs (cfg.cli.tokenCommand != null) { token_cmd = cfg.cli.tokenCommand; }
       // lib.optionalAttrs (cfg.hubUrl != null) { hub_url = cfg.hubUrl; }
       // lib.optionalAttrs (cfg.watch.tokenCommand != null) { background_token_cmd = cfg.watch.tokenCommand; }
+      // lib.optionalAttrs (cfg.watch.heartbeatCommand != null) { background_heartbeat_cmd = cfg.watch.heartbeatCommand; }
     );
 
     launchd.agents.soma-watch = lib.mkIf (cfg.watch.enable && pkgs.stdenv.hostPlatform.isDarwin) {

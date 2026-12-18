@@ -1174,3 +1174,46 @@ raise SystemExit(background.run(Path(sys.argv[1]),1))
         if runner:
             runner.terminate()
             runner.communicate(timeout=5)
+
+
+def _heartbeat_rounds(tmp_path, monkeypatch, sync, command, rounds, seconds_per_tick):
+    import soma
+    from soma import background
+
+    background.write_json(tmp_path / "background.json", {"enabled": True})
+    background.write_json(tmp_path / "config.json", {"background_heartbeat_cmd": command})
+    monkeypatch.setattr(background, "_credential", lambda *_: "test-token")
+    monkeypatch.setattr(soma, "hub_from_config", lambda _: object())
+    monkeypatch.setattr(soma, "sync", sync)
+    ticks = []
+    monkeypatch.setattr(background.time, "monotonic", lambda: len(ticks) * seconds_per_tick)
+
+    def sleep(_):
+        ticks.append(1)
+        if len(ticks) == rounds:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(background.time, "sleep", sleep)
+    with pytest.raises(KeyboardInterrupt):
+        background.run(tmp_path, 30)
+    return background.status(tmp_path)
+
+
+def test_successful_rounds_send_a_throttled_heartbeat(tmp_path, monkeypatch, capsys):
+    marker = tmp_path / "pings"
+    command = f"echo ping >> '{marker}'; echo capability-url; exit 3"
+    status = _heartbeat_rounds(tmp_path, monkeypatch, lambda *_: {}, command, 4, 31)
+    # Rounds at 0, 31, 62 and 93 s: one ping a minute, and a failing command is not a sync error.
+    assert marker.read_text().splitlines() == ["ping", "ping"]
+    assert status["last_error"] is None
+    assert "capability-url" not in "".join(capsys.readouterr())
+
+
+def test_failed_rounds_send_no_heartbeat(tmp_path, monkeypatch):
+    marker = tmp_path / "pings"
+
+    def sync(*_):
+        raise OSError("offline")
+
+    _heartbeat_rounds(tmp_path, monkeypatch, sync, f"echo ping >> '{marker}'", 3, 121)
+    assert not marker.exists()

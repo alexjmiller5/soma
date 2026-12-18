@@ -29,6 +29,14 @@ The two credential commands are independent; neither is required. Add any
 background command's dependencies through `watch.packages`.
 `watch.enable = false` omits the runner entirely.
 
+`watch.heartbeatCommand` (`background_heartbeat_cmd` in `config.json`) is an
+optional shell command the runner executes after a successful sync round, at
+most once a minute, so an external monitor can alert when sync stops working.
+A healthy idle runner completes a round at least every ten minutes; failed
+rounds send nothing. The command has ten seconds, its output is discarded and
+its failure never affects sync. Have it read the monitor URL from secure
+storage at run time.
+
 An install made before the rename (data in `~/.local/share/life-data`, the
 `life` command) is adopted on the first `soma` run: the data dir moves, the
 hosted hub's new hostname replaces the old one and the device stays enrolled.

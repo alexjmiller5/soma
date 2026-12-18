@@ -22,6 +22,7 @@ RETRY_FIRST = 15  # seconds before retrying a failed round, doubling per failure
 RETRY_MAX = 120  # ...up to two minutes, so one bad round never parks sync for long
 CREDENTIAL_RETRY_MAX = 3600  # a round that must fetch the credential again: finite budget
 LOCKED_RETRY = 5  # another local writer held the database; it lets go in seconds
+HEARTBEAT_SECONDS = 60  # successful rounds can be seconds apart; a monitor needs one a minute
 
 
 def read_json(path: Path) -> dict:
@@ -333,6 +334,16 @@ def _credential(data: Path, cfg: dict, prefs: dict) -> str:
     return ""
 
 
+def _heartbeat(cfg: dict) -> None:
+    # Optional liveness command after a successful round. It can carry a capability
+    # URL, so its output and failures are never logged or allowed to fail the round.
+    if cmd := cfg.get("background_heartbeat_cmd"):
+        try:
+            subprocess.run(cmd, shell=True, capture_output=True, timeout=10, check=False)
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+
 def run(data: Path, poll_seconds: int) -> int:
     """Stay supervised while disabled; never authenticate until opted in."""
     from . import (
@@ -376,6 +387,7 @@ def run(data: Path, poll_seconds: int) -> int:
         previous_config = None
         fingerprint = db_version(path)
         next_sync = last_round = 0.0
+        last_heartbeat = float("-inf")
         again = False  # a write landed while the last round ran
         retry = RETRY_FIRST
         while True:
@@ -474,6 +486,9 @@ def run(data: Path, poll_seconds: int) -> int:
                         next_sync = last_round + poll_seconds
                         if request_id:
                             _reply(data, request_id, {"stats": stats})
+                        if last_round - last_heartbeat >= HEARTBEAT_SECONDS:
+                            last_heartbeat = last_round
+                            _heartbeat(cfg)
             except Exception as exc:  # noqa: BLE001 - stay alive through outages
                 # Exception messages/remote bodies can contain credentials or data.
                 http_error = exc if isinstance(exc, urllib.error.HTTPError) else exc.__cause__

@@ -67,6 +67,9 @@ reads never provision either store or rewrite saved definitions.
   Live stream tails and managed archive queries use the same serialized private
   request channel, with endpoint binding, expiring requests and an 8 MiB result
   limit. Raw DuckDB queries retain direct caller authentication.
+  An optional `background_heartbeat_cmd` (module `watch.heartbeatCommand`) runs
+  after a successful round, at most once a minute, bounded to ten seconds; its
+  output is never logged and its failure never fails the round.
 - `src/soma/credentials.py` - native macOS Keychain storage; stdlib only.
 - `src/soma/legacy.py` - adopts a pre-rename install on first use: the old
   `<data home>/life-data` dir (`life.db` -> `soma.db`, files already in the new dir
