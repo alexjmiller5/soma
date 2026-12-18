@@ -2206,9 +2206,10 @@
       "type": "string",
       "enum": [
         "today",
+        "tomorrow",
         "now"
       ],
-      "description": "today compares with the host's current policy day (eq, ne, lt, lte, gt, gte). now (lt, lte, gt, gte) compares date-only values as today does, YYYY-MM-DDTHH:MM local times with localNow and UTC instants with now."
+      "description": "tomorrow compares like today with the policy day after it; executing it requires CalendarContext.tomorrowEnd. today compares with the host's current policy day (eq, ne, lt, lte, gt, gte). now (lt, lte, gt, gte) compares date-only values as today does, YYYY-MM-DDTHH:MM local times with localNow and UTC instants with now."
     },
     "FilterGroup": {
       "type": "object",
@@ -2243,6 +2244,10 @@
         },
         "end": {
           "type": "string"
+        },
+        "tomorrowEnd": {
+          "type": "string",
+          "description": "Exclusive UTC end of the policy day after today (it starts at end). Required by relative tomorrow."
         },
         "now": {
           "type": "string",
@@ -5172,6 +5177,7 @@
         "today",
         "start",
         "end",
+        "tomorrowEnd",
         "now",
         "localNow",
         "localStart",

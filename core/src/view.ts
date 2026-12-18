@@ -55,11 +55,13 @@ export function validateView(view: View, properties: Property[]): void { compile
 
 export function validateCalendarContext(value: CalendarContext | undefined): CalendarContext | undefined {
   if (value === undefined) return undefined;
-  checkObject(value, ['today','start','end','now','localNow','localStart','localEnd'], 'calendar');
+  checkObject(value, ['today','start','end','tomorrowEnd','now','localNow','localStart','localEnd'], 'calendar');
   const start=Date.parse(value.start),end=Date.parse(value.end);
   if (typeof value.today !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value.today)
     || !validEditTimestamp(value.today+'T00:00:00.000Z') || !validEditTimestamp(value.start) || !validEditTimestamp(value.end)
     || end<=start || end-start>27*3600000
+    // Tomorrow is the policy day after: its own 23 to 25 hours.
+    || (value.tomorrowEnd!==undefined && (!validEditTimestamp(value.tomorrowEnd) || Date.parse(value.tomorrowEnd)<=end || Date.parse(value.tomorrowEnd)-end>27*3600000))
     // The clock reading lies inside the interval; local slots are floating local times.
     || (value.now!==undefined && (!validEditTimestamp(value.now) || Date.parse(value.now)<start || Date.parse(value.now)>=end))
     || [value.localNow,value.localStart,value.localEnd].some(v=>v!==undefined && !validLocalTime(v))
@@ -128,20 +130,21 @@ function compile(view: View, properties: Property[], requireCalendar: boolean | 
     // CASE guards both JSON functions, including against legacy malformed cells.
     const array = `CASE WHEN json_valid(${col}) THEN CASE WHEN json_type(${col}) = 'array' THEN ${col} END END`;
     if (filter.relative !== undefined) {
-      const now=filter.relative==='now';
-      if ((filter.relative!=='today' && !now) || Object.hasOwn(filter,'value') || !['date','datetime','date_or_datetime'].includes(type ?? '')
+      const now=filter.relative==='now', tomorrow=filter.relative==='tomorrow';
+      if ((filter.relative!=='today' && !now && !tomorrow) || Object.hasOwn(filter,'value') || !['date','datetime','date_or_datetime'].includes(type ?? '')
         || !(now ? ['gt','gte','lt','lte'] : ['eq','ne','gt','gte','lt','lte']).includes(filter.op)) throw new Error('Invalid relative date filter');
       if (!calendar && requireCalendar !== 'plan') {
         if (requireCalendar) throw new Error('Relative query requires a calendar context');
         return '0';
       }
       if (now && calendar && (calendar.now===undefined || calendar.localNow===undefined)) throw new Error('Relative now query requires the host clock');
+      if (tomorrow && calendar && calendar.tomorrowEnd===undefined) throw new Error('Relative tomorrow query requires tomorrowEnd');
       const op={eq:'=',ne:'!=',gt:'>',gte:'>=',lt:'<',lte:'<='}[filter.op as 'eq'|'ne'|'gt'|'gte'|'lt'|'lte'];
       const dateOnly=`(length(${col})=10 AND ${col} GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]' AND date(${col},'+0 days')=${col})`;
       // A floating local time (YYYY-MM-DDTHH:MM) compares as text with local slots.
       // Only functions read-only plan hosts allow (length, glob, substr, date).
       const local=`(length(${col})=16 AND ${col} GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-2][0-9]:[0-5][0-9]' AND substr(${col},12,2)<'24' AND date(substr(${col},1,10),'+0 days')=substr(${col},1,10))`;
-      const dateComparison=`${col} ${op} ${bindCalendar('today')}`;
+      const dateComparison=tomorrow ? `${col} ${op} date(${bindCalendar('today')},'+1 day')` : `${col} ${op} ${bindCalendar('today')}`;
       const instant=`julianday(${col})`;
       // The same interval test over instants or, with local bounds, floating local times.
       const interval=(value:string,bound:(slot:'start'|'end')=>string)=>{
@@ -156,9 +159,11 @@ function compile(view: View, properties: Property[], requireCalendar: boolean | 
       };
       // Without local bounds (an older host) a local time matches no relative today.
       const floating=now ? `${col} ${op} ${bindCalendar('localNow')}`
-        : requireCalendar==='plan' || calendar?.localStart!==undefined ? interval(col,slot=>bindCalendar(slot==='start'?'localStart':'localEnd')) : '0';
+        : requireCalendar==='plan' || calendar?.localStart!==undefined ? interval(col,slot=>!tomorrow ? bindCalendar(slot==='start'?'localStart':'localEnd')
+          // Tomorrow's local day: localEnd, then the same wall time a calendar day later.
+          : slot==='start' ? bindCalendar('localEnd') : `(date(substr(${bindCalendar('localEnd')},1,10),'+1 day')||substr(${bindCalendar('localEnd')},11))`) : '0';
       // Bind in SQL text order: today, the local slots, then the instant slots.
-      const timed=now ? `${instant} ${op} julianday(${bindCalendar('now')})` : interval(instant,slot=>`julianday(${bindCalendar(slot)})`);
+      const timed=now ? `${instant} ${op} julianday(${bindCalendar('now')})` : interval(instant,slot=>`julianday(${bindCalendar(tomorrow ? (slot==='start'?'end':'tomorrowEnd') : slot)})`);
       const zoned=`(${col} GLOB '????-??-??T??:??*' AND (substr(${col},-1)='Z' OR (substr(${col},-6,1) IN ('+','-') AND substr(${col},-3,1)=':')))`;
       return `(CASE WHEN ${dateOnly} THEN ${dateComparison} WHEN ${local} THEN (${floating}) WHEN ${zoned} THEN (${timed}) ELSE 0 END)`;
     }
