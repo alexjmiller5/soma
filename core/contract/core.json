@@ -291,6 +291,16 @@
             }
           ]
         },
+        "inverse": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "derived_by": {
           "anyOf": [
             {

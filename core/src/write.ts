@@ -6,7 +6,8 @@ import { coverageProblem } from './coverage.ts';
 import { skippedTableNames } from './status.ts';
 import { supportedRuleSql } from './rule-sql.ts';
 import { isSearchTrigger } from './search.ts';
-import { asList, empty, qident, validEditTimestamp, validateRow, type Property, type Row, type Violation } from './validate.ts';
+import { asList, empty, qident, same, validEditTimestamp, validateRow, type Property, type Row, type Violation } from './validate.ts';
+import { cellValue, linkIds, mirrorChange, paired, partners, type LinkStore } from './inverse.ts';
 
 import type { WriteViolation, Writeability, WriteabilityArgs } from './contract.generated.ts';
 export type { WriteViolation } from './contract.generated.ts';
@@ -178,6 +179,40 @@ export async function assertCatalogCoverage(db: SqlDriver, fail: Fail): Promise<
     const problem=await coverageProblem(db,[]);
     if(problem) fail('', 'coverage', problem);
   }
+}
+
+/** Mirrored reference pairs: carry this row's changed links onto the rows they
+ * name, in the write's transaction. Engine writes: no history, revision or
+ * pending marker, so they are never pushed as this device's claim; the hub
+ * computes the same cells from the edited side. Returns whether anything paired changed. */
+async function mirrorLinks(db: SqlDriver, props: Property[], rowId: string, before: Row | null, after: Row, fail: Fail): Promise<boolean> {
+  const sides = props.filter(p => paired(p) && !same(before?.[p.col] ?? null, after[p.col] ?? null));
+  if (!sides.length) return false;
+  const missing = (p: Property) => fail(p.col, 'schema', `${p.tbl}.${p.col} is absent from this replica; sync its schema before writing.`);
+  const store: LinkStore = {
+    async get(p, id) {
+      let rows: Row[];
+      try { rows = await db.all(`SELECT ${qident(p.col)} AS v FROM main.${qident(p.tbl!)} WHERE id=?`, [id]); }
+      catch { return missing(p); }
+      return rows.length ? linkIds(p, rows[0]!.v) : null;
+    },
+    async set(p, id, ids) {
+      const target = `main.${qident(p.tbl!)}`;
+      const stamp = (await db.all(`SELECT updated_at FROM ${target} WHERE id=?`, [id]))[0]!.updated_at as Value;
+      // A changed stamp keeps the updated_at trigger quiet; the stored one then returns.
+      await db.run(`UPDATE OR ABORT ${target} SET ${qident(p.col)}=?, updated_at=? WHERE id=?`, [cellValue(p, ids), stamp === '' ? ' ' : '', id]);
+      await db.run(`UPDATE OR ABORT ${target} SET updated_at=? WHERE id=?`, [stamp, id]);
+    },
+  };
+  for (const p of sides) {
+    const [row] = await db.all('SELECT * FROM main.catalog_properties WHERE tbl=? AND col=? AND deleted_at IS NULL', [p.ref_table!, p.inverse!]);
+    let q: Property | null = null;
+    try { q = row ? decodeProperty(row) : null; } catch { fail(p.col, 'catalog', 'Invalid catalog property; repair options/inputs before writing.'); }
+    if (!partners(p, q)) continue;
+    const full = await mirrorChange(store, p, q, rowId, linkIds(p, before?.[p.col]), linkIds(p, after[p.col]));
+    if (full) fail(p.col, 'max_items', full);
+  }
+  return true;
 }
 
 const storageViolation = (table: string, rowId: string | null): WriteViolation => ({ tbl: table, row_id: rowId, col: '', rule: 'storage', message: 'Local write failed; transaction rolled back. Check the schema, catalog SQL and database constraints.' });
@@ -410,6 +445,9 @@ export async function commitWrite(
           [table, col, origin, stamp, stamp, ...(historyHasHubAt ? [null] : [])]);
         }
       }
+      // After history: a mirrored cell is engine data, never an edit of its own.
+      const stored = await mirrorLinks(db, props, rowId!, before, after, fail)
+        ? (await db.all(`SELECT * FROM ${target} WHERE id=?`, [rowId]))[0]! : after;
       if (before || rules.length) await db.run('DROP TABLE temp._core_write_before');
       await initCore(db);
       if (before) {
@@ -421,8 +459,8 @@ export async function commitWrite(
         await db.run('DELETE FROM _core_sync_issues WHERE tbl=? AND row_id=? AND col=?',[table,rowId,col]);
       }
       await db.run('INSERT OR REPLACE INTO _core_pending(tbl,row_id,updated_at) VALUES (?,?,?)', [table, rowId, stamp]);
-      return { row: after, capture: capture ? {
-        before: before ? { ...before } : null, after: { ...after }, columns: cols, shape,
+      return { row: stored, capture: capture ? {
+        before: before ? { ...before } : null, after: { ...stored }, columns: cols, shape,
         receiptId: String((await db.all('SELECT lower(hex(randomblob(16))) AS id'))[0]!.id),
       } : null };
     });
