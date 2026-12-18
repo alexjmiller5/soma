@@ -117,6 +117,8 @@ export function validateRow(
         const bad = items.filter((x) => a.length && !a.includes(x as string));
         if (bad.length) { fail("options", `Not options for ${col}: ${bad.join(", ")}. Allowed: ${a.join(", ")}`); continue; }
       }
+      // A relation names each target once; string ids only, so no coercion.
+      if (t === "multi_ref" && new Set(items).size !== items.length) { fail("duplicate", `${label} lists the same row twice.`); continue; }
       if (p.min_items && items.length < p.min_items) { fail("min_items", `${label} needs at least ${p.min_items}.`); continue; }
       if (p.max_items && items.length > p.max_items) { fail("max_items", `${label} allows at most ${p.max_items}.`); continue; }
     }

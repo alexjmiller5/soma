@@ -37,7 +37,10 @@ def op_read(ref: str) -> str:
 def client() -> httpx.Client:
     return httpx.Client(
         base_url="https://api.cloudflare.com/client/v4",
-        headers={"Authorization": "Bearer " + (os.environ.get("CF_PROVISION_TOKEN") or op_read(OP_CF_TOKEN))},
+        headers={
+            "Authorization": "Bearer "
+            + (os.environ.get("CF_PROVISION_TOKEN") or op_read(OP_CF_TOKEN))
+        },
         timeout=30,
     )
 
@@ -57,24 +60,38 @@ def mint_deploy_token() -> str:
         base = f"/accounts/{account}"
         scripts = c.get(base + "/workers/scripts").raise_for_status().json()["result"]
         if not any(w["id"] == NAME for w in scripts):
-            raise RuntimeError("Create the project Worker with operator credentials before minting CI access")
+            raise RuntimeError(
+                "Create the project Worker with operator credentials before minting CI access"
+            )
         groups = c.get(base + "/tokens/permission_groups").raise_for_status().json()["result"]
         ids = {g["name"]: g["id"] for g in groups}
         resource = f"com.cloudflare.api.account.{account}"
-        policies = [{
-            "effect": "allow",
-            "resources": {resource: "*"},
-            "permission_groups": [
-                {"id": ids[name]} for name in ("D1 Write", "Pipelines Write", "Workers Scripts Write")
-            ],
-        }]
-        result = c.post(base + "/tokens", json={
-            "name": f"{NAME}-deploy",
-            "policies": policies,
-        }).raise_for_status().json()
+        policies = [
+            {
+                "effect": "allow",
+                "resources": {resource: "*"},
+                "permission_groups": [
+                    {"id": ids[name]}
+                    for name in ("D1 Write", "Pipelines Write", "Workers Scripts Write")
+                ],
+            }
+        ]
+        result = (
+            c.post(
+                base + "/tokens",
+                json={
+                    "name": f"{NAME}-deploy",
+                    "policies": policies,
+                },
+            )
+            .raise_for_status()
+            .json()
+        )
         if not result.get("success"):
             raise RuntimeError("Cloudflare refused the deployment credential")
-        log(f"Minted deployment token {result['result']['id']}; previous tokens remain active until verification")
+        log(
+            f"Minted deployment token {result['result']['id']}; previous tokens remain active until verification"
+        )
         return result["result"]["value"]
 
 
@@ -89,9 +106,16 @@ def mint_backup_token() -> str:
         base = f"/accounts/{account}/tokens"
         groups = c.get(base + "/permission_groups").raise_for_status().json()["result"]
         d1 = next(g["id"] for g in groups if g["name"] == "D1 Write")
-        policy = {"effect": "allow", "resources": {f"com.cloudflare.api.account.{account}": "*"},
-                  "permission_groups": [{"id": d1}]}
-        return c.post(base, json={"name": f"{NAME}-backup", "policies": [policy]}).raise_for_status().json()["result"]["value"]
+        policy = {
+            "effect": "allow",
+            "resources": {f"com.cloudflare.api.account.{account}": "*"},
+            "permission_groups": [{"id": d1}],
+        }
+        return (
+            c.post(base, json={"name": f"{NAME}-backup", "policies": [policy]})
+            .raise_for_status()
+            .json()["result"]["value"]
+        )
 
 
 MINTERS = {

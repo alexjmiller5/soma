@@ -674,6 +674,10 @@ def validate_row(
                         f"Not options for {col}: {', '.join(map(str, bad))}. Allowed: {', '.join(allowed)}",
                     )
                     continue
+            # A relation names each target once.
+            if t == "multi_ref" and len({json.dumps(x) for x in items}) != len(items):
+                fail(col, "duplicate", f"{label} lists the same row twice.")
+                continue
             if p.get("min_items") and len(items) < p["min_items"]:
                 fail(col, "min_items", f"{label} needs at least {p['min_items']}.")
                 continue
