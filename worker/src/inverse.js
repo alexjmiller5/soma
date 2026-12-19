@@ -109,6 +109,7 @@ export async function claimPaired(view, table, rows, originals, history) {
 
 // About 30,000 row ids, well inside D1's 2 MB value limit.
 const CELL_BYTES = 1_100_000;
+const LINK_BUDGET = 30_000;
 
 // Counterpart writes for the accepted transitions of one checked write: system
 // writes that run after the write's own triggers are gone (no history, no
@@ -130,6 +131,8 @@ export async function mirrorPlan(view, db, table, props, transitions, jsonChunks
     if (partners(p, q)) deltas.push({p, q, x: t.after.id, before, after});
   }
   if (!deltas.length) return null;
+  // Every linked row is read; past the budget the client retries in halves.
+  if (deltas.reduce((n, d) => n + d.before.length + d.after.length, 0) > LINK_BUDGET) throw new Error('life_write_budget');
   const physical = new Map();
   const columnsOf = async name => {
     if (!physical.has(name)) physical.set(name, new Set((await view.prepare('SELECT name FROM pragma_table_info(?)').bind(name).all()).results.map(c => c.name)));

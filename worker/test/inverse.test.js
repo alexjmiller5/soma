@@ -257,6 +257,19 @@ test("a counterpart list far past one JSON chunk still takes a link, up to the c
   } finally { await db.close(); }
 }, 60000);
 
+test("a push whose links span too many rows asks for a smaller batch, and one long row still lands", async () => {
+  const db = hub();
+  db.db.exec(`INSERT INTO items(id,updated_at,hub_at) WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<31999) SELECT 'n' || i,'${T0}','${T0}' FROM n`);
+  const half = (from) => list([...Array(16000).keys()].map((i) => `n${from + i}`));
+  const rows = [{ id: "g1", item_ids: half(0), updated_at: at(1) }, { id: "g2", item_ids: half(16000), updated_at: at(1) }];
+  const out = await push(db, "groups", rows);
+  expect(out.upserted).toBe(0);
+  expect(out.rejected.map((r) => [r.id, r.rule])).toEqual([["g1", "write-budget"], ["g2", "write-budget"]]);
+  await accepted(db, "groups", [rows[0]]);
+  expect(ids(db, "items", "n15999", "group_ids")).toEqual(["g1"]);
+  expect(ids(db, "items", "n16000", "group_ids")).toEqual([]);
+}, 60000);
+
 // An ordered list: the order of its ids is the owner's data.
 function ordered() {
   const db = hub();

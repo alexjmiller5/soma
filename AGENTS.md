@@ -1610,7 +1610,9 @@ restoring a row changes no link.
   full counterpart list throws `life_inverse_max`, which isolates and rejects
   that row (`max_items`); `rows/patch` answers 422. A counterpart row too long
   for one JSON chunk binds its cells in its own `UPDATE`; a cell past
-  `CELL_BYTES` (about 30,000 ids) rejects the write with `write-budget`. Writers that bypass
+  `CELL_BYTES` (about 30,000 ids) rejects the write with `write-budget`, as
+  does one write whose changed cells name more than `LINK_BUDGET` rows, so the
+  client retries it in halves. Writers that bypass
   `commitChecked` (creation, intake, changesets, derivations) and `LocalHub` do
   not mirror.
 - **check, rename, doc.** `catalog.unmirrored` reports rule `inverse` for a live
