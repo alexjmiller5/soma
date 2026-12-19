@@ -158,9 +158,8 @@ def test_the_hub_refuses_pushes_and_sync_still_carries_the_table(db, cli, tmp_pa
             )
         assert accepted == [] and [r["rule"] for r in rejected] == ["table-deleted"]
         assert "soma table restore widgets" in rejected[0]["message"]
-    # the edit made before the delete arrived is refused by the hub, not lost locally
-    stats = sync(other, hub)
-    assert [r["rule"] for r in stats["rejected"]] == ["table-deleted"]
+    # the edit made before the delete still lands, so no replica's queue sticks
+    assert sync(other, hub)["rejected"] == []
     assert flag(other, "widgets") == [{"deprecated": 1}]
     with pytest.raises(ValidationError):
         execute_sql(other, "UPDATE widgets SET name = 'again'")
@@ -168,7 +167,7 @@ def test_the_hub_refuses_pushes_and_sync_still_carries_the_table(db, cli, tmp_pa
     fresh = init(tmp_path / "fresh" / "soma.db")
     sync(fresh, hub)
     assert execute_sql(fresh, "SELECT id, name, legacy FROM widgets") == [
-        {"id": "w1", "name": "A", "legacy": "kept"}
+        {"id": "w1", "name": "late", "legacy": "kept"}
     ]
     cli("table", "restore", "widgets")
     sync(db, hub)
@@ -191,3 +190,14 @@ def test_a_deleted_table_with_no_cataloged_column_still_refuses_writes(db, cli):
     cli("table", "delete", "widgets")
     with pytest.raises(ValidationError, match="soma table restore widgets"):
         execute_sql(db, "UPDATE widgets SET name = 'Z'")
+
+
+def test_a_write_made_before_its_table_was_deleted_still_lands(db):
+    delete_table(db, "widgets")
+    with connect(db) as conn:
+        cut = conn.execute("SELECT updated_at FROM catalog_tables WHERE id='widgets'").fetchone()[0]
+        early = {"id": "w2", "name": "B", "updated_at": "2000-01-01T00:00:00.000Z"}
+        late = {"id": "w3", "name": "C", "updated_at": "2999-01-01T00:00:00.000Z"}
+        accepted, rejected = validate_push(conn, "widgets", [early, late])
+    assert cut and [r["id"] for r in accepted] == ["w2"]
+    assert [(r["id"], r["rule"]) for r in rejected] == [("w3", "table-deleted")]

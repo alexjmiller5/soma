@@ -598,7 +598,8 @@ reads never provision either store or rewrite saved definitions.
   (CLI and `LocalHub`), `prepareWrite` in `core/src/write.ts` (so
   `writeability` reports it) and `validatePush` in `worker/src/validate.js`
   (push, insert, patch, row delete, creation, intake, changesets; an echo of
-  a stored row is still accepted; `rows/patch` and `rows/delete` answer their
+  a stored row is still accepted, and so is a pushed row stamped no later
+  than the delete, so a replica's unsynced edits cannot stick in its queue; `rows/patch` and `rows/delete` answer their
   plain 422). Both messages name the restore verb; `tableDeleted` in
   `core/src/validate.ts` is the shared table message. Reads, pulls, schema
   sync, references into the table and catalog setters are unchanged, and a

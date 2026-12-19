@@ -568,13 +568,19 @@ def delete_table(path: Path, table: str, deleted: bool = True) -> dict:
     return set_table(path, table, deprecated=int(deleted))
 
 
-def table_deleted(conn: sqlite3.Connection, table: str) -> bool:
+def table_deleted_at(conn: sqlite3.Connection, table: str) -> str | None:
+    """When the table was deleted ("" if unstamped), or None while it is live."""
     if not _table_exists(conn, "catalog_tables"):
-        return False
+        return None
     row = conn.execute(
         "SELECT * FROM catalog_tables WHERE id = ? AND deleted_at IS NULL", (table,)
     ).fetchone()
-    return bool(row and dict(row).get("deprecated"))  # a replica not yet upgraded has no column
+    # a replica not yet upgraded has no column
+    return (dict(row).get("updated_at") or "") if row and dict(row).get("deprecated") else None
+
+
+def table_deleted(conn: sqlite3.Connection, table: str) -> bool:
+    return table_deleted_at(conn, table) is not None
 
 
 def _table_deleted_message(table: str) -> str:
@@ -2215,11 +2221,15 @@ def validate_push(
     for derived columns. Pure over the hub's own db; never runs a derivation."""
     props = properties(conn, table) if table not in ENGINE_TABLES else []
     accepted, rejected = [], []
-    if table_deleted(conn, table):
+    cut = table_deleted_at(conn, table)
+    if cut is not None:
+        # A write stamped before the delete is still owed to the hub.
+        late = [r for r in rows if not (r.get("updated_at") or "~") <= cut]
         message = _table_deleted_message(table)
-        return [], [
-            {"id": r["id"], "col": None, "rule": "table-deleted", "message": message} for r in rows
+        rejected = [
+            {"id": r["id"], "col": None, "rule": "table-deleted", "message": message} for r in late
         ]
+        rows = [r for r in rows if r not in late]
     for row in rows:
         existing = (
             conn.execute(f"SELECT * FROM {qi(table)} WHERE id = ?", (row["id"],)).fetchone()

@@ -109,7 +109,7 @@ export async function validatePush(db, table, rows, storageDb = null, insertOnly
   const props = await propertiesFor(db, table, names.has("catalog_properties"));
   // Read as scopes.js reads it, so a scoped write shares the guarded read.
   const deleted = !ENGINE_TABLES.has(table) && names.has("catalog_tables")
-    && (await db.prepare('SELECT * FROM catalog_tables WHERE id=? AND deleted_at IS NULL').bind(table).first())?.deprecated;
+    && (await db.prepare('SELECT * FROM catalog_tables WHERE id=? AND deleted_at IS NULL').bind(table).first());
   const typeOf = Object.fromEntries(props.map((p) => [p.col, p.type]));
   const derivedCols = new Set(props.filter((p) => p.derived_by).map((p) => p.col));
 
@@ -155,7 +155,8 @@ export async function validatePush(db, table, rows, storageDb = null, insertOnly
       accepted.push(row);
       continue;
     }
-    if (deleted) {
+    // A write stamped before the delete is still owed to the hub.
+    if (deleted?.deprecated && !(row.updated_at <= deleted.updated_at)) {
       rejected.push({ id: row.id, ...tableDeleted(table), col: null });
       continue;
     }

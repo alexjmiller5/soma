@@ -376,6 +376,19 @@ test("schema push replays an absent view drop before its replacement", async () 
   await expect(ROUTES["/v1/schema/push"]({ entries: [{ ...entries[0], ddl: "ALTER TABLE absent ADD COLUMN x TEXT" }] }, db)).rejects.toThrow("no such table");
 });
 
+test("a write made before its table was deleted still lands", async () => {
+  const db = new D1Shim();
+  await seed(db);
+  const at = (day) => `2026-09-0${day}T00:00:00.000Z`;
+  for (const sql of [
+    "CREATE TABLE catalog_tables (id TEXT PRIMARY KEY, kind TEXT, deprecated INTEGER, deleted_at TEXT, updated_at TEXT)",
+    `INSERT INTO catalog_tables (id, deprecated, updated_at) VALUES ('places', 1, '${at(3)}')`,
+  ]) await db.prepare(sql).run();
+  const push = (rows) => ROUTES["/v1/rows/push"]({ table: "places", columns: cols, rows }, db);
+  expect(await push([row({ id: "early", updated_at: at(2) })])).toMatchObject({ upserted: 1, rejected: [] });
+  expect((await push([row({ id: "late", updated_at: at(4) })])).rejected.map(r => r.rule)).toEqual(["table-deleted"]);
+});
+
 test("a deleted table refuses push, insert and row deletes until restored, and still reads", async () => {
   const db = new D1Shim();
   await seed(db);
