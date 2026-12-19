@@ -107,7 +107,8 @@ async function deliver(tenant,plan){
  for(const {table,row} of plan.rows){
   await scopedInsertTable(Object.keys(row))(view,table,true,[row.id]);
   const existing=await view.prepare(`SELECT * FROM ${qident(table)} WHERE id=?`).bind(row.id).first();
-  if(existing){if(String(existing.id)!==row.id||Object.entries(row).some(([k,v])=>!Object.is(existing[k],v)))throw Error('capture conflict');continue;}
+  // Same id + immutable created_at = this capture already landed; later edits or tombstones are kept, not compared.
+  if(existing){if(String(existing.id)!==row.id||!Object.is(existing.created_at,row.created_at))throw Error('capture conflict');continue;}
   if(await view.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='purges'").first()
    &&await view.prepare('SELECT id FROM purges WHERE tbl=? AND row_id=? AND deleted_at IS NULL').bind(table,row.id).first())throw Error('capture conflict');
   const validation=await validatePush(view,table,[row],db,true);
@@ -272,5 +273,5 @@ export async function intake(request,tenant,env){
   if(!saved||saved.client_subject!==await subject(tenant.hash)||!same(JSON.parse(saved.payload),JSON.parse(payload)))return reply({error:'capture conflict'},409);
   if(!saved.complete){await deliver(tenant,JSON.parse(saved.plan));await tenant.authDb.prepare('UPDATE _capture_inbox SET complete=1 WHERE policy=? AND capture_id=? AND client_subject=?').bind(id,input.capture_id,await subject(tenant.hash)).run();}
   return reply({status:'accepted',capture_id:input.capture_id,call_id:`intake:${id}:${input.capture_id}`});
- }catch{return reply({error:'capture unavailable; retry the same capture identity'},503);}
+ }catch(e){console.error('intake',id,input.capture_id,String(e));return reply({error:'capture unavailable; retry the same capture identity'},503);}
 }

@@ -140,12 +140,13 @@ test('catalog rejection rolls back both outputs and does not acknowledge accepta
  expect((await call(input)).status).toBe(503);expect(db.db.query('SELECT count(*) n FROM work_items').get().n).toBe(0);expect(db.db.query('SELECT count(*) n FROM capture_logs').get().n).toBe(0);
 });
 
-test('tombstones are never restored and source changes after an uncertain commit stay held',async()=>{
+test('rows edited or tombstoned after an uncertain commit are acknowledged as delivered and never restored',async()=>{
  const {call,db,authDb}=await setup();const prepare=authDb.prepare.bind(authDb);
  authDb.prepare=sql=>{const s=prepare(sql);if(sql.startsWith('UPDATE _capture_inbox SET complete=1'))s.run=async()=>{throw Error('uncertain ledger commit');};return s;};
- expect((await call(input)).status).toBe(503);db.db.query("UPDATE work_items SET deleted_at='2026-01-01T00:00:00.000Z'").run();
- authDb.prepare=prepare;expect((await call(input)).status).toBe(503);expect(db.db.query('SELECT deleted_at FROM work_items').get().deleted_at).not.toBeNull();
- expect((await (await call({action:'receipt',capture_id:id})).json()).state).toBe('received');
+ expect((await call(input)).status).toBe(503);db.db.query("UPDATE work_items SET status='Done',deleted_at='2026-01-01T00:00:00.000Z',updated_at='2026-01-01T00:00:00.000Z'").run();
+ authDb.prepare=prepare;expect((await call(input)).status).toBe(200);
+ const row=db.db.query('SELECT status,deleted_at FROM work_items').get();expect(row.deleted_at).not.toBeNull();expect(row.status).toBe('Done');
+ expect(db.db.query('SELECT count(*) n FROM work_items').get().n).toBe(1);
 });
 
 test('malformed requests, source override, excess text and unrelated policy are refused before rows',async()=>{
