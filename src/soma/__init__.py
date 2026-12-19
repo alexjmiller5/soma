@@ -1,4 +1,4 @@
-"""soma: schema-agnostic personal data store — local-first SQLite, agent-friendly CLI."""
+"""soma: schema-agnostic personal data store - local-first SQLite, agent-friendly CLI."""
 
 import argparse
 import fcntl
@@ -635,7 +635,7 @@ def purge(path: Path, table: str, row_id: str | list[str], cols: list[str] | Non
 
 
 class LocalHub:
-    """Hub backed by a local SQLite file — used by tests and by the Worker's own logic."""
+    """Hub backed by a local SQLite file - used by tests and by the Worker's own logic."""
 
     def __init__(self, path: Path):
         self.path = Path(path)
@@ -987,7 +987,7 @@ def _transient(exc: BaseException) -> bool:
 
 
 class HttpHub:
-    """Hub reached over HTTP — the deployed service. Knows nothing about any provider."""
+    """Hub reached over HTTP - the deployed service. Knows nothing about any provider."""
 
     def __init__(self, base_url: str, headers: dict | None = None, timeout: int = 120):
         self.base = validate_hub_url(base_url)
@@ -1245,14 +1245,14 @@ def expand_stream_sql(sql: str, manifests: dict) -> str:
 def archive_query_duckdb(sql: str, config: dict) -> str:
     """Fallback query path: expand stream() refs over the manifest and run the SQL
     through the local duckdb CLI against landing/parquet URLs. Exists because R2 SQL
-    (the default path, proxied by the hub) is beta — this reads the raw objects.
+    (the default path, proxied by the hub) is beta - this reads the raw objects.
     The SQL script travels on stdin so the token never appears in `ps`."""
     import re
     import shutil
 
     duck = shutil.which("duckdb")
     if not duck:
-        raise SystemExit("duckdb not found on PATH — install it (nix: pkgs.duckdb)")
+        raise SystemExit("duckdb not found on PATH - install it (nix: pkgs.duckdb)")
     hub = hub_from_config(config)
     names = set(re.findall(STREAM_RE, sql))
     manifests = {n: hub.stream_manifest(n) for n in names}
@@ -1264,7 +1264,7 @@ def archive_query_duckdb(sql: str, config: dict) -> str:
         + expand_stream_sql(sql, manifests)
         + ";\n"
     )
-    out = subprocess.run(  # noqa: PLW1510 — non-zero handled explicitly below
+    out = subprocess.run(  # noqa: PLW1510 - non-zero handled explicitly below
         [duck, "-json"], input=script, capture_output=True, text=True
     )
     if out.returncode != 0:
@@ -1363,7 +1363,7 @@ def _apply_local_ddl(path: Path, entry: dict) -> None:
 def ensure_hub_at(path: Path) -> bool:
     """Give every user table the hub's arrival-time column. Logged DDL, so one
     replica adding it replays to the hub and to every other replica. Returns
-    True if anything was added — the caller then owes one full pull, because
+    True if anything was added - the caller then owes one full pull, because
     every existing row still has a NULL hub_at."""
     added = False
     with connect(path) as conn:  # one connection: a round runs this over every table
