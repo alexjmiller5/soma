@@ -208,6 +208,8 @@ def test_validate_row_conformance(case):
         touched=set(case["touched"]) if case.get("touched") else None,
     )
     assert [{"col": v.col, "rule": v.rule} for v in got] == case["expect"]
+    if "messages" in case:
+        assert [v.message for v in got] == case["messages"]
 
 
 def test_violation_message_names_allowed_values():

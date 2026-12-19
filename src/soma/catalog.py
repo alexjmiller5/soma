@@ -26,6 +26,8 @@ CATALOG_TABLES = {
         "description:text",
         # the column whose value titles a row in a UI (pickers, search, links)
         "display:text",
+        # deleted: hidden and closed to row writes, kept in full (`soma table restore`)
+        "deprecated:integer",
     ],
     "catalog_properties": [
         "tbl:text",
@@ -469,6 +471,15 @@ def rm_property(path: Path, tbl: str, col: str) -> None:
     _soft_delete(path, "catalog_properties", f"{tbl}.{col}")
 
 
+def delete_property(path: Path, tbl: str, col: str, deleted: bool = True) -> dict:
+    """Delete or restore a column: the stored `deprecated` flag closes it to
+    writes and keeps its values."""
+    with _pkg().connect(path) as conn:
+        if col not in physical_columns(conn, tbl):
+            raise ValueError(f"{tbl} has no column {col!r}")
+    return set_property(path, tbl, col, deprecated=int(deleted))
+
+
 def set_rule(path: Path, rule_id: str, **fields) -> dict:
     if "kind" in fields and fields["kind"] not in RULE_KINDS:
         raise ValueError(f"unknown kind {fields['kind']!r}; one of {sorted(RULE_KINDS)}")
@@ -539,6 +550,35 @@ def set_table(path: Path, table_id: str, **fields) -> dict:
         if fields["display"] not in cols:
             raise ValueError(f"{table_id} has no column {fields['display']!r} to title its rows")
     return _upsert(path, "catalog_tables", table_id, fields)
+
+
+def delete_table(path: Path, table: str, deleted: bool = True) -> dict:
+    """Delete or restore a table: `catalog_tables.deprecated` closes it to row
+    writes and keeps its rows, schema and sync."""
+    with _pkg().connect(path) as conn:
+        if not _table_exists(conn, table):
+            raise ValueError(f"no table {table!r}")
+        entry = conn.execute("SELECT kind FROM catalog_tables WHERE id = ?", (table,)).fetchone()
+    if deleted and (
+        table in CATALOG_TABLES
+        or table.startswith(("_", "sqlite_", "catalog_"))
+        or (entry and entry["kind"] == "system")
+    ):
+        raise ValueError(f"{table} is a system table and cannot be deleted")
+    return set_table(path, table, deprecated=int(deleted))
+
+
+def table_deleted(conn: sqlite3.Connection, table: str) -> bool:
+    if not _table_exists(conn, "catalog_tables"):
+        return False
+    row = conn.execute(
+        "SELECT * FROM catalog_tables WHERE id = ? AND deleted_at IS NULL", (table,)
+    ).fetchone()
+    return bool(row and dict(row).get("deprecated"))  # a replica not yet upgraded has no column
+
+
+def _table_deleted_message(table: str) -> str:
+    return f"{table} is deleted. Run `soma table restore {table}` before writing its rows."
 
 
 # --- row validation (pure) ---------------------------------------------------
@@ -645,7 +685,11 @@ def validate_row(
         # Preserve retired values, including when a client tries to clear them.
         if p.get("deprecated"):
             if changed:
-                fail(col, "deprecated", f"{col} is deprecated. Never write it.")
+                fail(
+                    col,
+                    "deprecated",
+                    f"{col} is deleted. Run `soma property restore {tbl}.{col}` before writing it.",
+                )
             continue
         if p.get("derived_by") and changed and col not in in_derive:
             fail(
@@ -863,6 +907,15 @@ def _validated_tables(conn: sqlite3.Connection) -> list[str]:
             and _table_exists(conn, r["tbl"])
             and _has_sync_cols(conn, r["tbl"])
         }
+    if _table_exists(conn, "catalog_tables"):
+        # a deleted table refuses row writes even with no property left to check
+        named |= {
+            r["id"]
+            for r in conn.execute("SELECT * FROM catalog_tables WHERE deleted_at IS NULL")
+            if dict(r).get("deprecated")
+            and _table_exists(conn, r["id"])
+            and _has_sync_cols(conn, r["id"])
+        }
     # Catalog properties are editable definitions, so explicit table invariants
     # must cover their changes too. Other engine-managed rows stay excluded.
     return sorted(named - (ENGINE_TABLES - {"catalog_properties"}))
@@ -1025,6 +1078,16 @@ def _validate_changed(conn, marks, t0) -> tuple[list[Violation], list[tuple]]:
             f"EXCEPT SELECT {', '.join(['_rowid'] + shared)} FROM {before_t}))",
             (max_rowid,),
         ).fetchall()
+        if table_deleted(conn, t):
+            # a hard DELETE leaves no changed row to find above
+            cols = ", ".join(["_rowid", *shared])
+            removed = conn.execute(
+                f"SELECT 1 FROM (SELECT {cols} FROM {before_t} EXCEPT "
+                f"SELECT {cols.replace('_rowid', 'rowid', 1)} FROM {qi(t)}) LIMIT 1"
+            ).fetchone()
+            if rows or removed:
+                out.append(Violation(t, None, None, "table-deleted", _table_deleted_message(t)))
+            continue
         if not rows:
             continue
         props = properties(conn, t)
@@ -2152,6 +2215,11 @@ def validate_push(
     for derived columns. Pure over the hub's own db; never runs a derivation."""
     props = properties(conn, table) if table not in ENGINE_TABLES else []
     accepted, rejected = [], []
+    if table_deleted(conn, table):
+        message = _table_deleted_message(table)
+        return [], [
+            {"id": r["id"], "col": None, "rule": "table-deleted", "message": message} for r in rows
+        ]
     for row in rows:
         existing = (
             conn.execute(f"SELECT * FROM {qi(table)} WHERE id = ?", (row["id"],)).fetchone()
@@ -2414,7 +2482,7 @@ def _constraint(p: dict) -> str:
     if p.get("immutable"):
         parts.append("immutable")
     if p.get("deprecated"):
-        parts.append("**deprecated**")
+        parts.append("**deleted**")
     return "; ".join(parts)
 
 
@@ -2435,7 +2503,7 @@ def doc(conn: sqlite3.Connection, tbl: str | None = None) -> str:
         if tbl and t != tbl:
             continue
         meta = described.get(t, {})
-        lines += [f"### {t}", ""]
+        lines += [f"### {t}{' (deleted)' if meta.get('deprecated') else ''}", ""]
         if meta.get("purpose"):
             lines += [meta["purpose"], ""]
         for k, label in (

@@ -1957,6 +1957,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     t_rename.add_argument("old")
     t_rename.add_argument("new")
+    for verb, text in (
+        ("delete", "hide a table and refuse writes to its rows; rows and schema are kept"),
+        ("restore", "bring a deleted table back"),
+    ):
+        t_sub.add_parser(verb, help=text).add_argument("name")
     t_set = t_sub.add_parser("set", help="describe a table in the catalog")
     t_set.add_argument("name")
     for f in (
@@ -2001,7 +2006,16 @@ def main(argv: list[str] | None = None) -> int:
     pr_set.add_argument("--source-ref", dest="source_ref")
     pr_list = pr_sub.add_parser("list", help="list properties, optionally for one table")
     pr_list.add_argument("table", nargs="?")
-    pr_rm = pr_sub.add_parser("rm", help="soft-delete a property: <table>.<column>")
+    pr_rm = pr_sub.add_parser(
+        "rm",
+        help="uncatalog a column (drop its catalog entry only): <table>.<column>; "
+        "`delete` hides the column and refuses writes to it",
+    )
+    for verb, text in (
+        ("delete", "hide a column and refuse writes to it; values are kept: <table>.<column>"),
+        ("restore", "bring a deleted column back: <table>.<column>"),
+    ):
+        pr_sub.add_parser(verb, help=text).add_argument("ref")
     pr_rm.add_argument("ref")
     pr_rename = pr_sub.add_parser(
         "rename",
@@ -2261,6 +2275,9 @@ def _dispatch(args: argparse.Namespace, path: Path) -> int:
         elif args.table_command == "rename":
             rename_table(path, args.old, args.new)
             print(f"renamed {args.old} -> {args.new}")
+        elif args.table_command in ("delete", "restore"):
+            catalog.delete_table(path, args.name, args.table_command == "delete")
+            print(f"{args.table_command}d table {args.name}")
         else:
             fields = {
                 k: v
@@ -2317,6 +2334,10 @@ def _dispatch(args: argparse.Namespace, path: Path) -> int:
             print(json.dumps(out, indent=2))
         elif args.property_command == "unpair":
             print(json.dumps(catalog.unpair(path, *args.ref.split(".", 1)), indent=2))
+        elif args.property_command in ("delete", "restore"):
+            tbl, col = args.ref.split(".", 1)
+            catalog.delete_property(path, tbl, col, args.property_command == "delete")
+            print(f"{args.property_command}d {args.ref}")
         else:
             tbl, col = args.ref.split(".", 1)
             catalog.rm_property(path, tbl, col)

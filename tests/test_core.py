@@ -747,11 +747,11 @@ def test_a_deprecated_value_rides_along_with_edits_but_is_never_written(db, hub)
     assert hub.rows_pull("items", ["id", "name", "legacy"], "") == [
         {"id": "kept", "name": "B", "legacy": 1}
     ]
-    with pytest.raises(Exception, match="deprecated"):
+    with pytest.raises(Exception, match="legacy is deleted"):
         execute_sql(db, "UPDATE items SET legacy = 0 WHERE id = 'kept'")
-    with pytest.raises(Exception, match="deprecated"):
+    with pytest.raises(Exception, match="legacy is deleted"):
         insert_rows(db, "items", [{"id": "new", "name": "C", "legacy": 1}])
-    with pytest.raises(Exception, match="deprecated"):
+    with pytest.raises(Exception, match="legacy is deleted"):
         execute_sql(db, "UPDATE items SET legacy = NULL WHERE id = 'kept'")
     assert execute_sql(db, "SELECT legacy FROM items") == [{"legacy": 1}]
 

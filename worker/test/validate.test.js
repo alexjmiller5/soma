@@ -16,6 +16,7 @@ describe("validateRow conformance", () => {
         touched: c.touched ? new Set(c.touched) : null,
       });
       expect(got.map((v) => ({ col: v.col, rule: v.rule }))).toEqual(c.expect);
+      if (c.messages) expect(got.map((v) => v.message)).toEqual(c.messages);
     });
   }
 });

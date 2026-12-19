@@ -8,7 +8,7 @@ import { validateRow, type Property, type Row } from "../src/validate.ts";
 type Case = {
   name: string; properties: Property[]; before: Row | null; after: Row;
   expect: { col: string; rule: string }[]; refs?: Record<string, string[]>;
-  extra_options?: Record<string, string[]>; in_derive?: string[]; touched?: string[];
+  extra_options?: Record<string, string[]>; in_derive?: string[]; touched?: string[]; messages?: string[];
 };
 
 describe("validateRow conformance", () => {
@@ -23,6 +23,7 @@ describe("validateRow conformance", () => {
         touched: c.touched ? new Set(c.touched) : null,
       });
       expect(got.map((v) => ({ col: v.col, rule: v.rule }))).toEqual(c.expect);
+      if (c.messages) expect(got.map((v) => v.message)).toEqual(c.messages);
     });
   }
 });

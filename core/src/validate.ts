@@ -66,6 +66,11 @@ export function allowed(p: Property, extraOptions?: ((p: Property) => string[]) 
 // then the MERGED row. Whole-row rules (required) still see every column, but
 // the per-value checks only judge what the writer wrote: a stored value is not
 // this write's claim.
+/** The refusal every writer gives for a row write to a deleted table
+ * (`catalog_tables.deprecated`): its rows and schema are kept until restored. */
+export const tableDeleted = (table: string) => ({ col: '', rule: 'table-deleted',
+  message: `${table} is deleted. Run \`soma table restore ${table}\` before writing its rows.` });
+
 export function validateRow(
   props: Property[],
   before: Row | null,
@@ -86,7 +91,7 @@ export function validateRow(
       continue;
     }
     // Preserve retired values, including when a client tries to clear them.
-    if (p.deprecated) { if (changed) fail("deprecated", `${col} is deprecated. Never write it.`); continue; }
+    if (p.deprecated) { if (changed) fail("deprecated", `${col} is deleted. Run \`soma property restore ${p.tbl ?? "TABLE"}.${col}\` before writing it.`); continue; }
     if (p.derived_by && changed && !inDerive.has(col)) { fail("derived", `${col} is derived by ${p.derived_by} on the hub. Never write it.`); continue; }
     if (p.immutable && before != null && changed) { fail("immutable", `${col} is set once and never changed.`); continue; }
     if (p.required && empty(v)) { fail("required", `${label} is required.`); continue; }
