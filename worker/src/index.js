@@ -1496,6 +1496,8 @@ async function handle(request, env, ctx, url) {
   } catch (e) {
     if (e instanceof ScopeDenied) return json({error:"insufficient scope"},403);
     if (narrowRows || optionsRequest) return json({error:"row request failed"},400);
+    // D1 sheds load per 10 s window; a 503 + Retry-After lets clients back off.
+    if (String(e).includes('D1 DB is overloaded')) return new Response(JSON.stringify({error:'hub overloaded'}),{status:503,headers:{'content-type':'application/json','retry-after':'10'}});
     return json({ error: String(e) }, 500);
   }
 }

@@ -221,8 +221,11 @@ export async function prepareChecked(db, table, rules, statements, now, history 
     }
     const chunks=jsonChunks(approved);
     if(!chunks)throw new Error('life_write_budget');
-    begin.push(db.prepare(`CREATE TABLE ${qident(approval)} AS SELECT value FROM json_each(?)`).bind(chunks[0]));
-    for(const chunk of chunks.slice(1))begin.push(db.prepare(`INSERT INTO ${qident(approval)} SELECT value FROM json_each(?)`).bind(chunk));
+    // rid is indexed so each per-row trigger probes its own envelope instead of
+    // scanning the whole batch (a quadratic scan overloaded D1).
+    begin.push(db.prepare(`CREATE TABLE ${qident(approval)} AS SELECT json_extract(value,'$.row.id') AS rid,value FROM json_each(?)`).bind(chunks[0]));
+    begin.push(db.prepare(`CREATE INDEX ${qident(approval+'_rid')} ON ${qident(approval)}(rid)`));
+    for(const chunk of chunks.slice(1))begin.push(db.prepare(`INSERT INTO ${qident(approval)} SELECT json_extract(value,'$.row.id'),value FROM json_each(?)`).bind(chunk));
     // No affinity: binding a numeric-looking TEXT must never coerce its type.
     begin.push(db.prepare(`CREATE TABLE ${qident(numbers)} (id INTEGER,value)`));
     for(let i=0;i<nativeValues.length;i+=99){
@@ -254,7 +257,8 @@ export async function prepareChecked(db, table, rules, statements, now, history 
           ELSE (${actual} IS ${value}${integer}) END)`;
       }));
       if (!finalState) triggerChecks += dependencyChecks(props, event, approval);
-      triggerChecks += ` SELECT RAISE(ABORT, 'life_write_conflict') WHERE NOT EXISTS (SELECT 1 FROM ${qident(approval)} a WHERE ${matches});`;
+      triggerChecks += ` SELECT RAISE(ABORT, 'life_write_conflict') WHERE NOT EXISTS (SELECT 1 FROM ${qident(approval)} a WHERE a.rid=NEW.id AND ${matches})
+        AND NOT EXISTS (SELECT 1 FROM ${qident(approval)} a WHERE a.rid IS NULL AND ${matches});`;
     }
     begin.push(db.prepare(`CREATE TRIGGER ${qident(trigger)} AFTER ${event} ON ${qident(table)} BEGIN ${triggerChecks} END`));
     end.unshift(db.prepare(`DROP TRIGGER ${qident(trigger)}`));
@@ -501,7 +505,7 @@ function dependencyChecks(props, event, approval) {
 function dependencyConditions(props, event, approval) {
   return props.flatMap((p,i)=> {
     const v = `NEW.${qident(p.col)}`;
-    const touched = event === 'INSERT' ? '1' : `EXISTS (SELECT 1 FROM ${qident(approval)} a, json_each(a.value,'$.touched') t WHERE json_extract(a.value,'$.row.id') IS NEW.id AND (json_extract(a.value,'$.row.updated_at') IS NULL OR json_extract(a.value,'$.row.updated_at') IS NEW.updated_at) AND t.value=${literal(p.col)})`;
+    const touched = event === 'INSERT' ? '1' : `EXISTS (SELECT 1 FROM ${qident(approval)} a, json_each(a.value,'$.touched') t WHERE a.rid IS NEW.id AND (json_extract(a.value,'$.row.updated_at') IS NULL OR json_extract(a.value,'$.row.updated_at') IS NEW.updated_at) AND t.value=${literal(p.col)})`;
     const active = `NEW.deleted_at IS NULL AND ${touched} AND ${v} IS NOT NULL AND ${v} <> ''`;
     const checks = [];
     if (p.ref_table && ['ref','multi_ref'].includes(p.type)) {

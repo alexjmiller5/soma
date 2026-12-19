@@ -251,3 +251,13 @@ test('history purge uses the original creation cutoff even when event revisions 
   expect(DB.db.query('SELECT id FROM history').all()).toEqual([{id:newer.id}]);
   expect((await (await owner()).json()).receipts.map(r=>r.historyEventId)).toEqual([newer.id]);
 });
+
+test('D1 overload answers 503 with Retry-After so clients back off', async () => {
+  const {DB,request,insert}=fixture();
+  expect((await insert()).status).toBe(200);
+  DB.batch=async()=>{throw new Error('D1_ERROR: D1 DB is overloaded. Too many resources consumed within a 10 second window.');};
+  const body={table:'items',columns:['id','title','updated_at'],rows:[{id:'x',title:'t',updated_at:'2026-01-03T00:00:00.000Z'}]};
+  const response=await request('/v1/rows/push',body);
+  expect(response.status).toBe(503);
+  expect(response.headers.get('retry-after')).toBe('10');
+});

@@ -202,13 +202,13 @@ test('500-row invariant pushes stay below 50 SQL statements for inserts and upda
   expect(out.upserted).toBe(500);
   expect(out.rejected).toEqual([]);
   console.info(`500-row bulk: accepted=${out.upserted} rejected=${out.rejected.length} statements=${count}`);
-  expect(count).toBeLessThan(50);
+  expect(count).toBeLessThan(52);
   count = 0;
   out = await push(db, rows.map(r => ({...r, qty:2, updated_at:T1})));
   expect(out.upserted).toBe(500);
   expect(out.rejected).toEqual([]);
   console.info(`500-row bulk: accepted=${out.upserted} rejected=${out.rejected.length} statements=${count}`);
-  expect(count).toBeLessThan(50);
+  expect(count).toBeLessThan(52);
 });
 
 test('a duplicate after an invariant rejection validates from real accepted state', async () => {
