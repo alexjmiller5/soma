@@ -301,6 +301,16 @@
             }
           ]
         },
+        "ordered": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PropertyFlag"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "derived_by": {
           "anyOf": [
             {
