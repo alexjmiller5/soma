@@ -1686,6 +1686,18 @@ column.
   referenced id. Narrow tokens (`inspectTable`) deny a write that carries a
   column whose target is not an ordinary table.
 
+## Link tables
+
+A link table is a relation that carries its own data (a role, an amount, a
+date). `soma table link <table> <a> <b>` marks it: `catalog_tables.kind` =
+`link`, `catalog_tables.ends` = the JSON pair `[a, b]`, both single `ref`
+columns. It refuses while two live rows already share a pair. The pair rule
+is the enforced invariant `link-<table>` (live row, same `a` and `b`, other
+id), so the CLI, core and hub writers hold it through the ordinary rule path;
+it reads only its own table, so a narrow `tables:write` token keeps working.
+`--off` removes the rule and sets the kind back to `table`. Iris reads `kind`
+and `ends` from the catalog to show the linked rows on both end tables.
+
 ## Read-only transition dates
 
 The optional synced catalog_history_dates table defines virtual date_or_datetime

@@ -88,7 +88,7 @@ async function plan(db,tenant,input,actor=null,operationId=null){
     const {results:props}=await view.prepare('SELECT ref_table,options_sql FROM catalog_properties WHERE tbl=? AND deleted_at IS NULL ORDER BY id').bind(table).all();
     for(const p of props)if(p.ref_table)targets.push({table:p.ref_table,id:null});
     if(props.some(p=>p.options_sql)){
-      const {results:catalog}=await view.prepare("SELECT id FROM catalog_tables WHERE deleted_at IS NULL AND (kind IS NULL OR kind='table') ORDER BY id LIMIT 2001").all();
+      const {results:catalog}=await view.prepare("SELECT id FROM catalog_tables WHERE deleted_at IS NULL AND (kind IS NULL OR kind IN ('table','link')) ORDER BY id LIMIT 2001").all();
       if(catalog.length>2000)fail('changeset_capacity');
       for(const {id} of catalog)targets.push({table:id,id:null});
     }

@@ -162,7 +162,7 @@ async function readPage(db,tenant,config,name,body){
   }else{
     // Filter by authorized base tables before paging; inaccessible proposals
     // cannot create empty pages, cursors, placeholders or visible counts.
-    const {results:catalog}=await view.prepare("SELECT id FROM catalog_tables WHERE deleted_at IS NULL AND (kind IS NULL OR kind='' OR kind='table') ORDER BY id").all();
+    const {results:catalog}=await view.prepare("SELECT id FROM catalog_tables WHERE deleted_at IS NULL AND (kind IS NULL OR kind IN ('','table','link')) ORDER BY id").all();
     const allowed=[];
     for(const {id} of catalog){
       if(body.target && body.target.table!==id || !permits(tenant,{table:id,rowId:'authorization'}))continue;

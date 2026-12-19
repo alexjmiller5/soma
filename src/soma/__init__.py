@@ -1962,6 +1962,12 @@ def main(argv: list[str] | None = None) -> int:
         ("restore", "bring a deleted table back"),
     ):
         t_sub.add_parser(verb, help=text).add_argument("name")
+    t_link = t_sub.add_parser(
+        "link", help="make a table a link table: one live row per pair of its two ref ends"
+    )
+    t_link.add_argument("name")
+    t_link.add_argument("ends", nargs="*", metavar="END")
+    t_link.add_argument("--off", action="store_true", help="make it a plain table again")
     t_set = t_sub.add_parser("set", help="describe a table in the catalog")
     t_set.add_argument("name")
     for f in (
@@ -2275,6 +2281,14 @@ def _dispatch(args: argparse.Namespace, path: Path) -> int:
         elif args.table_command == "rename":
             rename_table(path, args.old, args.new)
             print(f"renamed {args.old} -> {args.new}")
+        elif args.table_command == "link":
+            if not args.off and len(args.ends) != 2:
+                raise ValueError("name the two end columns, or pass --off")
+            print(
+                json.dumps(
+                    catalog.link_table(path, args.name, *args.ends, on=not args.off), indent=2
+                )
+            )
         elif args.table_command in ("delete", "restore"):
             catalog.delete_table(path, args.name, args.table_command == "delete")
             print(f"{args.table_command}d table {args.name}")

@@ -417,3 +417,22 @@ test("a deleted table refuses push, insert and row deletes until restored, and s
   out = await push(cols, [row({ name: "B", updated_at: at(4) })]);
   expect(out).toMatchObject({ upserted: 1, rejected: [] });
 });
+
+test("a link table keeps one live row per pair of ends on push", async () => {
+  const db = new D1Shim();
+  for (const sql of [
+    `CREATE TABLE catalog_properties (id TEXT PRIMARY KEY, tbl TEXT, col TEXT, sort INTEGER, type TEXT, required INTEGER, default_value TEXT, options TEXT, options_sql TEXT, ref_table TEXT, inverse TEXT, ordered INTEGER, derived_by TEXT, inputs TEXT, immutable INTEGER, deprecated INTEGER, deleted_at TEXT)`,
+    `CREATE TABLE catalog_rules (id TEXT PRIMARY KEY, scope TEXT, tbl TEXT, kind TEXT, enforce INTEGER, sql TEXT, text TEXT, deleted_at TEXT)`,
+    `CREATE TABLE links (id TEXT PRIMARY KEY, a TEXT, b TEXT, role TEXT, updated_at TEXT, deleted_at TEXT, hub_at TEXT)`,
+    `INSERT INTO catalog_rules VALUES ('link-links','table','links','invariant',1,'SELECT c.id FROM changed c WHERE c.deleted_at IS NULL AND EXISTS (SELECT 1 FROM "links" r WHERE r.deleted_at IS NULL AND r.id <> c.id AND r."a" = c."a" AND r."b" = c."b")','A live links row already links this a and b.',NULL)`,
+  ]) await db.prepare(sql).run();
+  const columns = ["id", "a", "b", "role", "updated_at", "deleted_at"];
+  const link = (o) => ({ id: "l1", a: "x", b: "y", role: null, updated_at: "2026-12-19T00:00:00.000Z", deleted_at: null, ...o });
+  let out = await ROUTES["/v1/rows/push"]({ table: "links", columns, rows: [link({}), link({ id: "l2", b: "z" })] }, db);
+  expect(out.rejected).toEqual([]);
+  out = await ROUTES["/v1/rows/push"]({ table: "links", columns, rows: [link({ id: "l3" })] }, db);
+  expect(out.rejected[0]).toMatchObject({ id: "l3" });
+  // editing the extra data of an existing pair is fine
+  out = await ROUTES["/v1/rows/push"]({ table: "links", columns, rows: [link({ role: "host", updated_at: "2026-12-19T01:00:00.000Z" })] }, db);
+  expect(out.rejected).toEqual([]);
+});

@@ -40,5 +40,6 @@
     "text": "A single captured clock belongs to the write",
     "allowed": {"name": "Accepted"},
     "blocked": {"name": "Rejected"}
-  }
+  },
+  {"id": "link-pair", "sql": "SELECT c.id FROM changed c WHERE c.deleted_at IS NULL AND EXISTS (SELECT 1 FROM \"items\" r WHERE r.deleted_at IS NULL AND r.id <> c.id AND r.\"name\" = c.\"name\" AND r.\"qty\" = c.\"qty\")", "text": "A live items row already links this name and qty.", "allowed": {"qty": 4}, "blocked": {"qty": 7}}
 ]

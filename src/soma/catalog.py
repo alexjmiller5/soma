@@ -28,6 +28,8 @@ CATALOG_TABLES = {
         "display:text",
         # deleted: hidden and closed to row writes, kept in full (`soma table restore`)
         "deprecated:integer",
+        # a link table (kind link): JSON pair of its two `ref` end columns
+        "ends:text",
     ],
     "catalog_properties": [
         "tbl:text",
@@ -541,6 +543,47 @@ def protect_reference(path: Path, tbl: str, col: str, on: bool = True) -> dict |
         sql="SELECT c.id FROM changed c WHERE c.deleted_at IS NOT NULL AND EXISTS "
         f"(SELECT 1 FROM {qi(tbl)} r WHERE r.deleted_at IS NULL AND {holds})",
     )
+
+
+def link_table(path: Path, table: str, a: str = "", b: str = "", on: bool = True) -> dict:
+    """Mark `table` a link table: a relation carrying its own data between the rows its
+    two `ref` ends point at, one live row per pair (an enforced rule, so every
+    validator holds it)."""
+    rule_id = f"link-{table}"
+    if not on:
+        rm_rule(path, rule_id)
+        return set_table(path, table, kind="table", ends=None)
+    if not a or not b or a == b:
+        raise ValueError("a link table needs two different end columns")
+    with _pkg().connect(path) as conn:
+        props = {p["col"]: p for p in properties(conn, table)}
+        for col in (a, b):
+            p = props.get(col)
+            if not p or p.get("type") != "ref" or not p.get("ref_table"):
+                raise ValueError(f"{table}.{col} is not a single ref column with a ref_table")
+        dupes = conn.execute(
+            f"SELECT group_concat(id, ', ') AS ids FROM (SELECT id, {qi(a)} AS a, {qi(b)} AS b "
+            f"FROM {qi(table)} WHERE deleted_at IS NULL AND {qi(a)} IS NOT NULL AND {qi(b)} IS NOT NULL "
+            "ORDER BY id) GROUP BY a, b HAVING count(*) > 1"
+        ).fetchall()
+    if dupes:
+        raise ValueError(
+            "rows link the same pair; delete the extras first: "
+            + "; ".join(r["ids"] for r in dupes)
+        )
+    set_rule(
+        path,
+        rule_id,
+        scope="table",
+        tbl=table,
+        kind="invariant",
+        enforce=1,
+        text=f"A live {table} row already links this {a} and {b}.",
+        sql="SELECT c.id FROM changed c WHERE c.deleted_at IS NULL AND EXISTS "
+        f"(SELECT 1 FROM {qi(table)} r WHERE r.deleted_at IS NULL AND r.id <> c.id "
+        f"AND r.{qi(a)} = c.{qi(a)} AND r.{qi(b)} = c.{qi(b)})",
+    )
+    return set_table(path, table, kind="link", ends=json.dumps([a, b]))
 
 
 def set_table(path: Path, table_id: str, **fields) -> dict:
@@ -2527,6 +2570,10 @@ def doc(conn: sqlite3.Connection, tbl: str | None = None) -> str:
             lines.append(f"- **Read by:** {', '.join(json.loads(meta['consumers']))}")
         if meta.get("display"):
             lines.append(f"- **Row title:** `{meta['display']}`")
+        if meta.get("kind") == "link" and meta.get("ends"):
+            refs = {p["col"]: p.get("ref_table") for p in properties(conn, t)}
+            a, b = json.loads(meta["ends"])
+            lines.append(f"- **Link table:** `{a}` → {refs.get(a)} and `{b}` → {refs.get(b)}")
         if meta.get("description"):
             lines += ["", meta["description"]]
         props = properties(conn, t)

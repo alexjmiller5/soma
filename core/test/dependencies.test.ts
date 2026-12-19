@@ -18,6 +18,8 @@ function fixture(rule = rules[0]) {
   for (const [col, type] of [['name','text'],['qty','int']]) remote.db.query('INSERT INTO catalog_properties(id,tbl,col,type,updated_at,hub_at) VALUES (?,?,?,?,?,?)').run(`items.${col}`,'items',col,type,T0,T1);
   remote.db.query('INSERT INTO catalog_rules(id,tbl,kind,enforce,sql,text,updated_at,hub_at) VALUES (?,?,?,?,?,?,?,?)').run(rule.id,'items','invariant',1,rule.sql,rule.text,T0,T1);
   remote.db.query('INSERT INTO items(id,name,qty,created_at,updated_at,hub_at) VALUES (?,?,?,?,?,?)').run('edited','Initial',2,T0,T0,T1);
+  // the row the link-pair case collides with
+  if (rule.id === 'link-pair') remote.db.query('INSERT INTO items(id,name,qty,created_at,updated_at,hub_at) VALUES (?,?,?,?,?,?)').run('untouched','Initial',7,T0,T0,T1);
   remote.db.query('INSERT INTO limits(id,qty,updated_at,hub_at) VALUES (?,?,?,?)').run('cap',5,T0,T1);
   return { ...result, db: result.db as Inspectable };
 }
