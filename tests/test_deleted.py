@@ -183,3 +183,11 @@ def test_a_deleted_table_stays_deleted_through_a_rename(db, cli):
         execute_sql(db, "UPDATE gadgets SET name = 'Z'")
     cli("table", "restore", "gadgets")
     execute_sql(db, "UPDATE gadgets SET name = 'Z'")
+
+
+def test_a_deleted_table_with_no_cataloged_column_still_refuses_writes(db, cli):
+    cli("property", "rm", "widgets.name")
+    cli("property", "rm", "widgets.legacy")
+    cli("table", "delete", "widgets")
+    with pytest.raises(ValidationError, match="soma table restore widgets"):
+        execute_sql(db, "UPDATE widgets SET name = 'Z'")
