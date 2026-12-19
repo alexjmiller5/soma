@@ -40,6 +40,16 @@ async function fixture(settings={}) {
   return {db,call,remove,row,history,mint};
 }
 
+test('a deleted table refuses a row delete until restored',async()=>{
+  const {db,remove,row,history}=await fixture();
+  db.db.exec("ALTER TABLE catalog_tables ADD COLUMN deprecated INTEGER; UPDATE catalog_tables SET deprecated=1");
+  expect((await remove()).status).toBe(422);
+  expect(row().deleted_at).toBe(null);
+  expect(history()).toEqual([]);
+  db.db.exec("UPDATE catalog_tables SET deprecated=0");
+  expect((await remove()).status).toBe(200);
+});
+
 test('scoped deletion commits the tombstone, normal history and a replayable receipt',async()=>{
   const {call,remove,row,history,mint}=await fixture();
   const first=await remove();

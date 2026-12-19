@@ -375,3 +375,32 @@ test("schema push replays an absent view drop before its replacement", async () 
   expect((await db.prepare("SELECT count(*) AS n FROM _schema_log").first()).n).toBe(2);
   await expect(ROUTES["/v1/schema/push"]({ entries: [{ ...entries[0], ddl: "ALTER TABLE absent ADD COLUMN x TEXT" }] }, db)).rejects.toThrow("no such table");
 });
+
+test("a deleted table refuses push, insert and row deletes until restored, and still reads", async () => {
+  const db = new D1Shim();
+  await seed(db);
+  const at = (day) => `2026-09-0${day}T00:00:00.000Z`;
+  for (const sql of [
+    "CREATE TABLE catalog_tables (id TEXT PRIMARY KEY, kind TEXT, deprecated INTEGER, deleted_at TEXT)",
+    "INSERT INTO catalog_tables (id, deprecated) VALUES ('places', 1)",
+    `INSERT INTO places (id, status, name, updated_at) VALUES ('a','want','A','${at(1)}')`,
+  ]) await db.prepare(sql).run();
+  const refused = (id) => [{ id, col: null, rule: "table-deleted", message: "places is deleted. Run `soma table restore places` before writing its rows." }];
+  const push = (columns, rows) => ROUTES["/v1/rows/push"]({ table: "places", columns, rows }, db);
+  let out = await push(cols, [row({ name: "B", updated_at: at(4) })]);
+  expect(out).toMatchObject({ upserted: 0, rejected: refused("a") });
+  out = await push(cols, [row({ id: "new" })]);
+  expect(out).toMatchObject({ upserted: 0, rejected: refused("new") });
+  out = await push(["id", "deleted_at", "updated_at"], [{ id: "a", deleted_at: at(5), updated_at: at(5) }]);
+  expect(out).toMatchObject({ upserted: 0, rejected: refused("a") });
+  out = await ROUTES["/v1/rows/insert"]({ table: "places", columns: cols, rows: [row({ id: "fresh" })] }, db);
+  expect(out).toMatchObject({ inserted: [], rejected: refused("fresh") });
+  // an echo of what the hub already holds is not a write
+  expect((await push(cols, [row({ updated_at: at(1) })])).rejected).toEqual([]);
+  const pulled = await ROUTES["/v1/rows/pull"]({ table: "places", columns: ["id", "name"], since: "" }, db);
+  expect(pulled.rows).toEqual([{ id: "a", name: "A" }]);
+  expect((await db.prepare("SELECT id, name, deleted_at FROM places").all()).results).toEqual([{ id: "a", name: "A", deleted_at: null }]);
+  await db.prepare("UPDATE catalog_tables SET deprecated = 0").run();
+  out = await push(cols, [row({ name: "B", updated_at: at(4) })]);
+  expect(out).toMatchObject({ upserted: 1, rejected: [] });
+});

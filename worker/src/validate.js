@@ -1,7 +1,7 @@
 // Hub-side validation: the pure row validator lives in soma-core (shared with
 // every UI client); this module adds what needs D1 - resolving stored rows,
 // refs and options before calling it, and the provenance hashes.
-import { allowed, asList, ident, qident, same, validEditTimestamp, validateRow } from "../../core/src/validate.ts";
+import { allowed, asList, ident, qident, same, tableDeleted, validEditTimestamp, validateRow } from "../../core/src/validate.ts";
 
 import {assertPublicSql} from './governance-isolation.js';
 
@@ -25,8 +25,8 @@ async function tableExists(db, name) {
 export const liveRef = (table, x) => `EXISTS (SELECT 1 FROM (SELECT NULL AS deleted_at) WHERE EXISTS (
   SELECT 1 FROM ${qident(table)} WHERE ${qident(table)}.id=${x} AND deleted_at IS NULL))`;
 
-export async function propertiesFor(db, table) {
-  if (ENGINE_TABLES.has(table) || !(await tableExists(db, "catalog_properties"))) return [];
+export async function propertiesFor(db, table, cataloged = null) {
+  if (ENGINE_TABLES.has(table) || !(cataloged ?? await tableExists(db, "catalog_properties"))) return [];
   const { results } = await db
     .prepare("SELECT * FROM catalog_properties WHERE deleted_at IS NULL AND tbl = ? ORDER BY sort, col")
     .bind(table).all();
@@ -76,7 +76,10 @@ export async function proofHashes(db, typeOf, inputs, row, cols = []) {
 
 // Pre-resolve every lookup the pure validator needs (D1 is async), then validate.
 export async function validatePush(db, table, rows, storageDb = null, insertOnly = false) {
-  const exists = await tableExists(db, table);
+  // One schema read answers all three questions below.
+  const names = new Set((await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN (?,'catalog_properties','catalog_tables')")
+    .bind(table).all()).results?.map((r) => r.name));
+  const exists = names.has(table);
   // One read for the whole push (D1 caps bind params at ~100), not one per row:
   // a push of 500 rows must not cost 500 round trips.
   const stored = new Map();
@@ -103,7 +106,10 @@ export async function validatePush(db, table, rows, storageDb = null, insertOnly
     // Ignored content must not reach catalog lookups, validation or defaults.
     if (!rows.length) return {accepted:[],rejected,existing,expected:[],transitions:[],props:[]};
   }
-  const props = await propertiesFor(db, table);
+  const props = await propertiesFor(db, table, names.has("catalog_properties"));
+  // Read as scopes.js reads it, so a scoped write shares the guarded read.
+  const deleted = !ENGINE_TABLES.has(table) && names.has("catalog_tables")
+    && (await db.prepare('SELECT * FROM catalog_tables WHERE id=? AND deleted_at IS NULL').bind(table).first())?.deprecated;
   const typeOf = Object.fromEntries(props.map((p) => [p.col, p.type]));
   const derivedCols = new Set(props.filter((p) => p.derived_by).map((p) => p.col));
 
@@ -147,6 +153,10 @@ export async function validatePush(db, table, rows, storageDb = null, insertOnly
     const before = stored.get(row.id) ?? null;
     if (before && row.updated_at <= before.updated_at) {
       accepted.push(row);
+      continue;
+    }
+    if (deleted) {
+      rejected.push({ id: row.id, ...tableDeleted(table), col: null });
       continue;
     }
     if (storageDb) row = storageRow(schema, before ? row : {...defaults.get(row.id), ...row});

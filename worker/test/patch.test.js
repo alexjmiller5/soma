@@ -29,6 +29,17 @@ function fresh() {
 const row = db => db.db.query("SELECT * FROM items WHERE id='a'").get();
 const history = db => db.db.query('SELECT col,old,new FROM history ORDER BY col').all();
 
+test('a deleted table refuses an edit until restored', async () => {
+  const {db,patch}=fresh();
+  db.db.exec("ALTER TABLE catalog_tables ADD COLUMN deprecated INTEGER; UPDATE catalog_tables SET deprecated=1");
+  const before=row(db);
+  expect((await patch()).status).toBe(422);
+  expect(row(db)).toEqual(before);
+  expect(history(db)).toEqual([]);
+  db.db.exec("UPDATE catalog_tables SET deprecated=0");
+  expect((await patch()).status).toBe(200);
+});
+
 test('conditional edit commits a sparse change, revision and history through the HTTP endpoint', async () => {
   const {db,patch}=fresh();
   const response=await patch();
