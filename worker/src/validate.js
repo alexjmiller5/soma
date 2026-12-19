@@ -19,6 +19,12 @@ async function tableExists(db, name) {
   return !!(await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").bind(name).first());
 }
 
+// Is `x` a live row of a reference target: a table, or a view with an `id`
+// column? A view may have no `deleted_at`; the name then resolves to the outer
+// NULL, so every row the view returns is live. A target without `id` is an error.
+export const liveRef = (table, x) => `EXISTS (SELECT 1 FROM (SELECT NULL AS deleted_at) WHERE EXISTS (
+  SELECT 1 FROM ${qident(table)} WHERE ${qident(table)}.id=${x} AND deleted_at IS NULL))`;
+
 export async function propertiesFor(db, table) {
   if (ENGINE_TABLES.has(table) || !(await tableExists(db, "catalog_properties"))) return [];
   const { results } = await db
@@ -103,11 +109,11 @@ export async function validatePush(db, table, rows, storageDb = null, insertOnly
 
   const refSet = new Set();
   for (const p of props.filter((p) => (p.type === "ref" || p.type === "multi_ref") && p.ref_table)) {
-    if (!(await tableExists(db, p.ref_table))) continue;
+    if (!(await db.prepare("SELECT 1 FROM sqlite_master WHERE type IN ('table','view') AND name=?").bind(p.ref_table).first())) continue;
     const ids = new Set();
     for (const r of rows) for (const x of asList(r[p.col]) ?? [r[p.col]]) if (x != null) ids.add(x);
     if (ids.size) {
-      const { results } = await db.prepare(`SELECT id FROM ${qident(p.ref_table)} WHERE id IN (SELECT value FROM json_each(?)) AND deleted_at IS NULL`)
+      const { results } = await db.prepare(`SELECT value AS id FROM json_each(?) AS j WHERE ${liveRef(p.ref_table, 'j.value')}`)
         .bind(JSON.stringify([...ids])).all();
       for (const hit of results ?? []) refSet.add(`${p.ref_table}:${hit.id}`);
     }

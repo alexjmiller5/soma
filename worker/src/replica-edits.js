@@ -1,5 +1,5 @@
 import { asList, qident, same, validEditTimestamp } from '../../core/src/validate.ts';
-import { propertiesFor } from './validate.js';
+import { liveRef, propertiesFor } from './validate.js';
 
 const managed = new Set(['id', 'created_at', 'updated_at', 'hub_at', 'deleted_at']);
 const cell = value => value === null || typeof value === 'string' ||
@@ -68,8 +68,8 @@ export async function reconcileEdits(view, table, rows, bases, history) {
       if (property?.ref_table && ['ref','multi_ref'].includes(property.type) && next != null && next !== '') {
         const references = property.type === 'multi_ref' ? asList(next) : [next];
         if (references?.length) {
-          const {results: liveRefs} = await view.prepare(`SELECT id FROM ${qident(property.ref_table)}
-            WHERE id IN (SELECT value FROM json_each(?)) AND deleted_at IS NULL`).bind(JSON.stringify(references)).all();
+          const {results: liveRefs} = await view.prepare(`SELECT value AS id FROM json_each(?) AS j
+            WHERE ${liveRef(property.ref_table, 'j.value')}`).bind(JSON.stringify(references)).all();
           const liveIds = new Set(liveRefs.map(ref => ref.id));
           const available = references.filter(id => liveIds.has(id));
           if (available.length !== references.length) {

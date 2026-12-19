@@ -2,7 +2,7 @@ import { reconcileEdits } from './replica-edits.js';
 // D1 has transactional batch(), not an interactive JavaScript transaction.
 // Keep preflight honest with read-set assertions inside the same batch.
 import { historyPlan, historyStatements } from './history.js';
-import { literal, qident, validatePush } from './validate.js';
+import { literal, liveRef, qident, validatePush } from './validate.js';
 import {assertPublicSql} from './governance-isolation.js';
 import { markChanged } from './changes.js';
 import { supportedRuleSql } from '../../core/src/rule-sql.ts';
@@ -505,7 +505,7 @@ function dependencyConditions(props, event, approval) {
     const active = `NEW.deleted_at IS NULL AND ${touched} AND ${v} IS NOT NULL AND ${v} <> ''`;
     const checks = [];
     if (p.ref_table && ['ref','multi_ref'].includes(p.type)) {
-      const missing = x=>`NOT EXISTS (SELECT 1 FROM ${qident(p.ref_table)} WHERE id=${x} AND deleted_at IS NULL)`;
+      const missing = x=>`NOT ${liveRef(p.ref_table,x)}`;
       const invalid = p.type === 'ref' ? missing(v) : `EXISTS (SELECT 1 FROM json_each(${v}) item WHERE ${missing('item.value')})`;
       checks.push({error:`life_property_${i}_ref`,condition:`${active} AND ${invalid}`});
     }
