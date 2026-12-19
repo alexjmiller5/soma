@@ -239,6 +239,13 @@ def _table_exists(conn: sqlite3.Connection, name: str) -> bool:
     return row is not None
 
 
+def _is_view(conn: sqlite3.Connection, name: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='view' AND name=?", (name,)
+    ).fetchone()
+    return row is not None
+
+
 def has_catalog(conn: sqlite3.Connection) -> bool:
     return _table_exists(conn, "catalog_properties")
 
@@ -439,6 +446,11 @@ def set_property(path: Path, tbl: str, col: str, **fields) -> dict:
         merged = {**stored, **fields}
         if merged.get("ordered") and merged.get("type") != "multi_ref":
             raise ValueError("ordered is a setting of a multi_ref column")
+    if fields.get("ref_table"):
+        with _pkg().connect(path) as conn:
+            target = fields["ref_table"]
+            if _is_view(conn, target) and "id" not in physical_columns(conn, target):
+                raise ValueError(f"view {target} has no id column to reference")
     if "derive_when" in fields:
         gate = fields["derive_when"] or None
         fields["derive_when"] = gate
@@ -497,8 +509,11 @@ def protect_reference(path: Path, tbl: str, col: str, on: bool = True) -> dict |
         return None
     with _pkg().connect(path) as conn:
         prop = next((p for p in properties(conn, tbl) if p["col"] == col), None)
+        view = prop and prop.get("ref_table") and _is_view(conn, prop["ref_table"])
     if not prop or prop.get("type") not in ("ref", "multi_ref") or not prop.get("ref_table"):
         raise ValueError(f"{tbl}.{col} is not a reference column with a ref_table")
+    if view:
+        raise ValueError(f"{prop['ref_table']} is a view: its rows cannot be trashed")
     holds = (
         f"r.{qi(col)} = c.id"
         if prop["type"] == "ref"
@@ -751,12 +766,21 @@ def validate_row(
 
 
 def _ref_ok(conn):
+    """Is `rid` a live row of the target: a table, or a view with an `id` column?"""
+    live: dict = {}
+
     def ok(ref_table, rid):
-        if not _table_exists(conn, ref_table):
+        if ref_table not in live:
+            cols = physical_columns(conn, ref_table)
+            # A target without deleted_at (a view may be one) has no trashed rows.
+            live[ref_table] = "id" in cols and (
+                "deleted_at IS NULL" if "deleted_at" in cols else "1"
+            )
+        if not live[ref_table]:
             return False
         return (
             conn.execute(
-                f"SELECT 1 FROM {qi(ref_table)} WHERE id = ? AND deleted_at IS NULL", (rid,)
+                f"SELECT 1 FROM {qi(ref_table)} WHERE id = ? AND {live[ref_table]}", (rid,)
             ).fetchone()
             is not None
         )
@@ -1225,10 +1249,13 @@ def pair(
         a = next((p for p in properties(conn, tbl) if p["col"] == col), None)
         b = next((p for p in properties(conn, other_tbl) if p["col"] == other_col), None)
         physical = _table_exists(conn, other_tbl) and other_col in physical_columns(conn, other_tbl)
+        view = _is_view(conn, other_tbl)
     if not a or a.get("type") not in REFERENCES or not a.get("ref_table"):
         raise ValueError(f"{tbl}.{col} is not a reference column")
     if a["ref_table"] != other_tbl:
         raise ValueError(f"{tbl}.{col} references {a['ref_table']}, not {other_tbl}")
+    if view:
+        raise ValueError(f"{other_tbl} is a view: a pair needs a table to store its side of a link")
     if b and (b.get("type") not in REFERENCES or b.get("ref_table") != tbl):
         raise ValueError(f"{other_tbl}.{other_col} is not a reference to {tbl}")
     if b and type and b["type"] != type:
