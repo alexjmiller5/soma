@@ -6,7 +6,7 @@ import { coverageProblem } from './coverage.ts';
 import { skippedTableNames } from './status.ts';
 import { supportedRuleSql } from './rule-sql.ts';
 import { isSearchTrigger } from './search.ts';
-import { asList, empty, qident, same, validEditTimestamp, validateRow, type Property, type Row, type Violation } from './validate.ts';
+import { asList, empty, qident, same, tableDeleted, validEditTimestamp, validateRow, type Property, type Row, type Violation } from './validate.ts';
 import { cellValue, linkIds, mirrorChange, paired, partners, type LinkStore } from './inverse.ts';
 
 import type { WriteViolation, Writeability, WriteabilityArgs } from './contract.generated.ts';
@@ -140,6 +140,10 @@ export async function prepareWriteStorage(db: SqlDriver, table: string, fail: Fa
 }
 async function prepareWrite(db: SqlDriver, table: string, fail: Fail) {
   const cols = await prepareWriteStorage(db, table, fail);
+  if ((await db.all("SELECT 1 FROM main.sqlite_master WHERE type='table' AND name='catalog_tables'")).length
+    && (await db.all('SELECT * FROM main.catalog_tables WHERE id=? AND deleted_at IS NULL', [table])).some(e => Number(e.deprecated))) {
+    fail('', 'table-deleted', tableDeleted(table).message);
+  }
   // A table this device does not sync never uploads an edit; its local rows are read-only.
   let skipped: string[];
   try { skipped = await skippedTableNames(db); }

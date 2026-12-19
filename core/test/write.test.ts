@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from 'bun:test';
-import { writeRow, ValidationError } from '../src/write.ts';
+import { writeRow, writeability, ValidationError } from '../src/write.ts';
+import { readCatalog } from '../src/catalog.ts';
 import { sync } from '../src/sync.ts';
 import { schema, setup, TestSql, T0, T1 } from './support.ts';
 import { qident, type Row } from '../src/validate.ts';
@@ -68,6 +69,23 @@ test('a stored deprecated value is not this edit\'s claim, matching the hub and 
   await rejects(writeRow(db, 'items', { id: 'old', legacy: 'new' }, clock), 'deprecated', 'legacy');
   await rejects(writeRow(db, 'items', { name: 'Fresh', legacy: 'x' }, { ...clock, id: () => 'fresh' }), 'deprecated', 'legacy');
   expect(await db.all("SELECT id,name,legacy FROM items ORDER BY id")).toEqual([{ id: 'old', name: 'After', legacy: 'kept' }]);
+});
+
+test('a deleted table refuses create, edit and delete until restored, and the catalog carries its flag', async () => {
+  const db = await local();
+  await db.run('CREATE TABLE catalog_tables (id TEXT PRIMARY KEY, kind TEXT, deprecated INTEGER, updated_at TEXT, deleted_at TEXT)');
+  await db.run("INSERT INTO catalog_tables(id) VALUES ('items')");
+  await writeRow(db, 'items', { name: 'Kept' }, clock);
+  await db.run("UPDATE catalog_tables SET deprecated=1 WHERE id='items'");
+  expect((await readCatalog(db)).tables).toMatchObject([{ id: 'items', deprecated: 1 }]);
+  for (const values of [{ name: 'New' }, { id: 'item-1', name: 'Edited' }, { id: 'item-1', deleted_at: true }]) {
+    const error = await rejects(writeRow(db, 'items', values, { ...clock, id: () => 'item-2' }), 'table-deleted');
+    expect(error.violations[0]!.message).toBe('items is deleted. Run `soma table restore items` before writing its rows.');
+  }
+  expect(await writeability(db, { table: 'items' })).toMatchObject({ writable: false, reason: { rule: 'table-deleted' } });
+  expect(await db.all('SELECT id,name,deleted_at FROM items')).toEqual([{ id: 'item-1', name: 'Kept', deleted_at: null }]);
+  await db.run("UPDATE catalog_tables SET deprecated=0 WHERE id='items'");
+  expect(await writeRow(db, 'items', { id: 'item-1', name: 'Edited' }, clock)).toMatchObject({ name: 'Edited' });
 });
 
 test('validation rolls back the actual update and history, including merged required and derived fields', async () => {
