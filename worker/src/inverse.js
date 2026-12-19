@@ -107,6 +107,9 @@ export async function claimPaired(view, table, rows, originals, history) {
   });
 }
 
+// About 30,000 row ids, well inside D1's 2 MB value limit.
+const CELL_BYTES = 1_100_000;
+
 // Counterpart writes for the accepted transitions of one checked write: system
 // writes that run after the write's own triggers are gone (no history, no
 // approval), stamped so every replica pulls them. Their reads join the write's
@@ -184,10 +187,14 @@ export async function mirrorPlan(view, db, table, props, transitions, jsonChunks
   }
   const statements = [];
   for (const {name, cols, rows: list} of shapes.values()) {
-    const chunks = jsonChunks(list);
-    if (!chunks) throw new Error('life_write_budget');
+    // A list too long for one JSON chunk binds its cells directly, up to the cell limit.
+    const long = list.filter(r => !jsonChunks([r])), chunks = jsonChunks(list.filter(r => !long.includes(r)));
+    if (long.some(r => cols.some(c => String(r[c] ?? '').length > CELL_BYTES))) throw new Error('life_write_budget');
+    const stamp = (await columnsOf(name)).has('hub_at') ? `,"hub_at"=${NOW}` : '';
+    for (const r of long) statements.push(db.prepare(`UPDATE ${qident(name)} SET ${[...cols, 'updated_at'].map(c => `${qident(c)}=?`).join(',')}${stamp} WHERE id=?`)
+      .bind(...cols.map(c => r[c]), r.updated_at, r.id));
     const sets = [...cols, 'updated_at'].map(c => `${qident(c)}=json_extract(j.value,'$.${ident(c)}')`);
-    if ((await columnsOf(name)).has('hub_at')) sets.push(`"hub_at"=${NOW}`);
+    if (stamp) sets.push(stamp.slice(1));
     for (const chunk of chunks) statements.push(db.prepare(`UPDATE ${qident(name)} SET ${sets.join(',')}
       FROM json_each(?) AS j WHERE ${qident(name)}.id=json_extract(j.value,'$.id')`).bind(chunk));
   }

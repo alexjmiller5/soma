@@ -237,6 +237,26 @@ test("a wide push mirrors within D1's statement, parameter and compound limits",
   } finally { await db.close(); }
 }, 60000);
 
+test("a counterpart list far past one JSON chunk still takes a link, up to the cell limit", async () => {
+  const db = new LimitedD1();
+  try {
+    for (const sql of [
+      `CREATE TABLE catalog_properties (id TEXT PRIMARY KEY, tbl TEXT, col TEXT, sort INTEGER, type TEXT, options TEXT, options_sql TEXT, max_items INTEGER, ref_table TEXT, inverse TEXT, derived_by TEXT, default_value TEXT, inputs TEXT, ${sync})`,
+      `CREATE TABLE groups (id TEXT PRIMARY KEY, item_ids TEXT, ${sync})`,
+      `CREATE TABLE items (id TEXT PRIMARY KEY, group_ids TEXT, ${sync})`,
+      "INSERT INTO catalog_properties(id,tbl,col,type,ref_table,inverse) VALUES ('groups.item_ids','groups','item_ids','multi_ref','items','group_ids'),('items.group_ids','items','group_ids','multi_ref','groups','item_ids')",
+    ]) await db.prepare(sql).run();
+    const held = (n) => list([...Array(n).keys()].map((i) => String(i).padStart(32, "0")));
+    await db.prepare(`INSERT INTO groups(id,item_ids,updated_at,hub_at) VALUES ('g0',?,'${T0}','${T0}'),('g1',?,'${T0}','${T0}')`).bind(held(20000), held(31500)).run();
+    const send = (id, g) => ROUTES["/v1/rows/push"]({ table: "items", columns: ["id", "group_ids", "updated_at"], rows: [{ id, group_ids: list([g]), updated_at: at(1) }] }, db);
+    expect(await send("new", "g0")).toMatchObject({ upserted: 1, rejected: [] });
+    const g0 = await db.prepare("SELECT json_array_length(item_ids) AS n, item_ids LIKE '%\"new\"]' AS last, updated_at FROM groups WHERE id='g0'").first();
+    expect(g0).toEqual({ n: 20001, last: 1, updated_at: "2026-01-01T00:00:00.001Z" });
+    expect(await send("over", "g1")).toMatchObject({ upserted: 0, rejected: [{ id: "over", rule: "write-budget" }] });
+    expect(await db.prepare("SELECT json_array_length(item_ids) AS n FROM groups WHERE id='g1'").first()).toEqual({ n: 31500 });
+  } finally { await db.close(); }
+}, 60000);
+
 // An ordered list: the order of its ids is the owner's data.
 function ordered() {
   const db = hub();

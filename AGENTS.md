@@ -1608,7 +1608,9 @@ restoring a row changes no link.
   history, need no approval and need no grant on the other table. Each is
   stamped `updated_at` = stored plus one millisecond and a fresh `hub_at`. A
   full counterpart list throws `life_inverse_max`, which isolates and rejects
-  that row (`max_items`); `rows/patch` answers 422. Writers that bypass
+  that row (`max_items`); `rows/patch` answers 422. A counterpart row too long
+  for one JSON chunk binds its cells in its own `UPDATE`; a cell past
+  `CELL_BYTES` (about 30,000 ids) rejects the write with `write-budget`. Writers that bypass
   `commitChecked` (creation, intake, changesets, derivations) and `LocalHub` do
   not mirror.
 - **check, rename, doc.** `catalog.unmirrored` reports rule `inverse` for a live
