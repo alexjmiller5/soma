@@ -57,7 +57,10 @@ async function prepareInvariants(db: SqlDriver, table: string, props: Property[]
         catch { fail(String(rules[index].col ?? ''), 'invariant', `Enforced invariant ${rules[index].id} cannot compile with the portable before/changed/now contexts.`); }
       }
     } else {
+      const views = new Set((await db.all("SELECT name FROM main.sqlite_master WHERE type='view'")).map(r => r.name));
       for (const p of props) {
+        // A view target is as complete as the tables it reads.
+        if (['ref','multi_ref'].includes(p.type ?? '') && views.has(p.ref_table ?? '')) statements.push({ sql: `SELECT id FROM main.${qident(p.ref_table!)}` });
         if (p.options_sql) statements.push({ sql: `SELECT * FROM (${p.options_sql})` });
         if (typeof p.default_value === 'string' && p.default_value.startsWith('sql:')) {
           statements.push({ sql: `SELECT (${p.default_value.slice(4)}) AS value` });
@@ -76,7 +79,7 @@ async function prepareInvariants(db: SqlDriver, table: string, props: Property[]
       for (const p of props) {
         if (['ref','multi_ref'].includes(p.type ?? '')) {
           if (typeof p.ref_table !== 'string' || !p.ref_table) fail(p.col, 'catalog', 'Reference property has no ref_table; repair the catalog.');
-          required.push(p.ref_table!);
+          if (!views.has(p.ref_table!)) required.push(p.ref_table!);
         }
       }
     }
@@ -411,13 +414,16 @@ export async function commitWrite(
           if (!['ref', 'multi_ref'].includes(p.type ?? '')) continue;
           if (!p.ref_table) fail(p.col, 'catalog', 'Reference property has no ref_table; repair the catalog.');
           const refTable = quote(p.ref_table!);
-          if (!await exists(p.ref_table!)) fail(p.col, 'ref', `Reference table ${p.ref_table} is absent from this replica; sync it before writing.`);
+          // The target is a table, or a view with an id column.
           const refCols = (await db.all(`PRAGMA main.table_info(${refTable})`)).map(r => r.name);
-          if (!refCols.includes('id') || !refCols.includes('deleted_at')) fail(p.col, 'ref', 'Reference schema is incomplete in this replica; sync it before writing.');
+          if (!refCols.length) fail(p.col, 'ref', `Reference table ${p.ref_table} is absent from this replica; sync it before writing.`);
+          if (!refCols.includes('id')) fail(p.col, 'ref', 'Reference schema is incomplete in this replica; sync it before writing.');
+          // A target without deleted_at (a view may be one) has no trashed rows.
+          const live = refCols.includes('deleted_at') ? ' AND deleted_at IS NULL' : '';
           const found = references.get(p.ref_table!) ?? new Set();
           for (const value of p.type === 'multi_ref' ? asList(after[p.col]) ?? [] : [after[p.col]]) {
             if (typeof value !== 'string' && typeof value !== 'number') continue;
-            if ((await db.all(`SELECT 1 FROM main.${refTable} WHERE id=? AND deleted_at IS NULL`, [value])).length) found.add(value);
+            if ((await db.all(`SELECT 1 FROM main.${refTable} WHERE id=?${live}`, [value])).length) found.add(value);
           }
           references.set(p.ref_table!, found);
         }

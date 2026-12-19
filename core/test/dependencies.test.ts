@@ -288,3 +288,20 @@ test.each(['trigger', 'foreign_key', 'invariant'])('compiler metadata cannot byp
   await blocked(db, guard);
   expect(await db.all('SELECT name FROM temp.sqlite_master')).toEqual([]);
 });
+
+test('a reference to a view needs coverage of the tables the view reads, never of the view', async () => {
+  const { db, hub, remote } = fixture();
+  const ddl = 'CREATE VIEW caps AS SELECT id FROM limits';
+  remote.db.exec(ddl);
+  remote.db.query('INSERT INTO _schema_log(applied_at,ddl) VALUES (?,?)').run(T0, ddl);
+  remote.db.exec("UPDATE catalog_properties SET type='ref',ref_table='caps' WHERE id='items.name'");
+  await core.sync(db, hub, { tables: { history: false, limits: false } });
+  const calls = inspect(db, ['items', 'limits']);
+  await blocked(db);
+  expect(calls.at(-1)!.map(s => s.sql)).toContain('SELECT id FROM main."caps"');
+  await core.sync(db, hub, { tables: { history: false } });
+  expect(await core.writeability(db, { table: 'items' })).toEqual({ writable: true, reason: null });
+  expect((await core.writeRow(db, 'items', { id: 'edited', name: 'cap' })).name).toBe('cap');
+  expect((await core.sync(db, hub, { tables: { history: false } })).rejected).toEqual([]);
+  expect(remote.db.query("SELECT name FROM items WHERE id='edited'").get()).toEqual({ name: 'cap' });
+});
