@@ -1988,6 +1988,9 @@ def main(argv: list[str] | None = None) -> int:
     pr_set.add_argument("--max-items", dest="max_items", type=int)
     pr_set.add_argument("--pattern")
     pr_set.add_argument("--ref-table", dest="ref_table")
+    pr_set.add_argument(
+        "--ordered", type=int, choices=(0, 1), help="a multi_ref whose id order is data"
+    )
     pr_set.add_argument("--derived-by", dest="derived_by")
     pr_set.add_argument("--derive-when", help="derive only when this cataloged bool column is true")
     pr_set.add_argument("--inputs", help="comma list of columns")

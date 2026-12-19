@@ -43,6 +43,8 @@ CATALOG_TABLES = {
         "ref_table:text",
         # the column of `ref_table` that mirrors this one (a reference pair)
         "inverse:text",
+        # a multi_ref whose id order is data the owner set
+        "ordered:integer",
         "derived_by:text",
         "derive_when:text",
         "inputs:text",
@@ -431,6 +433,12 @@ def set_property(path: Path, tbl: str, col: str, **fields) -> dict:
             stored = next((p for p in properties(conn, tbl) if p["col"] == col), {})
         if fields.get("ref_table", stored.get("ref_table")) == tbl and fields["inverse"] == col:
             raise ValueError("a column cannot be its own inverse")
+    if fields.get("ordered") or "type" in fields:
+        with _pkg().connect(path) as conn:
+            stored = next((p for p in properties(conn, tbl) if p["col"] == col), {})
+        merged = {**stored, **fields}
+        if merged.get("ordered") and merged.get("type") != "multi_ref":
+            raise ValueError("ordered is a setting of a multi_ref column")
     if "derive_when" in fields:
         gate = fields["derive_when"] or None
         fields["derive_when"] = gate
@@ -2368,6 +2376,8 @@ def _constraint(p: dict) -> str:
         parts.append(f"→ {p['ref_table']}")
     if p.get("inverse"):
         parts.append(f"mirrors `{p['ref_table']}.{p['inverse']}`")
+    if p.get("ordered"):
+        parts.append("ordered")
     if p.get("derived_by"):
         parts.append(f"derived by `{p['derived_by']}` from {', '.join(p.get('inputs') or [])}")
         if p.get("derive_when"):
