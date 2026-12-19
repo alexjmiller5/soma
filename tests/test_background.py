@@ -1246,3 +1246,38 @@ def test_full_disk_on_status_write_does_not_stop_the_watcher(tmp_path, monkeypat
     with pytest.raises(KeyboardInterrupt):
         background.run(tmp_path, 30)
     assert syncs == [1]
+
+
+def test_hub_retry_after_defers_the_next_round(tmp_path, monkeypatch):
+    import email.message
+    import urllib.error
+
+    import soma
+    from soma import background
+
+    background.write_json(tmp_path / "background.json", {"enabled": True})
+    monkeypatch.setattr(background, "_credential", lambda *_: "test-token")
+    monkeypatch.setattr(soma, "hub_from_config", lambda _: object())
+    ticks, rounds = [], []
+    headers = email.message.Message()
+    headers["Retry-After"] = "60"
+
+    def sync(*_):
+        rounds.append(len(ticks))
+        try:
+            raise urllib.error.HTTPError("https://hub.example", 503, "busy", headers, None)
+        except urllib.error.HTTPError as exc:
+            raise RuntimeError('hub HTTP 503: {"error":"hub backup running"}') from exc
+
+    monkeypatch.setattr(soma, "sync", sync)
+    monkeypatch.setattr(background.time, "monotonic", lambda: len(ticks))
+
+    def sleep(_):
+        ticks.append(1)
+        if len(ticks) == 90:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(background.time, "sleep", sleep)
+    with pytest.raises(KeyboardInterrupt):
+        background.run(tmp_path, 1)
+    assert len(rounds) >= 2 and rounds[1] - rounds[0] >= 60

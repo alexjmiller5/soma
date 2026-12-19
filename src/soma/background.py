@@ -538,6 +538,11 @@ def run(data: Path, poll_seconds: int) -> int:
                 else:
                     next_sync = time.monotonic() + retry
                     retry = min(retry * 2, RETRY_MAX if hub else CREDENTIAL_RETRY_MAX)
+                # The hub's 503 names when D1 is free again (overload, daily backup export).
+                if isinstance(http_error, urllib.error.HTTPError):
+                    hint = (http_error.headers or {}).get("Retry-After", "")
+                    if hint.isdigit():
+                        next_sync = max(next_sync, time.monotonic() + min(int(hint), RETRY_MAX))
             if current != saved_status:
                 _write_status(data, current)
                 saved_status = current.copy()

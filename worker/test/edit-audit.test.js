@@ -261,3 +261,14 @@ test('D1 overload answers 503 with Retry-After so clients back off', async () =>
   expect(response.status).toBe(503);
   expect(response.headers.get('retry-after')).toBe('10');
 });
+
+test('a running D1 export answers 503 with a longer Retry-After', async () => {
+  const {DB,request,insert}=fixture();
+  expect((await insert()).status).toBe(200);
+  DB.batch=async()=>{throw new Error('D1_ERROR: Currently processing a long-running export.');};
+  const body={table:'items',columns:['id','title','updated_at'],rows:[{id:'x',title:'t',updated_at:'2026-01-03T00:00:00.000Z'}]};
+  const response=await request('/v1/rows/push',body);
+  expect(response.status).toBe(503);
+  expect(response.headers.get('retry-after')).toBe('60');
+  expect((await response.json()).error).toBe('hub backup running');
+});

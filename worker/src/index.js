@@ -1498,6 +1498,8 @@ async function handle(request, env, ctx, url) {
     if (narrowRows || optionsRequest) return json({error:"row request failed"},400);
     // D1 sheds load per 10 s window; a 503 + Retry-After lets clients back off.
     if (String(e).includes('D1 DB is overloaded')) return new Response(JSON.stringify({error:'hub overloaded'}),{status:503,headers:{'content-type':'application/json','retry-after':'10'}});
+    // The daily backup's D1 export blocks every query for its duration (about a minute).
+    if (String(e).includes('long-running export')) return new Response(JSON.stringify({error:'hub backup running'}),{status:503,headers:{'content-type':'application/json','retry-after':'60'}});
     return json({ error: String(e) }, 500);
   }
 }

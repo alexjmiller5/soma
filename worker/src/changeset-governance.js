@@ -1,7 +1,7 @@
 import {restrictedColumns} from './restricted-tables.js';
 import {editAuditWriter} from './edit-audit.js';
 import {prepareChangeset,commitChangeset,validOperations,changesetLimits} from './changeset.js';
-import {checkedReads,readGuards,queryBudget} from './write.js';
+import {checkedReads,readGuards,queryBudget,unionAll} from './write.js';
 import {configuration,seal,unseal,same} from './governance-preview.js';
 import {canonical,receiptIdentity} from './governance-store.js';
 import {changesetReceipt,readChangesetReceipt} from './changeset-store.js';
@@ -119,11 +119,11 @@ async function settle(db,identity,restricted,targets,status,code){
   catch(e){const r=await replay(db,identity,restricted);if(r)return r;throw e;}
   return reply(body,status);
 }
-function resultSQL(operations){
+export function resultSQL(operations){
   const tables=[...new Set(operations.map(o=>o.table))];
-  const rows=tables.map(table=>`SELECT CAST(o.key AS INTEGER) AS position,json_object('table',${literal(table)},'id',r.id,'kind',json_extract(o.value,'$.kind'),
+  const rows=unionAll(tables.map(table=>`SELECT CAST(o.key AS INTEGER) AS position,json_object('table',${literal(table)},'id',r.id,'kind',json_extract(o.value,'$.kind'),
     'revision',json_object('updated_at',r.updated_at,'hub_at',r.hub_at)) AS value
-    FROM ${qident(table)} r JOIN json_each(?1) o ON r.id=json_extract(o.value,'$.id') WHERE json_extract(o.value,'$.table')=${literal(table)}`).join(' UNION ALL ');
+    FROM ${qident(table)} r JOIN json_each(?1) o ON r.id=json_extract(o.value,'$.id') WHERE json_extract(o.value,'$.table')=${literal(table)}`));
   return `SELECT json_object('kind','success','value',json_object('operationId',?2,'proposalId',?3,'proposalVersion',?4,
     'rows',json((SELECT json_group_array(json(value)) FROM (SELECT value FROM (${rows}) ORDER BY position))),
     'historyEventIds',json((SELECT json_group_array(event_id) FROM (SELECT event_id FROM _governance_history WHERE operation_id=?2 ORDER BY seq))),

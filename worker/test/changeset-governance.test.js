@@ -395,3 +395,17 @@ test('changeset edit audit omits unchanged touched fields and entirely unchanged
     table:'buckets',rowId:'other',columns:['label'],historyOperation:approved.body.value.operationId,
   })]);
 });
+
+test('a changeset result across the maximum table count stays within D1 compound SELECT terms',async()=>{
+  const {LimitedD1}=await import('./limited-d1.js');
+  const {resultSQL}=await import('../src/changeset-governance.js');
+  const {changesetLimits}=await import('../src/changeset.js');
+  const db=new LimitedD1();try{
+    const tables=Array.from({length:changesetLimits.maxTables},(_,i)=>'t'+i);
+    await db.prepare("CREATE TABLE _governance_history(operation_id TEXT,event_id TEXT,seq INTEGER)").run();
+    for(const t of tables)await db.prepare(`CREATE TABLE ${t}(id TEXT PRIMARY KEY,updated_at TEXT,hub_at TEXT)`).run();
+    const ops=tables.map(table=>({table,id:'x',kind:'create'}));
+    const out=await db.prepare(resultSQL(ops)).bind(JSON.stringify(ops),'op','p',1,'[]','now',0,0,0).first();
+    expect(out.result).toBeString();
+  }finally{await db.close();}
+});

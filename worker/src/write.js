@@ -15,7 +15,7 @@ const byteLength = value => new TextEncoder().encode(value).length;
 // D1 rejects a compound SELECT with more than five terms. Larger unions nest
 // groups of five as subqueries; term order (and so bind order) is unchanged.
 const D1_COMPOUND_TERMS = 5;
-function unionAll(terms) {
+export function unionAll(terms) {
   while(terms.length>D1_COMPOUND_TERMS){
     const groups=[];
     for(let i=0;i<terms.length;i+=D1_COMPOUND_TERMS)groups.push(`SELECT * FROM (${terms.slice(i,i+D1_COMPOUND_TERMS).join(' UNION ALL ')})`);
