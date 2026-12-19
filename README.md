@@ -54,6 +54,10 @@ soma sql "ALTER TABLE people ADD COLUMN likes TEXT"
 soma table rename people humans            # the ONLY way to rename a table
 soma property rename humans.likes interests # the ONLY way to rename a column
 soma property pair tasks.project projects.tasks # store each link on both rows
+soma property delete humans.interests      # hide a column and refuse writes; values kept
+soma property restore humans.interests     # bring it back
+soma table delete humans                   # hide a table and refuse row writes; rows kept
+soma table restore humans                  # bring it back
 soma sql "SELECT * FROM history WHERE tbl = 'humans' ORDER BY created_at"
 soma export > backup.sql                   # portable dump, no cloud involved
 ```
@@ -440,6 +444,17 @@ it is a complete backup. Never put the data dir inside a file-sync folder
   an insert is `created_at` plus the row, and a cell's first change keeps its
   original value in `old`, so the full timeline is reconstructible. It syncs
   like any table.
+- **Tables and columns have the three states rows have: live, deleted and
+  purged.** `soma table delete T` and `soma property delete T.c` hide the
+  table or column and close it to writes while keeping every row, value and
+  the schema; `soma table restore T` and `soma property restore T.c` reopen
+  it. A write to a deleted table is refused with rule `table-deleted`, a write
+  to a deleted column with rule `deprecated`, and both messages name the
+  restore verb. Reads, sync and references to the table's rows keep working,
+  and `soma doc` marks both as deleted. Catalog and system tables cannot be
+  deleted. `soma property rm T.c` only uncatalogs a column (drops its catalog
+  entry); dropping the physical column or table through `soma sql` is the
+  purge.
 - **`soma table rename OLD NEW`** renames a table and every reference to it
   (catalog properties and refs, rule SQL, provenance, history) in one
   transaction, as logged DDL. A raw `ALTER TABLE … RENAME TO` through

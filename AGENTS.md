@@ -585,6 +585,29 @@ reads never provision either store or rewrite saved definitions.
   retries safely replay the markers.
 - **A soft-deleted row is never validated** (its cells are history, not a
   claim), but its cell changes are still logged.
+- **Deleted tables and columns** are hidden and closed to writes, kept in
+  full and restorable; the stored flag is `deprecated` (0/1) on
+  `catalog_properties` and on `catalog_tables`. `soma property delete|restore
+  T.c` (`catalog.delete_property`, same switch as `soma property set T.c
+  --deprecated 1|0`) and `soma table delete|restore T` (`catalog.delete_table`,
+  which refuses engine tables, `_`/`sqlite_`/`catalog_` names and
+  `kind='system'`) set it. A write that changes a deleted column fails rule
+  `deprecated` in `validate_row`/`validateRow`. Every row write to a deleted
+  table (insert, update, row soft delete, hard `DELETE`) fails rule
+  `table-deleted`: `catalog._validate_changed` and `catalog.validate_push`
+  (CLI and `LocalHub`), `prepareWrite` in `core/src/write.ts` (so
+  `writeability` reports it) and `validatePush` in `worker/src/validate.js`
+  (push, insert, patch, row delete, creation, intake, changesets; an echo of
+  a stored row is still accepted; `rows/patch` and `rows/delete` answer their
+  plain 422). Both messages name the restore verb; `tableDeleted` in
+  `core/src/validate.ts` is the shared table message. Reads, pulls, schema
+  sync, references into the table and catalog setters are unchanged, and a
+  rename carries the flag. Hub derivations and purges do not check it. The
+  core catalog carries the table flag as `Catalog.tables[].deprecated` (an
+  open `Row`) for a UI to hide the table. `soma doc` prints `### T (deleted)`
+  and `**deleted**` on a column. `soma property rm` only soft-deletes the
+  catalog entry. A fixture case in `tests/fixtures/validation-cases.json` may
+  carry `messages` to pin the exact text in all three validators.
 - **`rename_table` is the only table rename** and **`rename_column`
   (`soma property rename`) the only column rename.** `execute_sql` refuses
   `ALTER TABLE … RENAME TO` (`RENAME_TABLE`) and `… RENAME [COLUMN]`

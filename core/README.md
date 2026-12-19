@@ -133,7 +133,9 @@ source imports no platform modules. Inject a `SqlDriver` and a `Hub`.
 - `readCatalog(driver, tables?)` decodes properties; `tables` limits the read to
   those tables' entries, properties and rules (row reads, saved views and view
   defaults pass only the tables they touch; the whole catalog is about a
-  megabyte on a large estate). `catalogRevision` returns a short value that
+  megabyte on a large estate). A table entry or property with `deprecated` set
+  is deleted: hosts hide it, and a row write to a deleted table fails rule
+  `table-deleted` (`writeability` reports it). `catalogRevision` returns a short value that
   changes whenever any catalog row is added, edited, retired, pulled or removed;
   hosts compare it before re-reading the whole catalog. `compileView` produces parameterized,
   catalog-scoped SQL with filtering, sorting and bounded pages. `contains`
