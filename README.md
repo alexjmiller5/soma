@@ -402,6 +402,19 @@ it is a complete backup. Never put the data dir inside a file-sync folder
   <table>.<column>` refuses trashing a row while a live row links to it
   through that column (`--off` lifts it); `soma check` lists references
   whose target is trashed or missing.
+- **A reference can point at a view.** `ref_table` names a table, or a
+  read-only SQL view whose rows have an `id` column (created through logged
+  schema DDL, so every replica and the hub have it). A reference is valid
+  while the view returns a row with that id; a view with a `deleted_at`
+  column hides the rows it marks, and one without it has no trashed rows.
+  `soma property set` refuses a view without `id`. A view has no rows to
+  write, so `soma property pair` and `soma rule protect` refuse a view
+  target, and a hub token scoped to single tables cannot write such a column.
+- **An ordered reference list keeps the order its owner set.** `soma property
+  set <table>.<column> --ordered 1` (a `multi_ref` only; `0` clears it)
+  declares that the order of the ids is data. Every list is stored in the
+  order written; the setting tells a UI to offer reordering and tells the
+  hub to keep a reorder of a paired list. `soma doc` shows `ordered`.
 - **Reference pairs store a link on both rows.** `soma property pair X.a Y.b
   [--type ref|multi_ref] [--description TEXT]` pairs a reference column with
   one on the table it points at, creating `Y.b` (a `multi_ref` unless
@@ -413,7 +426,10 @@ it is a complete backup. Never put the data dir inside a file-sync folder
   rejects the write. A table can pair two of its own columns (parent and
   children). The hub is the authority: it applies each edit as the links it
   added and removed, so links added on two offline devices both survive, and
-  it sends the other row to every replica. `soma check` reports a pair whose
+  it sends the other row to every replica. On an ordered list an edit that
+  moves ids, or places a new one anywhere but the end, also sets their order;
+  a reorder changes nothing on the other side, whose own list only appends.
+  `soma check` reports a pair whose
   sides disagree (rule `inverse`); `soma property pair X.a Y.b --rebuild`
   rebuilds `Y.b` from `X.a`, and `soma property unpair X.a` stops mirroring
   and keeps the data. A client that edits a paired cell of an existing row

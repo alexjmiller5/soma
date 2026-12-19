@@ -68,6 +68,17 @@ source imports no platform modules. Inject a `SqlDriver` and a `Hub`.
   `max_items`. Those rows get no history event, revision or pending marker, so
   only the edited row is pushed; the hub mirrors it and the other rows return
   by pull. A row the write itself links back to is returned as stored.
+  Mirroring appends and removes ids and never reorders a cell.
+- `Property.ordered` marks a `multi_ref` whose id order is data the owner
+  set: offer reordering there. `writeRow` stores the list as given; a reorder
+  is an ordinary edit with its history event, and on a paired list it writes
+  nothing on the other rows.
+- A reference target (`ref_table`) is a table, or a view with an `id` column.
+  `writeRow` accepts an id the target returns; `deleted_at` hides a row only
+  when the target has that column. When table invariants need dependency
+  coverage, a view target requires coverage of the tables the view reads
+  (reported by `readDependencies`), never of the view. `referenceSources`
+  needs its target to have a `catalog_tables` entry.
 - `syncStatus(driver)` returns `{ lastSuccessfulSync, pendingUiEdits, rejected, skippedTables, skippedDetails }`
   from local durable state. The timestamp is the last completed core round's
   checkpoint, or `null`; rejected rows do not hold it back. Counts are pending UI-written rows and rows in the

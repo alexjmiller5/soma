@@ -1615,8 +1615,48 @@ restoring a row changes no link.
   row naming a row that does not name it back, and for a half-declared pair.
   Column and table renames keep `inverse` and `ref_table` in step. `soma doc`
   shows `mirrors Y.b`.
+- **Ordered lists.** `catalog_properties.ordered` (0/1, `soma property set
+  T.c --ordered 1`, refused unless the column is a `multi_ref`; the core
+  contract carries it as `Property.ordered`, `soma doc` shows `ordered`) says
+  the order of the ids is data. Cells always keep the order written and no
+  mirror reorders one: `mirrorChange`, `_mirror` and `_rebuild` only filter
+  and append, and a reorder holds the same ids, so it writes nothing on the
+  other side. On the hub, `claimPaired` applies an unseen event of an ordered
+  column as its delta and then its order: unless the event is a plain append
+  or removal (`new` equals the kept ids of `old` followed by the added ones),
+  the ids of `new` still in the result take the order `new` gives them, in
+  the places those ids hold; ids the event does not name keep their places.
+  So a reorder and a link added on another device both survive in either
+  arrival order, and an id placed mid-list keeps its place. A column that is
+  not ordered keeps the hub's order and treats a reorder as an echo. The
+  mirror side stays append-only.
 - A non-replica API client that updates a paired cell of an existing row must
   use `rows/patch` or attach a history event: `rows/push` alone is an echo.
+
+## References to a view
+
+`ref_table` names a table, or a SQL view with an `id` column (logged schema
+DDL, so the view exists on every replica and in the hub's D1). The rule is
+the same in all three writers: an id is valid while the target returns a row
+with it, and `deleted_at IS NULL` applies only when the target has that
+column.
+
+- **Python** (`catalog._ref_ok`) reads the target's columns once per write or
+  check. `set_property` refuses a view without `id`; `pair` and
+  `protect_reference` refuse a view target (a view has no row to write or
+  trash). `soma check` reports an id the view no longer returns as rule `ref`.
+- **Core** (`writeRow`) accepts a view target. With enforced invariants and a
+  `readDependencies` adapter it adds `SELECT id FROM main.<view>` to the
+  inspected statements and requires coverage of the tables that reports,
+  never of the view itself.
+- **Hub.** `liveRef` (`worker/src/validate.js`) is the one live-row predicate
+  for `validatePush`, `reconcileEdits` and the commit-time dependency
+  triggers. It selects from the target inside a scope that defines
+  `deleted_at` as NULL, so a target without the column has no trashed rows;
+  a target without `id` is a SQL error, as a missing table is. The trigger
+  reads the view in the committing batch, one evaluation of the view per
+  referenced id. Narrow tokens (`inspectTable`) deny a write that carries a
+  column whose target is not an ordinary table.
 
 ## Read-only transition dates
 
