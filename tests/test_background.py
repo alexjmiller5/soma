@@ -1217,3 +1217,32 @@ def test_failed_rounds_send_no_heartbeat(tmp_path, monkeypatch):
 
     _heartbeat_rounds(tmp_path, monkeypatch, sync, f"echo ping >> '{marker}'", 3, 121)
     assert not marker.exists()
+
+
+def test_full_disk_on_status_write_does_not_stop_the_watcher(tmp_path, monkeypatch):
+    import errno
+
+    import soma
+    from soma import background
+
+    monkeypatch.setenv("SOMA_HUB_TOKEN", "synthetic")
+    background.write_json(tmp_path / "background.json", {"enabled": True})
+    monkeypatch.setattr(soma, "hub_from_config", lambda _: object())
+    syncs = []
+    monkeypatch.setattr(
+        soma, "sync", lambda *_: syncs.append(1) or {"pushed": 0, "pulled": 0, "rejected": []}
+    )
+    real = background.write_json
+
+    def full(path, value):
+        if path.name == "background-status.json":
+            raise OSError(errno.ENOSPC, "No space left on device")
+        real(path, value)
+
+    monkeypatch.setattr(background, "write_json", full)
+    monkeypatch.setattr(
+        background.time, "sleep", lambda _: (_ for _ in ()).throw(KeyboardInterrupt)
+    )
+    with pytest.raises(KeyboardInterrupt):
+        background.run(tmp_path, 30)
+    assert syncs == [1]

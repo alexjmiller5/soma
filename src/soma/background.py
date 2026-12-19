@@ -44,6 +44,14 @@ def write_json(path: Path, value: dict) -> None:
         Path(name).unlink(missing_ok=True)
 
 
+def _write_status(data: Path, current: dict) -> None:
+    """Status is advisory: a full disk must not stop the watcher."""
+    try:
+        write_json(data / "background-status.json", current)
+    except OSError as exc:
+        print(f"status write failed: {exc}", file=sys.stderr, flush=True)
+
+
 def update_preferences(data: Path, update: Callable[[dict], None]) -> dict:
     """Merge current prefs under a short lock; callers do network/Keychain work first."""
     data.mkdir(parents=True, exist_ok=True)
@@ -431,7 +439,7 @@ def run(data: Path, poll_seconds: int) -> int:
                             stats=None,
                             last_error=None,
                         )
-                        write_json(data / "background-status.json", current)
+                        _write_status(data, current)
                         if hub is None:
                             token = _credential(data, cfg, prefs)
                             if not token:
@@ -441,7 +449,7 @@ def run(data: Path, poll_seconds: int) -> int:
                                 remote, listening = RemoteChanges(hub, poll_seconds), hub
                                 remote.start()
                             current["state"] = "syncing"
-                            write_json(data / "background-status.json", current)
+                            _write_status(data, current)
                         if request_id:
                             request = read_json(data / "sync-request.json")
                             if "operation" in request:
@@ -531,7 +539,7 @@ def run(data: Path, poll_seconds: int) -> int:
                     next_sync = time.monotonic() + retry
                     retry = min(retry * 2, RETRY_MAX if hub else CREDENTIAL_RETRY_MAX)
             if current != saved_status:
-                write_json(data / "background-status.json", current)
+                _write_status(data, current)
                 saved_status = current.copy()
             # While idle a hub signal ends the tick at once: remote edits start
             # a round the moment they land. Any other state ignores signals, and
