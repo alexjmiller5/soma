@@ -77,6 +77,13 @@ export async function claimPaired(view, table, rows, originals, history) {
         } else {
           const added = present(p, after).filter(id => !before.includes(id) && !ids.includes(id));
           ids = [...ids.filter(id => !before.includes(id) || after.includes(id)), ...added];
+          // An ordered list takes the order an edit set: the ids the edit left
+          // trade the places they hold. A plain append or removal sets none.
+          const appended = [...before.filter(id => after.includes(id)), ...after.filter(id => !before.includes(id))];
+          if (p.ordered && !sameIds(after, appended)) {
+            const placed = after.filter(id => ids.includes(id));
+            ids = ids.map(id => after.includes(id) ? placed.shift() : id);
+          }
         }
       }
       const has = Object.hasOwn(pushed, c);

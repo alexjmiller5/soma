@@ -205,3 +205,27 @@ test('links added on two offline replicas both survive and both replicas converg
   expect((await state(one))[1]!.map(g => g.item_ids)).toEqual(['[]', '["i1"]', '["i1"]']);
   expect(remote.db.query('SELECT id,item_ids FROM groups ORDER BY id').all().map((g: any) => g.item_ids)).toEqual(['[]', '["i1"]', '["i1"]']);
 });
+
+test('a reorder of an ordered list writes nothing on the other side and survives sync beside another replica\'s added link', async () => {
+  const { remote, hub, replica } = await fleet();
+  const ddl = 'ALTER TABLE catalog_properties ADD COLUMN ordered INTEGER';
+  remote.db.exec(ddl);
+  remote.db.query('INSERT INTO _schema_log(applied_at,ddl) VALUES (?,?)').run(T0, ddl);
+  remote.db.exec("UPDATE catalog_properties SET ordered=1 WHERE id='items.group_ids'");
+  const one = await replica();
+  await writeRow(one, 'items', { group_ids: ['g1', 'g2'] }, { ...soon(0), id: () => 'i1' });
+  await syncCore(one, hub);
+  const two = await replica();
+  await syncCore(one, hub);
+  const groups = await one.all('SELECT * FROM groups ORDER BY id');
+  await writeRow(one, 'items', { id: 'i1', group_ids: ['g2', 'g1'] }, soon(50));
+  expect(await cell(one, 'items', 'i1', 'group_ids')).toEqual(['g2', 'g1']);
+  expect(await one.all('SELECT * FROM groups ORDER BY id')).toEqual(groups);
+  await writeRow(two, 'items', { id: 'i1', group_ids: ['g1', 'g2', 'g3'] }, soon(20));
+  expect((await syncCore(one, hub)).rejected).toEqual([]);
+  expect((remote.db.query("SELECT group_ids FROM items WHERE id='i1'").get() as any).group_ids).toBe('["g2","g1"]');
+  expect((await syncCore(two, hub)).rejected).toEqual([]);
+  for (const db of [one, two, one, two]) await syncCore(db, hub);
+  for (const db of [one, two]) expect(await cell(db, 'items', 'i1', 'group_ids')).toEqual(['g2', 'g1', 'g3']);
+  expect(remote.db.query('SELECT id,item_ids FROM groups ORDER BY id').all().map((g: any) => g.item_ids)).toEqual(['["i1"]', '["i1"]', '["i1"]']);
+});

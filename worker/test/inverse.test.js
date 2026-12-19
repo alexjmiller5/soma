@@ -236,3 +236,56 @@ test("a wide push mirrors within D1's statement, parameter and compound limits",
     expect(results[0].updated_at).toBe("2026-01-01T00:00:00.001Z");
   } finally { await db.close(); }
 }, 60000);
+
+// An ordered list: the order of its ids is the owner's data.
+function ordered() {
+  const db = hub();
+  db.db.exec("ALTER TABLE catalog_properties ADD COLUMN ordered INTEGER; UPDATE catalog_properties SET ordered=1 WHERE id='items.group_ids'");
+  return db;
+}
+const reorder = (stamp) => [[{ id: "i1", group_ids: list(["g2", "g1"]), updated_at: stamp }],
+  [event("items", "i1", "group_ids", list(["g1", "g2"]), list(["g2", "g1"]), stamp)]];
+
+test("a reorder of an ordered list survives the push that carries its event", async () => {
+  const db = ordered();
+  await accepted(db, "items", [{ id: "i1", group_ids: list(["g1", "g2"]), updated_at: at(1) }]);
+  const g1 = row(db, "groups", "g1");
+  await accepted(db, "items", ...reorder(at(5)));
+  // the writer's copy agrees with the hub's, so its revision stands
+  expect(row(db, "items", "i1")).toMatchObject({ group_ids: '["g2","g1"]', updated_at: at(5) });
+  // a reorder adds and removes no link: the mirror side is untouched
+  expect(row(db, "groups", "g1")).toEqual(g1);
+  expect(ids(db, "groups", "g2", "item_ids")).toEqual(["i1"]);
+});
+
+test("a reorder and a link added on another device both survive, in either arrival order", async () => {
+  const add = (stamp) => [[{ id: "i1", group_ids: list(["g1", "g2", "g3"]), updated_at: stamp }],
+    [event("items", "i1", "group_ids", list(["g1", "g2"]), list(["g1", "g2", "g3"]), stamp)]];
+  for (const [first, second] of [[add, reorder], [reorder, add]]) {
+    const db = ordered();
+    await accepted(db, "items", [{ id: "i1", group_ids: list(["g1", "g2"]), updated_at: at(1) }]);
+    await accepted(db, "items", ...first(at(9)));
+    // the second device's edit is older than the hub's row
+    await accepted(db, "items", ...second(at(4)));
+    const i1 = row(db, "items", "i1");
+    expect(JSON.parse(i1.group_ids)).toEqual(["g2", "g1", "g3"]);
+    expect(i1.updated_at).toBe("2026-01-01T00:00:09.001Z");
+    expect(ids(db, "groups", "g3", "item_ids")).toEqual(["i1"]);
+  }
+});
+
+test("a link placed inside an ordered list keeps its place", async () => {
+  const db = ordered();
+  await accepted(db, "items", [{ id: "i1", group_ids: list(["g1", "g2"]), updated_at: at(1) }]);
+  await accepted(db, "items", [{ id: "i1", group_ids: list(["g3", "g1", "g2"]), updated_at: at(5) }],
+    [event("items", "i1", "group_ids", list(["g1", "g2"]), list(["g3", "g1", "g2"]), at(5))]);
+  expect(row(db, "items", "i1")).toMatchObject({ group_ids: '["g3","g1","g2"]', updated_at: at(5) });
+  expect(ids(db, "groups", "g3", "item_ids")).toEqual(["i1"]);
+});
+
+test("a list that is not ordered keeps the hub's order when a push only reorders it", async () => {
+  const db = hub();
+  await accepted(db, "items", [{ id: "i1", group_ids: list(["g1", "g2"]), updated_at: at(1) }]);
+  await accepted(db, "items", ...reorder(at(5)));
+  expect(row(db, "items", "i1")).toMatchObject({ group_ids: '["g1","g2"]', updated_at: "2026-01-01T00:00:05.001Z" });
+});
