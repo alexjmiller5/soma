@@ -375,6 +375,12 @@ async function ensureHubAtIndexes(db) {
     const statements = stamped.map((n) =>
       db.prepare(`CREATE INDEX IF NOT EXISTS ${qident(`${n}_hub_at`)} ON ${qident(n)} (hub_at)`),
     );
+    // Newest-first windows (`/v1/rows/query` order created_at desc) seek this
+    // instead of sorting the whole table; the expression matches its null-last order.
+    names.forEach((n, i) => {
+      if ((infos[i].results ?? []).some((c) => c.name === "created_at"))
+        statements.push(db.prepare(`CREATE INDEX IF NOT EXISTS ${qident(`${n}_created_at`)} ON ${qident(n)} (created_at IS NULL, created_at DESC)`));
+    });
     const provenance = names.indexOf("provenance");
     if (provenance >= 0) {
       const cols = new Set((infos[provenance].results ?? []).map(c => c.name));

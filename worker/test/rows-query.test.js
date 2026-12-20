@@ -100,3 +100,11 @@ test('broad readers query provenance newest first; projected readers cannot',asy
  expect((await root.json()).rows).toEqual([{id:'p2'},{id:'p1'}]);
  expect((await call(query)).status).toBe(403);
 });
+
+test('newest-first pages seek the hub-owned created_at index',async()=>{
+ const {DB,env}=await fixture();
+ DB.db.exec(`CREATE TABLE logs(id TEXT PRIMARY KEY,created_at TEXT,updated_at TEXT,deleted_at TEXT,hub_at TEXT);INSERT INTO catalog_tables VALUES ('logs','table',NULL);`);
+ await worker.fetch(new Request('https://hub.test/v1/cursor',{method:'POST',headers:{Authorization:'Bearer root'},body:JSON.stringify({tables:['logs']})}),env,{waitUntil(){}});
+ const plan=DB.db.query(`EXPLAIN QUERY PLAN SELECT "id","created_at" FROM "logs" ORDER BY "created_at" IS NULL,"created_at" DESC,"id" IS NULL,"id" ASC LIMIT 201`).all().map(r=>r.detail).join('\n');
+ expect(plan).toContain('logs_created_at');
+});

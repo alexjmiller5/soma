@@ -363,7 +363,9 @@ reads never provision either store or rewrite saved definitions.
   (a ref to a row the window lacks is left to the hub), and the hub validates the
   push. `syncStatus.windowedTables` gives local and last-known hub counts. A
   window that fits the size rule again pulls in full. `_core_window*` is
-  plumbing. Hub sort on `created_at` scans without an operator-added index.
+  plumbing. The hub owns an unlogged `<table>_created_at` index
+  (`created_at IS NULL, created_at DESC`, ensured with the arrival indexes) so
+  newest-first pages seek instead of sorting the table.
 - `core/src/rejections.ts` owns durable inbox reads through the generated
   `rejections` operation. Bounded offset pages preserve exact IDs, submitted
   snapshots and raw hub error objects. Reads never initialize or modify storage;
