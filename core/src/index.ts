@@ -15,6 +15,7 @@ export * from './search.ts';
 export * from './saved-views.ts';
 export * from './sidebar-pins.ts';
 export * from './remote.ts';
+export { fetchWindowRow, fetchWindowRows, pinWindowRow, windowedTableNames, WINDOW_CACHE_ROWS } from './window.ts';
 export * from './enrollment.ts';
 
 export * from './references.ts';

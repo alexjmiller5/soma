@@ -89,3 +89,14 @@ test('quarter-million synthetic catalog returns bounded indexed pages',async()=>
  expect(plan).toContain('USING INDEX items_feed');expect(plan).not.toContain('TEMP B-TREE');
  console.info(JSON.stringify({fixtureRows:250000,pageRows:data.rows.length,requestBytes:JSON.stringify({...query,limit:50}).length,responseBytes:JSON.stringify(data).length,elapsedMs:Math.round(performance.now()-start),plan}));
 },10000);
+
+test('broad readers query provenance newest first; projected readers cannot',async()=>{
+ const {DB,env,call}=await fixture();
+ DB.db.exec(`CREATE TABLE provenance(id TEXT PRIMARY KEY,created_at TEXT,updated_at TEXT,deleted_at TEXT);
+ INSERT INTO catalog_tables VALUES ('provenance','table',NULL);
+ INSERT INTO provenance VALUES ('p1','2026-01-01','r',NULL),('p2','2026-01-02','r',NULL);`);
+ const query={table:'provenance',columns:['id'],order:[{column:'created_at',direction:'desc'}],limit:5};
+ const root=await worker.fetch(new Request('https://hub.test/v1/rows/query',{method:'POST',headers:{Authorization:'Bearer root'},body:JSON.stringify(query)}),env,{waitUntil(){}});
+ expect((await root.json()).rows).toEqual([{id:'p2'},{id:'p1'}]);
+ expect((await call(query)).status).toBe(403);
+});

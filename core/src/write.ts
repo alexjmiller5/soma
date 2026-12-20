@@ -4,6 +4,7 @@ import { decodeProperty } from './catalog.ts';
 import { initCore } from './sync.ts';
 import { coverageProblem } from './coverage.ts';
 import { skippedTableNames } from './status.ts';
+import { pinWindowRow, windowedTableNames } from './window.ts';
 import { supportedRuleSql } from './rule-sql.ts';
 import { isSearchTrigger } from './search.ts';
 import { asList, empty, qident, same, tableDeleted, validEditTimestamp, validateRow, type Property, type Row, type Violation } from './validate.ts';
@@ -409,6 +410,7 @@ export async function commitWrite(
       }
       if (!after.deleted_at) {
         const references = new Map<string, Set<unknown>>();
+        const windowed = await windowedTableNames(db);
         const extra = new Map<Property, string[]>();
         for (const p of props) {
           if (empty(after[p.col])) continue;
@@ -428,6 +430,8 @@ export async function commitWrite(
           for (const value of p.type === 'multi_ref' ? asList(after[p.col]) ?? [] : [after[p.col]]) {
             if (typeof value !== 'string' && typeof value !== 'number') continue;
             if ((await db.all(`SELECT 1 FROM main.${refTable} WHERE id=?${live}`, [value])).length) found.add(value);
+            // A windowed target holds only recent rows: an id it lacks entirely is the hub's to check.
+            else if (windowed.includes(p.ref_table!) && !(await db.all(`SELECT 1 FROM main.${refTable} WHERE id=?`, [value])).length) found.add(value);
           }
           references.set(p.ref_table!, found);
         }
@@ -469,6 +473,7 @@ export async function commitWrite(
         await db.run('DELETE FROM _core_sync_issues WHERE tbl=? AND row_id=? AND col=?',[table,rowId,col]);
       }
       await db.run('INSERT OR REPLACE INTO _core_pending(tbl,row_id,updated_at) VALUES (?,?,?)', [table, rowId, stamp]);
+      await pinWindowRow(db, { table, id: String(rowId) });
       return { row: stored, capture: capture ? {
         before: before ? { ...before } : null, after: { ...stored }, columns: cols, shape,
         receiptId: String((await db.all('SELECT lower(hex(randomblob(16))) AS id'))[0]!.id),

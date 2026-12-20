@@ -21,6 +21,7 @@ import { syncStatus } from './status.ts';
 import { readRejections } from './rejections.ts';
 import { openSearchIndex, search, searchIndexStep, searchTables, setSearchTable } from './search.ts';
 import { readRemoteRows, readRemoteRow } from './remote.ts';
+import { fetchWindowRow, fetchWindowRows, pinWindowRow } from './window.ts';
 import { resolveDerived } from './resolve-derived.ts';
 import { listViews, saveView, deleteView, resolveViewDefinition } from './saved-views.ts';
 import { listSidebarPins, pinTable, unpinTable, moveTablePin } from './sidebar-pins.ts';
@@ -83,6 +84,9 @@ export function createCoreHandlers(db: SqlDriver, hub: (endpoint: string) => Ser
     resolveDerived: ({ endpoint, ...args }) => resolveDerived(db, hub(endpoint), args),
     remoteRows: ({ endpoint, ...args }) => readRemoteRows(db, hub(endpoint), args),
     remoteRow: ({ endpoint, ...args }) => readRemoteRow(db, hub(endpoint), args),
+    fetchWindowRows: ({ endpoint, ...args }) => fetchWindowRows(db, hub(endpoint), args),
+    fetchWindowRow: ({ endpoint, ...args }) => fetchWindowRow(db, hub(endpoint), args),
+    pinWindowRow: args => pinWindowRow(db, args),
     search: args => search(db, args),
     searchIndexStep: args => searchIndexStep(db, args),
     searchTables: args => searchTables(db, args),
@@ -108,7 +112,7 @@ export function createCoreHandlers(db: SqlDriver, hub: (endpoint: string) => Ser
     writeability: args => writeability(db, args),
     status: () => syncStatus(db),
     rejections: args => readRejections(db, args),
-    sync: args => sync(db, hub(args.endpoint), { maxRows: args.maxRows, tables: args.tables }),
+    sync: args => sync(db, hub(args.endpoint), { maxRows: args.maxRows, tables: args.tables, windowRows: args.windowRows }),
     serviceUsage: args => readUsage(hub(args.endpoint)),
     serviceNotifications: args => readNotifications(hub(args.endpoint)),
     markNotificationsRead: args => markNotificationsRead(hub(args.endpoint), args.selector),

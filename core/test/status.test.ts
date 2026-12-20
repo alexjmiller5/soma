@@ -30,7 +30,7 @@ async function replica(path?: string, collation?: string) {
 test('syncStatus is exported and an empty replica has no UI work or successful sync', async () => {
   const db = new TestSql(); cleanup.push(() => db.db.close());
   expect(typeof core.syncStatus).toBe('function');
-  expect(await core.syncStatus(db)).toEqual({ lastSuccessfulSync: null, pendingUiEdits: 0, rejected: 0, skippedTables: [], skippedDetails: [] });
+  expect(await core.syncStatus(db)).toEqual({ lastSuccessfulSync: null, pendingUiEdits: 0, rejected: 0, skippedTables: [], skippedDetails: [], windowedTables: [] });
 });
 
 test('status and coalesced UI markers persist across reopening the database', async () => {
@@ -74,7 +74,7 @@ test.each(['offline', 'lost receipt', 'malformed receipt', 'rejection'])('pendin
   if (failure === 'rejection') await core.writeRow(db, 'items', { id: row.id, qty: 1 });
   const finished = new Date(Date.now() + 100);
   await core.sync(db, hub, { now: () => finished });
-  expect(await core.syncStatus(db)).toEqual({ lastSuccessfulSync: finished.toISOString(), pendingUiEdits: 0, rejected: 0, skippedTables: [], skippedDetails: [] });
+  expect(await core.syncStatus(db)).toEqual({ lastSuccessfulSync: finished.toISOString(), pendingUiEdits: 0, rejected: 0, skippedTables: [], skippedDetails: [], windowedTables: [] });
   expect(remote.db.query('SELECT name FROM items WHERE id=?').get(row.id)).toEqual({ name: 'Offline edit' });
 });
 
@@ -335,7 +335,7 @@ test('legacy web skipped_tables state is read without host certification or muta
   await db.run("INSERT INTO _core_state(key,value) VALUES ('last_sync',?),('skipped_tables',?)", [T0, '["items"]']);
   const before = await db.all('SELECT * FROM _core_state ORDER BY key');
   expect(await core.syncStatus(db)).toEqual({ lastSuccessfulSync: T0, pendingUiEdits: 0, rejected: 0, skippedTables: ['items'],
-    skippedDetails: [{ table: 'items', rows: null, estimatedBytes: null, waitingEdits: 0 }] });
+    skippedDetails: [{ table: "items", rows: null, estimatedBytes: null, waitingEdits: 0 }], windowedTables: [] });
   expect(await db.all('SELECT * FROM _core_state ORDER BY key')).toEqual(before);
   expect(await db.all('SELECT * FROM _core_coverage')).toEqual([]);
 });
@@ -411,7 +411,7 @@ test('a skipped table is read-only on this device until a round downloads it', a
   expect(remote.db.query('SELECT * FROM items').all()).toEqual([]);
   await core.sync(db, hub, { tables: { items: true } });
   expect(await core.writeability(db, { table: 'items' })).toEqual({ writable: true, reason: null });
-  expect(await core.syncStatus(db)).toMatchObject({ pendingUiEdits: 0, skippedTables: [], skippedDetails: [] });
+  expect(await core.syncStatus(db)).toMatchObject({ pendingUiEdits: 0, skippedTables: [], skippedDetails: [], windowedTables: [] });
   expect(remote.db.query('SELECT name FROM items').all()).toEqual([{ name: 'Waiting' }]);
   await core.writeRow(db, 'items', { id: 'a', name: 'Editable' });
 });

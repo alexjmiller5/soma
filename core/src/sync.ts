@@ -3,6 +3,7 @@ import type { SqlDriver, Hub } from './driver.ts';
 import { qident, validEditTimestamp, type Row } from './validate.ts';
 import { COVERAGE_VERSION, coverageProblem, coverageSchema, incrementalProof, initCoverage } from './coverage.ts';
 import type { SyncSettings, SyncResult } from './contract.generated.ts';
+import { evictWindow, initWindow, windowFloor } from './window.ts';
 export type { SyncResult } from './contract.generated.ts';
 export type SyncOptions = SyncSettings & { now?: () => Date; maxClockSkewMs?: number };
 /** The size rule: without a host's maxRows, a round skips tables holding more rows than this. */
@@ -26,6 +27,7 @@ export async function initCore(db: SqlDriver): Promise<void> {
   // arrival is that mark needs no inclusive re-read.
   await db.run('CREATE TABLE IF NOT EXISTS _core_pull_marks (tbl TEXT PRIMARY KEY, n INTEGER NOT NULL)');
   await initCoverage(db);
+  await initWindow(db);
 }
 
 const active = new WeakSet<SqlDriver>();
@@ -192,11 +194,26 @@ async function syncLocked(db: SqlDriver, hub: Hub, options: SyncOptions): Promis
     await db.run("INSERT OR REPLACE INTO _core_state(key,value) VALUES ('hub_stats',?)",[JSON.stringify({at:now().toISOString(),tables:fresh})]);
     return fresh;
   })();
-  const tables=await refOrder(db,allTables.filter(t=>t.startsWith('catalog_') || (options.tables?.[t] ?? (Number.isFinite(counts?.[t]) && counts[t] <= (options.maxRows ?? SIZE_RULE_ROWS)))));
+  // Over the size rule, a window budget keeps the newest rows instead of skipping the table.
+  const budget=Number.isSafeInteger(options.windowRows) && options.windowRows!>0 ? options.windowRows! : 0;
+  const windowed=new Set<string>();
+  if(budget) for(const t of allTables) {
+    if(t.startsWith('catalog_') || t==='history' || options.tables?.[t]!==undefined || !Number.isFinite(counts?.[t]) || counts[t] <= (options.maxRows ?? SIZE_RULE_ROWS)) continue;
+    if((await db.all(`PRAGMA table_info(${qident(t)})`)).some(c=>c.name==='created_at')) windowed.add(t);
+  }
+  const tables=await refOrder(db,allTables.filter(t=>t.startsWith('catalog_') || windowed.has(t) || (options.tables?.[t] ?? (Number.isFinite(counts?.[t]) && counts[t] <= (options.maxRows ?? SIZE_RULE_ROWS)))));
   tables.sort((a,b)=>Number(a==='history')-Number(b==='history'));
   result.skipped=allTables.filter(t=>!tables.includes(t));
+  const wasWindowed=new Set((await db.all('SELECT tbl FROM _core_window')).map(r=>String(r.tbl)));
   await db.transaction(async()=>{
     for(const table of result.skipped) await db.run('DELETE FROM _core_coverage WHERE tbl=?',[table]);
+    // A window that became a full table pulls in full again; a skipped one forgets its window.
+    for(const table of wasWindowed) if(!windowed.has(table)) {
+      if(tables.includes(table)) for(const t of ['_core_coverage','_core_pull_progress','_core_pull_marks']) await db.run(`DELETE FROM ${t} WHERE tbl=?`,[table]);
+      await db.run('DELETE FROM _core_window WHERE tbl=?',[table]);
+      await db.run('DELETE FROM _core_window_pins WHERE tbl=?',[table]);
+    }
+    for(const table of windowed) await db.run('INSERT OR REPLACE INTO _core_window(tbl,budget) VALUES (?,?)',[table,budget]);
   });
   // A hub that advertises pull_batch answers many table pages per request.
   const batch=marks.pull_batch, batching=[batch?.items,batch?.rows].every(n=>Number.isSafeInteger(n)&&n>0) ? {items:Number(batch.items),rows:Number(batch.rows)} : null;
@@ -261,12 +278,18 @@ async function syncLocked(db: SqlDriver, hub: Hub, options: SyncOptions): Promis
     return [table,{since,mark:resume ? String(progress.mark) : quiet ? since : String(marks.max_hub_at),after:resume ? String(progress.after) : undefined,quiet}];
   }));
   const fullRows=tables.filter(t=>walks.get(t)!.since===''&&!walks.get(t)!.quiet);
-  const progress={tablesDone:tables.filter(t=>walks.get(t)!.quiet).length,tablesTotal:tables.length,rowsReceived:0,rowsExpected:fullRows.length ? fullRows.reduce((n,t)=>n+(Number.isSafeInteger(counts?.[t]) ? counts[t] : 0),0) : null,table:null as string|null};
+  const progress={tablesDone:tables.filter(t=>walks.get(t)!.quiet).length,tablesTotal:tables.length,rowsReceived:0,rowsExpected:fullRows.length ? fullRows.reduce((n,t)=>n+(windowed.has(t) ? budget : Number.isSafeInteger(counts?.[t]) ? counts[t] : 0),0) : null,table:null as string|null};
   const report=()=>hub.progress?.({...progress});
   // Pages fetched ahead with an earlier table's request, by table and cursor.
   const ahead=new Map<string,{after:string|undefined,page:any}>();
   const want=(table:string,received:number)=>walks.get(table)!.since==='' && Number.isSafeInteger(counts?.[table]) ? Math.max(counts[table]-received,0)+1 : 1000;
   const fetchPage=async(table:string,after:string|undefined,received:number)=>{
+    if(windowed.has(table) && walks.get(table)!.since==='') {
+      if(received>=budget) return {rows:[],next_cursor:null};
+      const page=await post('/v1/rows/query',{table,columns:columns.get(table)!,order:[{column:'created_at',direction:'desc'}],limit:Math.min(200,budget-received),...(after ? {cursor:after} : {})});
+      // The query cursor is opaque, not an id: progress is not resumable, the next page simply follows.
+      return {rows:page?.rows,next_cursor:received+(page?.rows?.length ?? 0)<budget ? page?.next_cursor ?? null : null,opaque:true};
+    }
     const item=(t:string,a:string|undefined,limit:number)=>({table:t,columns:columns.get(t)!,since:walks.get(t)!.since,limit,...(a ? {after:a} : {})});
     if(!batching) return post('/v1/rows/pull',item(table,after,200));
     const cached=ahead.get(table);
@@ -280,7 +303,7 @@ async function syncLocked(db: SqlDriver, hub: Hub, options: SyncOptions): Promis
     for(const next of tables.slice(tables.indexOf(table)+1)) {
       if(items.length>=batching.items || room<1 || (sending.size>0 && first(table) && !first(next))) break;
       const walk=walks.get(next)!;
-      if(walk.quiet || ahead.has(next)) continue;
+      if(walk.quiet || ahead.has(next) || windowed.has(next)) continue;
       const nextLimit=Math.min(want(next,0),room);
       items.push(item(next,walk.after,nextLimit));
       room-=nextLimit;
@@ -301,7 +324,7 @@ async function syncLocked(db: SqlDriver, hub: Hub, options: SyncOptions): Promis
     if(!quiet) do {
       const page=await fetchPage(table,after,received);
       if (!Array.isArray(page.rows)) throw new Error('invalid pull response');
-      if(page.next_cursor!=null && (typeof page.next_cursor!=='string' || page.next_cursor<=(after??'') || !page.rows.length)) throw new Error('invalid pull cursor');
+      if(page.next_cursor!=null && (typeof page.next_cursor!=='string' || (!page.opaque && page.next_cursor<=(after??'')) || !page.rows.length)) throw new Error('invalid pull cursor');
       if(page.rows.some((r:Row)=>!r||typeof r!=='object'||Array.isArray(r)
         ||Object.keys(r).length!==cols.length
         ||cols.some(c=>!Object.hasOwn(r,c)||(r[c]!==null&&typeof r[c]!=='string'&&!(typeof r[c]==='number'&&Number.isFinite(r[c]))))
@@ -321,13 +344,16 @@ async function syncLocked(db: SqlDriver, hub: Hub, options: SyncOptions): Promis
         // Compare in SQLite with the actual primary-key collation, then return
         // the remote spelling for the JS filter (NOCASE/RTRIM IDs need not match).
         const pending=new Set((await db.all(`SELECT json_extract(r.value,'$.id') AS id FROM json_each(?) r JOIN ${qident(table)} t ON t.id=json_extract(r.value,'$.id') JOIN _core_pending p ON p.tbl=? AND t.id=p.row_id WHERE json_extract(r.value,'$.updated_at')>t.updated_at`,[JSON.stringify(page.rows),table])).map(r=>r.id));
+        // An incremental window takes new rows that reach its floor, and changes to rows it holds.
+        const floor=windowed.has(table) && since!=='' ? await windowFloor(db,table,budget) : '';
+        const held=floor ? new Set((await db.all(`SELECT id FROM ${qident(table)} WHERE id IN (SELECT value FROM json_each(?))`,[JSON.stringify(page.rows.map((r:Row)=>r.id))])).map(r=>r.id)) : null;
         const applicable=page.rows.filter((row:Row)=>{
           if(pending.has(row.id)) { deferred.add(table); return false; }
-          return true;
+          return !held || held.has(row.id) || String(row.created_at ?? '')>=floor;
         });
         if(applicable.length) result.pulled+=await db.run(upsertSql(table,cols),[JSON.stringify(applicable)]);
         // A deferral keeps the old cursor, so no resumable page progress either.
-        if(deferred.has(table) || !page.next_cursor) await db.run('DELETE FROM _core_pull_progress WHERE tbl=?',[table]);
+        if(deferred.has(table) || !page.next_cursor || page.opaque) await db.run('DELETE FROM _core_pull_progress WHERE tbl=?',[table]);
         else await db.run('INSERT OR REPLACE INTO _core_pull_progress(tbl,since,mark,after) VALUES (?,?,?,?)',[table,since,mark,page.next_cursor]);
       });
       received+=page.rows.length;
@@ -428,6 +454,7 @@ async function syncLocked(db: SqlDriver, hub: Hub, options: SyncOptions): Promis
       // retains only the already validated proof at its unchanged checkpoint.
       if(!deferred.has(table)) await db.run('INSERT OR REPLACE INTO _core_coverage(tbl,endpoint,schema,pull,version) VALUES (?,?,?,?,?)',[table,hub.endpoint,coverageSignature,pull,COVERAGE_VERSION]);
       await db.run('DELETE FROM _core_pull_progress WHERE tbl=?',[table]);
+      if(windowed.has(table)) await evictWindow(db,table,budget);
       // Only a table whose newest arrival is the cursor it just took can be
       // asked again by the inclusive pull; remember how much of that mark it holds.
       if(!quiet) {

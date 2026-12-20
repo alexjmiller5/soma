@@ -349,6 +349,18 @@ reads never provision either store or rewrite saved definitions.
   `skippedDetails` gives each skipped table's hub row count, estimated size and
   those waiting edits, so hosts suggest a download setting instead of showing
   an upload that never finishes.
+- `core/src/window.ts` owns recent-row windows. With a `windowRows` sync budget,
+  a table over the size rule (never `catalog_*`, `history` or an explicit
+  `tables` choice) keeps its newest `windowRows` rows by `created_at` instead of
+  being skipped: a bounded `/v1/rows/query` bootstrap, then ordinary incremental
+  pulls that take rows reaching the window floor and changes to rows held. Each
+  finished round evicts rows outside the window except pinned (opened/edited),
+  cached (`fetchWindowRows`/`fetchWindowRow`, newest 500 per table), pending and
+  rejected rows. Windowed tables are writable; local checks see only local rows
+  (a ref to a row the window lacks is left to the hub), and the hub validates the
+  push. `syncStatus.windowedTables` gives local and last-known hub counts. A
+  window that fits the size rule again pulls in full. `_core_window*` is
+  plumbing. Hub sort on `created_at` scans without an operator-added index.
 - `core/src/rejections.ts` owns durable inbox reads through the generated
   `rejections` operation. Bounded offset pages preserve exact IDs, submitted
   snapshots and raw hub error objects. Reads never initialize or modify storage;

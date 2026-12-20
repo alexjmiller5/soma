@@ -519,9 +519,13 @@
           "additionalProperties": {
             "type": "boolean"
           }
+        },
+        "windowRows": {
+          "$ref": "#/$defs/Count"
         }
       },
-      "required": []
+      "required": [],
+      "description": "windowRows: optional window budget. A table over maxRows keeps its newest windowRows rows by created_at (plus opened, edited and fetched rows) instead of being skipped; absent or 0 keeps the skip rule."
     },
     "SyncResult": {
       "type": "object",
@@ -584,6 +588,13 @@
             "$ref": "#/$defs/SkippedTableDetail"
           },
           "description": "One entry per skippedTables name, in the same order. Core always returns it."
+        },
+        "windowedTables": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WindowedTable"
+          },
+          "description": "Windowed tables from the last completed round. Core always returns it."
         }
       },
       "required": [
@@ -987,6 +998,9 @@
           "additionalProperties": {
             "type": "boolean"
           }
+        },
+        "windowRows": {
+          "$ref": "#/$defs/Count"
         }
       },
       "required": [
@@ -5968,6 +5982,133 @@
       "required": [
         "revision"
       ]
+    },
+    "WindowedTable": {
+      "type": "object",
+      "description": "A table this device holds as a recent-row window. Its rows are editable; the hub validates what local checks cannot see.",
+      "properties": {
+        "table": {
+          "type": "string"
+        },
+        "local": {
+          "$ref": "#/$defs/Count"
+        },
+        "total": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Count"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The hub row count from the last stored table statistics (last known when offline), or null."
+        }
+      },
+      "required": [
+        "table",
+        "local",
+        "total"
+      ]
+    },
+    "WindowRowArgs": {
+      "type": "object",
+      "properties": {
+        "endpoint": {
+          "type": "string"
+        },
+        "table": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "endpoint",
+        "table",
+        "id"
+      ]
+    },
+    "WindowPinArgs": {
+      "type": "object",
+      "properties": {
+        "table": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "table",
+        "id"
+      ]
+    },
+    "WindowRowsArgs": {
+      "type": "object",
+      "description": "One bounded hub query (soma-core/query filter and order) into a windowed table. Results land in the local fetch cache; a local row with unpushed edits keeps its copy.",
+      "properties": {
+        "endpoint": {
+          "type": "string"
+        },
+        "table": {
+          "type": "string"
+        },
+        "filter": true,
+        "order": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RowsQueryOrder"
+          }
+        },
+        "limit": {
+          "type": "integer"
+        },
+        "cursor": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "endpoint",
+        "table"
+      ]
+    },
+    "WindowRowsPage": {
+      "type": "object",
+      "properties": {
+        "ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "nextCursor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "ids",
+        "nextCursor"
+      ]
+    },
+    "WindowRowResult": {
+      "type": "object",
+      "properties": {
+        "found": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "found"
+      ]
     }
   },
   "operations": {
@@ -6555,6 +6696,33 @@
         "$ref": "#/$defs/ViewEmbed"
       },
       "description": "A bounded read-only preview of one saved view for iris://table/<table>/view/<id> embeds. Default 10 rows, maximum 50."
+    },
+    "fetchWindowRows": {
+      "args": {
+        "$ref": "#/$defs/WindowRowsArgs"
+      },
+      "result": {
+        "$ref": "#/$defs/WindowRowsPage"
+      },
+      "description": "Fetch matching hub rows of a windowed table into the local cache, then read them through ordinary local queries."
+    },
+    "fetchWindowRow": {
+      "args": {
+        "$ref": "#/$defs/WindowRowArgs"
+      },
+      "result": {
+        "$ref": "#/$defs/WindowRowResult"
+      },
+      "description": "Fetch one hub row of a windowed table by ID into the local cache (deep links)."
+    },
+    "pinWindowRow": {
+      "args": {
+        "$ref": "#/$defs/WindowPinArgs"
+      },
+      "result": {
+        "$ref": "#/$defs/EmptyArgs"
+      },
+      "description": "Keep an opened row of a windowed table on this device when the window rolls."
     }
   }
 }

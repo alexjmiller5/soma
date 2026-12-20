@@ -1,6 +1,7 @@
 import type { SqlDriver } from './driver.ts';
 import { initCore } from './sync.ts';
 import { qident } from './validate.ts';
+import { windowedTables } from './window.ts';
 
 import type { SkippedTableDetail, SyncStatus } from './contract.generated.ts';
 export type { SyncStatus } from './contract.generated.ts';
@@ -62,5 +63,6 @@ export async function syncStatus(db: SqlDriver): Promise<SyncStatus> {
     rejected: Number(row.rejected),
     skippedTables,
     skippedDetails: await details(db, skippedTables),
+    windowedTables: await windowedTables(db),
   };
 }

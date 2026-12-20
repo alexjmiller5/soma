@@ -1,6 +1,6 @@
 import {normalizeRowsQuery} from '../../core/src/query.ts';
 import {checkedReads,readGuards,queryBudget} from './write.js';
-import {scopedTable,ScopeDenied,broadTableAccess,authorizeTable} from './scopes.js';
+import {scopedTable,changesetTable,ScopeDenied,broadTableAccess,authorizeTable} from './scopes.js';
 import {qident} from './validate.js';
 import {hashToken} from './auth.js';
 import {enrollmentProfile} from './enrollment-profile.js';
@@ -36,7 +36,7 @@ export async function rowsQuery(request,tenant,env,restricted=new Map()){
   if(!profile||profile.revision!==tenant.enrollmentProfile.revision)return reply({error:'profile_changed'},409);
  }
  try{
-  const db=queryBudget(tenant.db,100),view=checkedReads(db),schema=await scopedTable(view,query.table);
+  const db=queryBudget(tenant.db,100),view=checkedReads(db),schema=await (query.table==='provenance'&&broadTableAccess(tenant.scopes,'read')?changesetTable:scopedTable)(view,query.table);
   if([...referenced].some(c=>!schema.some(s=>s.name===c)))return reply({error:'invalid query column'},400);
   const id=schema.find(c=>c.name==='id');
   if(id.type.toUpperCase()!=='TEXT')return reply({error:'unsupported query identity'},409);
