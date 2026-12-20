@@ -256,7 +256,10 @@ async function syncLocked(db: SqlDriver, hub: Hub, options: SyncOptions): Promis
   });
   const sending=new Set((await db.all("SELECT DISTINCT tbl FROM main._core_sync_snapshot WHERE kind='row' AND tbl!='history'")).map(row=>row.tbl));
   const first=(table:string)=>table.startsWith('catalog_') || sending.has(table);
-  tables.sort((a,b)=>Number(first(b))-Number(first(a)));
+  // A first window fill is many sequential pages: ordinary tables pull before it
+  // (history stays last), so a fresh replica shows them without waiting on it.
+  const rank=(t:string)=>first(t) ? 0 : t==='history' ? 3 : windowed.has(t) && pullSince.get(t)==='' ? 2 : 1;
+  tables.sort((a,b)=>rank(a)-rank(b));
   const withheld=new Set<unknown>();
   const deferred=new Set<string>();
   // Each table's walk: its first page (after a resumed one's last applied page)

@@ -82,3 +82,16 @@ test('raising the budget past the table size downloads it in full again', async 
   expect(await ids(db)).toEqual(['r1', 'r2', 'r3', 'r4', 'r5']);
   expect((await core.syncStatus(db)).windowedTables).toEqual([]);
 });
+
+test('a first window fill waits until the ordinary tables have pulled', async () => {
+  const { db, hub, remote, requests } = await replica();
+  const ddl = 'CREATE TABLE notes (id TEXT PRIMARY KEY, body TEXT, created_at TEXT, updated_at TEXT, deleted_at TEXT, hub_at TEXT)';
+  remote.db.exec(ddl);
+  remote.db.query('INSERT INTO _schema_log(applied_at,ddl) VALUES (?,?)').run(T0, ddl);
+  remote.db.query('INSERT INTO notes(id,body,created_at,updated_at,hub_at) VALUES (?,?,?,?,?)').run('n1', 'hello', T0, T0, T1);
+  await core.sync(db, hub, { maxRows: 3, windowRows: 2 });
+  const order = requests.filter(r => r.route === '/v1/rows/query' || (r.route === '/v1/rows/pull' && r.body.table === 'notes')).map(r => r.route);
+  expect(order).toEqual(['/v1/rows/pull', '/v1/rows/query']);
+  expect(await ids(db)).toEqual(['r4', 'r5']);
+  expect(await db.all('SELECT id FROM notes')).toEqual([{ id: 'n1' }]);
+});

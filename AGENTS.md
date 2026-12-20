@@ -355,7 +355,8 @@ reads never provision either store or rewrite saved definitions.
 - `core/src/window.ts` owns recent-row windows. With a `windowRows` sync budget,
   a table over the size rule (never `catalog_*`, `history` or an explicit
   `tables` choice) keeps its newest `windowRows` rows by `created_at` instead of
-  being skipped: a bounded `/v1/rows/query` bootstrap, then ordinary incremental
+  being skipped: a bounded `/v1/rows/query` bootstrap (run after the round's
+  ordinary tables, before `history`), then ordinary incremental
   pulls that take rows reaching the window floor and changes to rows held. Each
   finished round evicts rows outside the window except pinned (opened/edited),
   cached (`fetchWindowRows`/`fetchWindowRow`, newest 500 per table), pending and
