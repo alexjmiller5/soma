@@ -96,6 +96,7 @@ console.log(JSON.stringify(await syncStatus(db))); db.db.close();
         "rejected": 0,
         "skippedTables": [],
         "skippedDetails": [],
+        "windowedTables": [],
     }
     assert ui_status("write") == pending
     execute_sql(path, "INSERT INTO items(id,name) VALUES ('cli','CLI edit')")
