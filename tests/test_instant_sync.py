@@ -286,6 +286,8 @@ def test_a_locked_database_retries_in_seconds(tmp_path, monkeypatch, clock):
         lambda _: raise_(sqlite3.OperationalError("database is locked")),
     )
     assert set(gaps(attempts)) == {5}
+    status = json.loads((tmp_path / "background-status.json").read_text())
+    assert status["last_error"] == "database is locked"
 
 
 def test_credential_failures_keep_the_long_backoff(tmp_path, monkeypatch, clock):

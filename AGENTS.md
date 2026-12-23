@@ -465,7 +465,10 @@ reads never provision either store or rewrite saved definitions.
   Known SQL DML compiles under a SQLite authorizer before mutation to discover
   direct, trigger and foreign-key write targets; only those tables need before
   snapshots. A runtime authorizer rejects undeclared main or temporary writes.
-  Unknown statements, compilation failures, catalog writes and arbitrary callbacks
+  DDL snapshots only what its transaction can edit (saved views, or the catalog
+  rows of `table create`): a full copy holds the writer for minutes on a large
+  estate and stalls sync. DROP TABLE (foreign-key deletes), table and column
+  renames, unknown statements, compilation failures and arbitrary callbacks
   retain full snapshots. Validation still reads all referenced rule dependencies.
   **Changed rows come from the per-table `temp._before_<t>`
   snapshot diff, never a timestamp comparison** - a clock collision at

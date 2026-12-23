@@ -520,6 +520,8 @@ def run(data: Path, poll_seconds: int) -> int:
                     and str(exc).startswith("hub changed;")
                 ):
                     error = str(exc)
+                elif isinstance(exc, sqlite3.OperationalError) and "locked" in str(exc):
+                    error = "database is locked"
                 else:
                     error = type(exc).__name__
                 if request_id:

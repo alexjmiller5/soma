@@ -65,7 +65,7 @@ def provision(path):
                     conn, table, row["id"], {k: v for k, v in row.items() if k != "id"}
                 )
 
-    catalog.write(path, run, ddl=True)
+    catalog.write(path, run, ddl=True, only={"catalog_properties"})
 
 
 def rename(conn, old, new):

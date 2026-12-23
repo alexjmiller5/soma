@@ -28,6 +28,7 @@ NOW = "strftime('%Y-%m-%dT%H:%M:%fZ','now')"
 DDL_KEYWORDS = {"CREATE", "ALTER", "DROP"}
 RENAME_TABLE = re.compile(r"^\s*ALTER\s+TABLE\s+\S+\s+RENAME\s+TO\b", re.IGNORECASE)
 RENAME_COLUMN = re.compile(r"^\s*ALTER\s+TABLE\s+\S+\s+RENAME\s+(?!TO\b)", re.IGNORECASE)
+DROP_TABLE = re.compile(r"^\s*DROP\s+TABLE\b", re.IGNORECASE)
 CHUNK = 200  # rows per upsert (one JSON parameter regardless of row width)
 DERIVE_CHUNK = 50  # max ids per /v1/derive call
 RETRY_DELAYS = (1, 4, 15)  # seconds before each retry of an idempotent hub request
@@ -146,7 +147,11 @@ def execute_sql(path: Path, sql: str) -> list[dict]:
                 catalog.drop_view_filters(conn, target, removed)
         return rows
 
-    return catalog.write(path, run, ddl=keyword in DDL_KEYWORDS, statement=sql)
+    # DDL leaves rows alone, bar DROP TABLE's foreign-key deletes and the saved
+    # views `run` edits, so it must not copy the estate under the write lock.
+    ddl = keyword in DDL_KEYWORDS
+    only = {"views"} if ddl and not DROP_TABLE.match(sql) else None
+    return catalog.write(path, run, ddl=ddl, statement=sql, only=only)
 
 
 def insert_rows(path: Path, table: str, rows: list[dict]) -> int:
@@ -240,7 +245,7 @@ def create_table(
                     conn, "catalog_properties", f"{name}.{col}", {"tbl": name, "col": col, **fields}
                 )
 
-    catalog.write(path, run, ddl=True)
+    catalog.write(path, run, ddl=True, only={"catalog_properties"})
 
 
 def _column_properties(columns: list[str]):

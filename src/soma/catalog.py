@@ -987,7 +987,7 @@ def _statement_write_tables(conn: sqlite3.Connection, statement: str) -> set[str
     conn.set_authorizer(observe)
     try:
         conn.execute("EXPLAIN " + statement).fetchall()
-        return None if targets & set(CATALOG_TABLES) else targets
+        return targets
     except sqlite3.Error:
         return None
     finally:

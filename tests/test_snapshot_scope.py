@@ -134,13 +134,40 @@ def test_claimed_statement_cannot_hide_an_extra_callback_write(db):
     ]
 
 
-def test_catalog_and_ddl_paths_keep_full_snapshot_fallback(db, monkeypatch):
+def test_ddl_and_catalog_statements_never_copy_unrelated_tables(db, monkeypatch):
+    # Copying the estate under the write lock blocked sync for 40 minutes.
     statements = trace(monkeypatch)
-    soma.execute_sql(db, "UPDATE catalog_properties SET label='Display' WHERE id='items.name'")
-    assert any('"_before_unrelated"' in s for s in snapshots(statements))
+    for sql in (
+        "UPDATE catalog_properties SET label='Display' WHERE id='items.name'",
+        "ALTER TABLE items ADD COLUMN optional TEXT",
+        "ALTER TABLE items DROP COLUMN optional",
+        "CREATE INDEX items_name ON items(name)",
+    ):
+        statements.clear()
+        soma.execute_sql(db, sql)
+        assert not any('"_before_unrelated"' in s for s in snapshots(statements)), sql
     statements.clear()
-    soma.execute_sql(db, "ALTER TABLE items ADD COLUMN optional TEXT")
-    assert any('"_before_unrelated"' in s for s in snapshots(statements))
+    soma.create_table(db, "fresh", ["name:text"])
+    assert not any('"_before_unrelated"' in s for s in snapshots(statements))
+
+
+def test_drop_table_still_validates_foreign_key_deletes(db):
+    soma.create_table(db, "kids", ["parent:text!"])
+    soma.execute_sql(
+        db,
+        "CREATE TRIGGER orphan AFTER DELETE ON kids BEGIN UPDATE items SET status='Bad'; END",
+    )
+    soma.execute_sql(
+        db, "CREATE TABLE parents (id TEXT PRIMARY KEY, updated_at TEXT, deleted_at TEXT)"
+    )
+    soma.execute_sql(
+        db, "ALTER TABLE kids ADD COLUMN pid TEXT REFERENCES parents(id) ON DELETE CASCADE"
+    )
+    soma.execute_sql(db, "INSERT INTO parents(id) VALUES('p')")
+    soma.execute_sql(db, "INSERT INTO kids(id,parent,pid) VALUES('k','x','p')")
+    with pytest.raises(catalog.ValidationError):
+        soma.execute_sql(db, "DROP TABLE parents")
+    assert soma.execute_sql(db, "SELECT count(*) n FROM parents") == [{"n": 1}]
 
 
 def test_fk_cascade_target_invariant_is_not_skipped(db):
