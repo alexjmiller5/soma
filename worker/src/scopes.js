@@ -238,13 +238,15 @@ const originOptions = new Map([
     "SELECT name FROM sqlite_master WHERE type = 'table' AND substr(name, 1, 1) != '_' AND name NOT LIKE 'catalog!_%' ESCAPE '!' AND name NOT LIKE 'sqlite%' AND name NOT IN ('provenance', 'history')",
   ])],
 ]);
-const originEvidenceRule = new RegExp(`^SELECT p\\.id FROM ${ruleColumn} p WHERE p\\.deleted_at IS NULL AND p\\.${ruleColumn}=${ruleLiteral} AND NOT EXISTS \\(SELECT 1 FROM provenance v WHERE v\\.deleted_at IS NULL AND v\\.to_kind=(${ruleLiteral}) AND v\\.to_ref=p\\.id AND v\\.rel=${ruleLiteral}\\)(?![\\s\\S])`);
+// Optionally scoped to the target rows the changed and prior edges name.
+const originEvidenceRule = new RegExp(`^SELECT p\\.id FROM ${ruleColumn} p WHERE (?:p\\.id IN \\(SELECT to_ref FROM changed WHERE to_kind=(${ruleLiteral}) UNION ALL SELECT to_ref FROM before WHERE to_kind=(${ruleLiteral})\\) AND )?p\\.deleted_at IS NULL AND p\\.${ruleColumn}=${ruleLiteral} AND NOT EXISTS \\(SELECT 1 FROM provenance v WHERE v\\.deleted_at IS NULL AND v\\.to_kind=(${ruleLiteral}) AND v\\.to_ref=p\\.id AND v\\.rel=${ruleLiteral}\\)(?![\\s\\S])`);
 async function originInvariant(view, rule) {
   if (rule.scope !== 'table' || rule.tbl !== 'provenance' || rule.enforce !== 1) return false;
   const match=typeof rule.sql === 'string' && originEvidenceRule.exec(rule.sql);
-  if (!match || match[3].slice(1,-1).replaceAll("''", "'") !== match[1]) return false;
+  const kind=l=>l?.slice(1,-1).replaceAll("''", "'");
+  if (!match || [match[5],match[2],match[3]].some((l,i)=>(i===0 || l!==undefined) && kind(l) !== match[1])) return false;
   const columns=await scopedTable(view,match[1]);
-  return ['id','deleted_at',match[2]].every(name=>columns.some(c=>c.name===name));
+  return ['id','deleted_at',match[4]].every(name=>columns.some(c=>c.name===name));
 }
 export function scopedOrigin(view,rowIds) {
   return inspectTable(view,'provenance',true,rowIds,true);

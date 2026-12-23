@@ -139,3 +139,19 @@ test('current CLI origin catalog permits narrow evidence creation without a prov
  expect(await response.json()).toEqual({inserted:[e.id],existing:[],rejected:[]});
  expect((await call('/v1/rows/pull',{table:'provenance',columns:['id']})).status).toBe(403);
 });
+
+test('a target evidence rule scoped to the changed and prior edges permits narrow edge creation',async()=>{
+  const db=edgeDb();
+  db.db.query('UPDATE catalog_rules SET sql=? WHERE id=?').run(
+    "SELECT p.id FROM records p WHERE p.id IN (SELECT to_ref FROM changed WHERE to_kind='records' UNION ALL SELECT to_ref FROM before WHERE to_kind='records') AND p.deleted_at IS NULL AND p.title='Kept' AND NOT EXISTS (SELECT 1 FROM provenance v WHERE v.deleted_at IS NULL AND v.to_kind='records' AND v.to_ref=p.id AND v.rel='evidence_of')",'guard');
+  const call=await setup(grants,db),e=edge();
+  expect(await (await call('/v1/rows/insert',body(e))).json()).toEqual({inserted:[e.id],existing:[],rejected:[]});
+});
+
+test('a scoped evidence rule naming another kind in its scope stays ineligible',async()=>{
+  const db=edgeDb();
+  db.db.query('UPDATE catalog_rules SET sql=? WHERE id=?').run(
+    "SELECT p.id FROM records p WHERE p.id IN (SELECT to_ref FROM changed WHERE to_kind='secrets' UNION ALL SELECT to_ref FROM before WHERE to_kind='records') AND p.deleted_at IS NULL AND p.title='Kept' AND NOT EXISTS (SELECT 1 FROM provenance v WHERE v.deleted_at IS NULL AND v.to_kind='records' AND v.to_ref=p.id AND v.rel='evidence_of')",'guard');
+  const call=await setup(grants,db);
+  expect((await call('/v1/rows/insert',body(edge()))).status).toBe(403);
+});

@@ -982,7 +982,7 @@ closed. `provenance:create:<table>` (with `tables:write:<table>`) admits
 insert-only `imported_from`/`evidence_of` edges onto live rows of that table
 through `/v1/rows/insert` (`authorizeEdges`, then `edgePolicy` over
 `scopedOrigin`), with canonical ids `<from_kind>:<from_ref>:<to_kind>:<to_ref>`;
-the contract is in `docs/scoped-enrollment.md`. Origin eligibility accepts both canonical destination option selectors, including the selector that excludes history; arbitrary option SQL stays denied. Column patches additionally admit deletion guards
+the contract is in `docs/scoped-enrollment.md`. Origin eligibility accepts both canonical destination option selectors, including the selector that excludes history; arbitrary option SQL stays denied. Enforced provenance rules qualify only as the target-evidence template in `originEvidenceRule` (optionally scoped to the target rows the `changed`/`before` edges name); any other rule reading provenance denies the grant. Column patches additionally admit deletion guards
 (`SELECT a.id FROM changed a WHERE a.deleted_at IS NOT NULL AND <term>`, one
 `EXISTS (...)` or parenthesized term ending the statement, recognized by
 `closesAtEnd`) and derived tables when the patch touches no derived column or
