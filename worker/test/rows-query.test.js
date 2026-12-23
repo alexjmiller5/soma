@@ -53,6 +53,13 @@ test('cursor binds predicates, order, projection and table shape',async()=>{
  expect((await call({...query,cursor})).status).toBe(409);
 });
 
+test('a link table reads like any other table',async()=>{
+ const {call,DB}=await fixture();DB.db.exec("UPDATE catalog_tables SET kind='link'");
+ expect(await pages(call,query)).toEqual(['a','b','c','d']);
+ DB.db.exec("UPDATE catalog_tables SET kind='system'");
+ expect((await call(query)).status).toBe(403);
+});
+
 test('OR, literal substring and large IN stay parameterized and traverse NOCASE identities',async()=>{
  const {call,DB}=await fixture('NOCASE');DB.db.exec("UPDATE items SET id='B' WHERE id='b'");
  expect(await pages(call,{...query,filter:{or:[{column:'saved',op:'eq',value:1},{column:'id',op:'eq',value:'d'}]}})).toEqual(['B','c','d']);

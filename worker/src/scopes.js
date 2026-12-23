@@ -290,7 +290,7 @@ async function inspectTable(view, table, write, rowIds, origin, livePatch=false,
   if (!schema || schema.type !== 'table' || !/^CREATE\s+TABLE\b/i.test(schema.sql)) deny();
   if (!await view.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='catalog_tables'").first()) deny();
   const catalog=await view.prepare('SELECT * FROM catalog_tables WHERE id=? AND deleted_at IS NULL').bind(table).first();
-  if (!catalog || ![null,undefined,'','table'].includes(catalog.kind)) deny();
+  if (!catalog || ![null,undefined,'','table','link'].includes(catalog.kind)) deny();
   const {results:columns}=await view.prepare('SELECT * FROM pragma_table_xinfo(?) ORDER BY cid').bind(table).all();
   if (columns.some(c=>c.hidden || !identifier(c.name)) || !columns.some(c=>c.name==='id' && c.pk===1)
     || columns.filter(c=>c.pk).length!==1 || !columns.some(c=>c.name==='updated_at')) deny();
