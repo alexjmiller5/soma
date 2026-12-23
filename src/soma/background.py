@@ -439,6 +439,9 @@ def run(data: Path, poll_seconds: int) -> int:
                             stats=None,
                             last_error=None,
                         )
+                        saved_status = (
+                            None  # so the result is written even if it equals the last one
+                        )
                         _write_status(data, current)
                         if hub is None:
                             token = _credential(data, cfg, prefs)

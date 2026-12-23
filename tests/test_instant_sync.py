@@ -278,6 +278,10 @@ def test_success_resets_the_backoff(tmp_path, monkeypatch, clock):
 
 
 def test_a_locked_database_retries_in_seconds(tmp_path, monkeypatch, clock):
+    from soma import background
+
+    # Two attempts within one stamp still leave the file with the error, not the attempt.
+    monkeypatch.setattr(background, "_stamp", lambda: "2026-01-01T00:00:00.000Z")
     attempts = run_runner(
         tmp_path,
         monkeypatch,
