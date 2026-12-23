@@ -9,7 +9,7 @@ const policy={
  executions:{table:'capture_logs',columns:{raw_text:'input',source:'surface',created_item:'target',outcome:'result'},defaults:{result:'Success'}},
  calendar:{timeZone:'UTC',dayStartMinutes:0},targets:['work_items'],
 };
-async function setup(){
+async function setup(config=policy){
  const db=new D1Shim(),authDb=new D1Shim();
  db.db.exec(`
  CREATE TABLE work_items(id TEXT PRIMARY KEY,label TEXT,details TEXT,dispatch TEXT,status TEXT,created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),updated_at TEXT,hub_at TEXT,deleted_at TEXT);
@@ -26,7 +26,7 @@ async function setup(){
  await ensureAuthReady(authDb);
  for(const [token,scopes] of [['capture-secret',['intake:submit:fixture','intake:read:fixture']],['other-secret',['intake:submit:fixture','intake:read:fixture']],['operator-secret',['intake:finalize:fixture']],['reader-secret',['intake:read:fixture']],['full-secret',['full']]])
   await authDb.prepare('INSERT INTO _tokens(hash,name,scopes) VALUES(?,?,?)').bind(await hashToken(token),token,scopes.join(',')).run();
- const env={DB:db,AUTH_DB:authDb,HUB_TOKEN:'root-secret',CAPTURE_INBOX_POLICIES:JSON.stringify({fixture:policy})};
+ const env={DB:db,AUTH_DB:authDb,HUB_TOKEN:'root-secret',CAPTURE_INBOX_POLICIES:JSON.stringify({fixture:config})};
  const call=(body,token='capture-secret',path='/v1/intake/fixture')=>worker.fetch(new Request('https://hub.test'+path,{method:'POST',headers:{Authorization:'Bearer '+token},body:JSON.stringify(body)}),env,{waitUntil(){}});
  return {env,call,db,authDb};
 }
@@ -360,4 +360,36 @@ test('scheduled intake check reports schema failures and overdue captures withou
  } finally {
    globalThis.fetch = realFetch;
  }
+});
+
+const {executions:_log,...taskOnly}=policy;
+test('a policy without executions captures, dedupes, proves cleanup, files and migrates with the task alone',async()=>{
+ const {call,db}=await setup(taskOnly);
+ // The log table may be deleted from the catalog while captures continue.
+ db.db.exec("ALTER TABLE catalog_tables ADD COLUMN deprecated INTEGER");
+ db.db.exec("UPDATE catalog_tables SET deprecated=1 WHERE id='capture_logs'");
+ expect((await call(input)).status).toBe(200);expect((await call(input)).status).toBe(200);
+ expect(db.db.query('SELECT count(*) n FROM work_items').get().n).toBe(1);
+ expect(db.db.query('SELECT count(*) n FROM capture_logs').get().n).toBe(0);
+ const task=db.db.query('SELECT id,details FROM work_items').get();expect(task.details).toBe(input.raw_text);
+ const proof=async()=>(await call({action:'cleanup_receipt',capture_id:id})).json();
+ expect(await proof()).toEqual({capture_id:id,source_digest:await hashToken(input.raw_text),state:'queued',task:{table:'work_items',id:task.id}});
+ const request={capture_id:id,actor:'fixture-actor',items:[{table:'work_items',id:task.id}]};
+ db.db.exec("UPDATE work_items SET details='truncated'");
+ expect((await proof()).state).toBe('captured');
+ expect((await call({action:'finalize',request},'operator-secret')).status).toBe(422);
+ db.db.query('UPDATE work_items SET details=?').run(input.raw_text);
+ expect((await call({action:'finalize',request},'operator-secret')).status).toBe(200);
+ const path='/v1/intake/fixture/migrate',{records}=await (await call({action:'export'},'root-secret',path)).json();
+ expect(records[0].plan.rows).toHaveLength(1);
+ const target=await setup(taskOnly);
+ expect((await target.call({action:'import',records:[{...records[0],client_subject:null}]},'root-secret',path)).status).toBe(200);
+});
+
+test('a capture accepted with executions still files after the policy drops them',async()=>{
+ const {call,db,env}=await setup();await call(input);
+ env.CAPTURE_INBOX_POLICIES=JSON.stringify({fixture:taskOnly});
+ const task=db.db.query('SELECT id FROM work_items').get();
+ expect((await (await call({action:'cleanup_receipt',capture_id:id})).json()).execution.table).toBe('capture_logs');
+ expect((await call({action:'finalize',request:{capture_id:id,actor:'a',items:[{table:'work_items',id:task.id}]}},'operator-secret')).status).toBe(200);
 });

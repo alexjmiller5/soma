@@ -13,7 +13,8 @@ Each device independently enrolls with `intake:submit:<policy>` and
 access. Current profile revisions are checked on every operation. `/v1/session`
 advertises configured rights and an opaque intake subject, never a token hash.
 
-A policy contains `tasks`, `executions`, `calendar`, and `targets`. Output bindings
+A policy contains `tasks`, `calendar`, `targets`, and optionally `executions`, a
+per-capture log row. Without `executions` a capture writes only its task. Output bindings
 contain a catalogued ordinary `table`, logical-to-physical `columns`, and scalar
 physical-column `defaults`. Task columns are `title`, `notes`, `dispatch`, and
 optional `due_date`. Execution columns are `raw_text`, `source`, `created_item`,
@@ -34,8 +35,8 @@ size is524288 bytes. Responses have `Cache-Control: no-store`.
 Persist the lowercase UUID before sending. Source is optional/null or at most64
 characters. Text must be nonblank, valid Unicode, at most131072 UTF-8 bytes;
 excess input is rejected, never truncated. Acceptance returns `status:accepted`,
-that exact `capture_id`, and nonempty `call_id` only after both checked outputs
-are verified. Source, output plan and calendar are frozen in the private ledger.
+that exact `capture_id`, and nonempty `call_id` only after every checked output
+is verified. Source, output plan and calendar are frozen in the private ledger.
 Retries reuse the same UUID/text/source. User edits and tombstones are never
 reset. Timeout or malformed/mismatched acknowledgment means uncertain delivery.
 
@@ -45,9 +46,9 @@ source or another device's record.
 
 The same bound device can request cleanup proof with
 `{"action":"cleanup_receipt","capture_id":"<uuid>"}`. A `state:queued`
-response includes `capture_id`, `source_digest`, and the `task` and
-`execution` references (each with `table` and `id`). Soma checks the full
-original text in the committed task and execution, their exact linkage, and
+response includes `capture_id`, `source_digest`, and the `task` reference, plus
+`execution` when the capture wrote one (each with `table` and `id`). Soma checks the full
+original text in the committed task and any execution, their exact linkage, and
 that the frozen plan requested dispatch for the live task. A task still
 Requested qualifies during agent sign-in. Incomplete captures, archive-only
 imports, and mismatched source rows return no queue proof. This operation
@@ -62,7 +63,7 @@ The separately enrolled filing operator submits:
 
 Preserve original actor and complete ordered target list. Optional `client_id`
 must match the imported legacy client or bound opaque subject. Full durable
-inline task/execution text and every live target identity are verified. Filing
+inline task (and any execution) text and every live target identity are verified. Filing
 never completes the underlying human task. Success returns immutable
 `state:filed`, `capture_id`, `source_digest`, `actor`, and all `items`.
 
@@ -101,9 +102,10 @@ private original source text and need private storage.
 
 Records have exactly `capture_id`, `client_subject`, `legacy_client_id`,
 `source_digest`, `payload`, `plan`, `complete:true`, `filing`. Plan has `bindings`
-and `rows`: two frozen task/execution rows or zero for archive-only history.
+and `rows`: the frozen task row, then the execution row when the bindings have
+`executions`, or zero rows for archive-only history.
 Archive-only records cannot create filing evidence. A nonnull filing must match
-capture/digest/state/actor/items and have two source rows. This administrative
+capture/digest/state/actor/items and have its source rows. This administrative
 trust boundary requires operators to verify old immutable receipts and complete
 source evidence before import, never manufacture receipts.
 

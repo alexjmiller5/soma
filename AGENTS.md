@@ -1529,7 +1529,8 @@ Profile `session-recovery-v1` grants projected reads of tasks `id`, `status`, `a
 ## Verbatim capture inbox
 
 `worker/src/intake.js` provides `POST /v1/intake/<policy>` through explicitly
-configured `CAPTURE_INBOX_POLICIES`. It creates verbatim task/execution rows with
+configured `CAPTURE_INBOX_POLICIES`. It creates a verbatim task row, plus a
+log row when the policy has the optional `executions` binding, with
 the existing checked catalog writer and no inference. Its private `_capture_inbox`
 ledger lives in AUTH_DB, outside ordinary row/schema/replica interfaces. Output
 bindings, defaults, calendar, identities and the original source are frozen before
@@ -1552,8 +1553,8 @@ own `CAPTURE_HEALTHCHECK_URL`, with email delivery in the Soma project (check
 Native devices have only policy-specific `intake:submit`/`intake:read` scopes;
 filing operators enroll separately with `intake:finalize`. Profiles never acquire
 SQL, table, admin or replica permissions from these scopes. A receipt read returns
-only an owned digest/state. New filing requires live full inline task/execution
-source evidence and every target's identity/null tombstone in the configured
+only an owned digest/state. New filing requires live full inline task (and any
+execution) source evidence and every target's identity/null tombstone in the configured
 allowlist. Actor and complete reference lists are immutable. Profile revisions
 and current policies are checked before each operation. Deployment enables no
 personal policy or consumer grants by itself.

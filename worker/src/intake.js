@@ -39,10 +39,10 @@ export function inboxPolicies(env){
   if(typeof env.CAPTURE_INBOX_POLICIES!=='string'||bytes(env.CAPTURE_INBOX_POLICIES)>65536)return {};
   const configs=JSON.parse(env.CAPTURE_INBOX_POLICIES);if(!object(configs)||Object.keys(configs).length>32)return {};
   for(const [id,p] of Object.entries(configs)){
-   if(!policyId(id)||!object(p)||Object.keys(p).sort().join(',')!=='calendar,executions,targets,tasks'
-    ||!binding(p.tasks,['title','notes','dispatch'],['due_date'])||!binding(p.executions,['raw_text','source','created_item','outcome'])
-    ||p.tasks.table===p.executions.table||typeof p.tasks.defaults[p.tasks.columns.dispatch]!=='string'||!p.tasks.defaults[p.tasks.columns.dispatch]
-    ||typeof p.executions.defaults[p.executions.columns.outcome]!=='string'||!p.executions.defaults[p.executions.columns.outcome]
+   if(!policyId(id)||!object(p)||Object.keys(p).filter(k=>k!=='executions').sort().join(',')!=='calendar,targets,tasks'
+    ||!binding(p.tasks,['title','notes','dispatch'],['due_date'])||(p.executions!==undefined&&(!binding(p.executions,['raw_text','source','created_item','outcome'])
+     ||p.tasks.table===p.executions.table||typeof p.executions.defaults[p.executions.columns.outcome]!=='string'||!p.executions.defaults[p.executions.columns.outcome]))
+    ||typeof p.tasks.defaults[p.tasks.columns.dispatch]!=='string'||!p.tasks.defaults[p.tasks.columns.dispatch]
     ||!object(p.calendar)||Object.keys(p.calendar).sort().join(',')!=='dayStartMinutes,timeZone'
     ||typeof p.calendar.timeZone!=='string'||!Number.isInteger(p.calendar.dayStartMinutes)||p.calendar.dayStartMinutes<0||p.calendar.dayStartMinutes>1439
     ||!Array.isArray(p.targets)||!p.targets.length||p.targets.length>100||p.targets.some(t=>!ordinary(t))||new Set(p.targets).size!==p.targets.length)return {};
@@ -74,6 +74,7 @@ async function planFor(policy,id,input){
  const stamp=new Date().toISOString(),rows=[];
  const taskId=(await sha256hex(JSON.stringify(['intake-v1',id,input.capture_id,'task']))).slice(0,32);
  for(const [role,binding] of [['task',policy.tasks],['execution',policy.executions]]){
+  if(!binding)continue;
   const row={...Object.fromEntries(Object.entries(binding.defaults).map(([k,v])=>[k,typeof v==='boolean'?Number(v):v])),id:role==='task'?taskId:(await sha256hex(JSON.stringify(['intake-v1',id,input.capture_id,'execution']))).slice(0,32),created_at:stamp,updated_at:stamp,deleted_at:null};
   const values=role==='task'?{title:Array.from(input.raw_text.trim().replace(/\s+/gu,' ')).slice(0,120).join(''),notes:input.raw_text,...(binding.columns.due_date?{due_date:day(stamp,policy.calendar)}:{})}
    :{raw_text:input.raw_text,source:input.source??null,created_item:policy.tasks.table+'/'+taskId};
@@ -102,6 +103,8 @@ export async function intakeHealthy(env, scheduledTime) {
   LIMIT 1`).bind(JSON.stringify(policies.map(([id]) => id)), from, cutoff).first();
  return !stalled;
 }
+// The execution log is optional; a frozen plan keeps the shape its policy had.
+const planRows=bindings=>bindings.executions?2:1;
 async function deliver(tenant,plan){
  const db=queryBudget(tenant.db,750),view=checkedReads(db),prepared=[];
  for(const {table,row} of plan.rows){
@@ -155,7 +158,7 @@ async function filingOperation(input,operation,id,tenant,policy){
   if(request.items.some(i=>!policy.targets.includes(i.table)))return reply({error:'target verification not permitted'},403);
  }
  const plan=JSON.parse(saved.plan),payload=JSON.parse(saved.payload);
- if(plan.rows.length!==2)return cleanup?reply(base):reply({error:'legacy source requires explicit reconciliation'},422);
+ if(plan.rows.length!==planRows(plan.bindings))return cleanup?reply(base):reply({error:'legacy source requires explicit reconciliation'},422);
  const [taskPlan,logPlan]=plan.rows;
  const db=queryBudget(tenant.db,750),view=checkedReads(db);
  const read=async(table,key,columns)=>{
@@ -166,14 +169,14 @@ async function filingOperation(input,operation,id,tenant,policy){
  };
  const {notes,dispatch}=plan.bindings.tasks.columns;
  const task=await read(taskPlan.table,taskPlan.row.id,cleanup?[notes,dispatch]:[notes]);
- const c=plan.bindings.executions.columns,log=await read(logPlan.table,logPlan.row.id,[c.raw_text,c.created_item,c.outcome]);
- if(!task||!log||typeof task[notes]!=='string'||!task[notes].includes(payload.raw_text)
-  ||log[c.raw_text]!==payload.raw_text||log[c.created_item]!==taskPlan.table+'/'+taskPlan.row.id||log[c.outcome]!==logPlan.row[c.outcome]
+ const c=plan.bindings.executions?.columns,log=c&&await read(logPlan.table,logPlan.row.id,[c.raw_text,c.created_item,c.outcome]);
+ if(!task||typeof task[notes]!=='string'||!task[notes].includes(payload.raw_text)
+  ||(c&&(!log||log[c.raw_text]!==payload.raw_text||log[c.created_item]!==taskPlan.table+'/'+taskPlan.row.id||log[c.outcome]!==logPlan.row[c.outcome]))
   ||await sha256hex(payload.raw_text)!==saved.source_digest)return cleanup?reply(base):reply({error:'durable source verification failed'},422);
  if(cleanup){
   if(taskPlan.row[dispatch]!=='Requested'||!['Requested','Started','Failed'].includes(task[dispatch]))return reply(base);
   await db.batch(readGuards(db,view.reads));
-  return reply({...base,state:'queued',task:{table:taskPlan.table,id:task.id},execution:{table:logPlan.table,id:log.id}});
+  return reply({...base,state:'queued',task:{table:taskPlan.table,id:task.id},...(log?{execution:{table:logPlan.table,id:log.id}}:{})});
  }
  for(const item of request.items)if(!await read(item.table,item.id,[]))return reply({error:'filed target is not live'},422);
  await db.batch(readGuards(db,view.reads));
@@ -234,12 +237,12 @@ async function migration(input,id,tenant,env){
    ||(record.client_subject!==null&&!await validSubject(tenant.authDb,id,record.client_subject,env))
    ||!object(record.plan)||Object.keys(record.plan).sort().join(',')!=='bindings,rows'
    ||!inboxPolicies({CAPTURE_INBOX_POLICIES:JSON.stringify({[id]:record.plan.bindings})})[id]
-   ||!Array.isArray(record.plan.rows)||![0,2].includes(record.plan.rows.length)
+   ||!Array.isArray(record.plan.rows)||![0,planRows(record.plan.bindings)].includes(record.plan.rows.length)
    ||record.plan.rows.some((r,i)=>!object(r)||Object.keys(r).sort().join(',')!=='row,table'||!object(r.row)||typeof r.row.id!=='string'||!r.row.id||r.table!==(i?record.plan.bindings.executions.table:record.plan.bindings.tasks.table)))return reply({error:'invalid migration evidence'},422);
   if(record.filing!==null){
    const f=record.filing;
    if(!object(f)||Object.keys(f).sort().join(',')!=='actor,capture_id,items,source_digest,state'||f.state!=='filed'||f.capture_id!==record.capture_id||f.source_digest!==record.source_digest
-    ||!filingRequest({capture_id:f.capture_id,actor:f.actor,items:f.items})||record.plan.rows.length!==2)return reply({error:'invalid filing evidence'},422);
+    ||!filingRequest({capture_id:f.capture_id,actor:f.actor,items:f.items})||!record.plan.rows.length)return reply({error:'invalid filing evidence'},422);
   }
   seen.add(record.capture_id);
   const before=await tenant.authDb.prepare('SELECT * FROM _capture_inbox WHERE policy=? AND capture_id=?').bind(id,record.capture_id).first();
