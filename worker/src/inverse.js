@@ -45,7 +45,7 @@ export async function claimPaired(view, table, rows, originals, history) {
   const known = new Map();
   for (const p of sides) {
     const named = new Set([
-      ...rows.filter(row => !stored.has(row.id)).flatMap(row => linkIds(p, row[p.col])),
+      ...rows.flatMap(row => linkIds(p, (originals.get(row.id) ?? row)[p.col])),
       ...fresh.filter(e => e.col === p.col).flatMap(e => linkIds(p, e.new)),
     ]);
     if (!named.size || !await view.prepare(TABLE).bind(p.ref_table).first()) continue;

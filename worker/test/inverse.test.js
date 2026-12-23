@@ -101,6 +101,19 @@ test("a writer that sends no history for a row claims its paired cell in full", 
   expect(ids(db, "items", "i1", "group_ids")).toEqual(["g2"]);
 });
 
+test("a stored row pushed beside a new one keeps the links its history-less writer sent", async () => {
+  const db = hub();
+  await accepted(db, "items", [{ id: "i1", group_ids: list(["g1"]), updated_at: at(1) }]);
+  // the new row names only g3: g1, g2 and the unknown g9 are i1's own claim
+  await accepted(db, "items", [
+    { id: "i2", group_ids: list(["g3"]), updated_at: at(2) },
+    { id: "i1", group_ids: list(["g1", "g2", "g9"]), updated_at: at(2) },
+  ]);
+  expect(ids(db, "items", "i1", "group_ids")).toEqual(["g1", "g2"]);
+  expect(ids(db, "items", "i2", "group_ids")).toEqual(["g3"]);
+  expect([ids(db, "groups", "g1", "item_ids"), ids(db, "groups", "g2", "item_ids")]).toEqual([["i1"], ["i1"]]);
+});
+
 test("two replicas that each add a link while offline both keep it", async () => {
   const db = hub();
   await accepted(db, "items", [{ id: "i1", name: "One", group_ids: list(["g1"]), updated_at: at(1) }]);
