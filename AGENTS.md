@@ -459,19 +459,27 @@ reads never provision either store or rewrite saved definitions.
   `catalog.write()`: one transaction, every changed row checked in every table
   that has catalog properties OR is named by an invariant, `ValidationError`
   after ROLLBACK. Client writes reserve the writer with `BEGIN IMMEDIATE`
-  before catalog reads and validation snapshots, so another writer cannot
-  invalidate the snapshot before its first mutation. Connections wait up to
+  before catalog reads and before images, so another writer cannot
+  invalidate them before its first mutation. Connections wait up to
   60 seconds for a competing writer, including bulk sync transactions.
   Known SQL DML compiles under a SQLite authorizer before mutation to discover
-  direct, trigger and foreign-key write targets; only those tables need before
-  snapshots. A runtime authorizer rejects undeclared main or temporary writes.
-  DDL snapshots only what its transaction can edit (saved views, or the catalog
-  rows of `table create`): a full copy holds the writer for minutes on a large
-  estate and stalls sync. DROP TABLE (foreign-key deletes), table and column
+  direct, trigger and foreign-key write targets; only those tables keep before
+  images. A runtime authorizer rejects undeclared main or temporary writes.
+  **A write whose tables are declared (compiled DML, `insert_rows`) keeps the
+  image of only the rows it touches**: temporary triggers (`catalog._capture`)
+  copy a row into `temp._before_<t>` before its first UPDATE, DELETE or
+  REPLACE and record inserted rowids in `temp._new_<t>`, so the cost follows
+  the rows written, not the table's size. A row inserted in the transaction
+  has no image, and the first image of a row is the one kept. Never go back to
+  copying the table there: one copy of a million-row table holds the writer
+  for minutes and locks every other writer out.
+  DDL copies only what its transaction can edit (saved views, or the catalog
+  rows of `table create`). DROP TABLE (foreign-key deletes), table and column
   renames, unknown statements, compilation failures and arbitrary callbacks
-  retain full snapshots. Validation still reads all referenced rule dependencies.
+  copy each validated table whole. Validation still reads all referenced rule
+  dependencies.
   **Changed rows come from the per-table `temp._before_<t>`
-  snapshot diff, never a timestamp comparison** - a clock collision at
+  diff, never a timestamp comparison** - a clock collision at
   millisecond resolution cuts both ways (an untouched legacy row looks
   changed; an UPDATE inside the same millisecond moves no `updated_at`). Only SELECT/PRAGMA/EXPLAIN/VALUES bypass it - a CTE
   (`WITH …`) does not, since it can end in INSERT/UPDATE/DELETE; a read-only

@@ -1018,6 +1018,64 @@ def physical_columns(conn: sqlite3.Connection, table: str) -> set[str]:
     }
 
 
+def _capture(conn: sqlite3.Connection, t: str) -> set[str]:
+    """Start an empty `_before_<t>` that triggers fill with the stored image of
+    each row this transaction updates, deletes or replaces, and `_new_<t>` with
+    the rowids it inserts. Returns the trigger names."""
+    before, new = qi(f"_before_{t}"), qi(f"_new_{t}")
+    conn.execute(
+        f"CREATE TEMP TABLE temp.{before} AS SELECT rowid AS _rowid, * FROM {qi(t)} WHERE 0"
+    )
+    conn.execute(f"CREATE UNIQUE INDEX temp.{qi(f'_before_{t}_rowid')} ON {before} (_rowid)")
+    conn.execute(f"CREATE INDEX temp.{qi(f'_before_{t}_id')} ON {before} (id)")
+    conn.execute(f"CREATE TEMP TABLE temp.{new} (_rowid INTEGER PRIMARY KEY)")
+    cols = [r[1] for r in conn.execute(f"PRAGMA main.table_info({qi(t)})").fetchall()]
+    old = ", ".join(["OLD.rowid", *(f"OLD.{qi(c)}" for c in cols)])
+
+    # The first image wins, and a row this transaction inserted has none. The
+    # conditions say so themselves: inside a trigger the calling statement's
+    # conflict policy (an upsert, OR REPLACE) overrides OR IGNORE.
+    # A row is known by its id as well as its rowid: an UPDATE can move either.
+    # Indexed probes per row, so a bulk statement stays linear.
+    def unseen(row: str) -> str:
+        return (
+            f"NOT EXISTS (SELECT 1 FROM {before} WHERE _rowid = {row}.rowid) "
+            f"AND NOT EXISTS (SELECT 1 FROM {before} WHERE id = {row}.id) "
+            f"AND NOT EXISTS (SELECT 1 FROM {new} WHERE _rowid = {row}.rowid)"
+        )
+
+    kept = f"INSERT INTO {before} SELECT {old} WHERE {unseen('OLD')}"
+    # REPLACE removes the stored row of the incoming id without firing a
+    # delete trigger, on INSERT and on an UPDATE that changes the id.
+    replaced = (
+        f"INSERT INTO {before} SELECT rowid, * FROM main.{qi(t)} AS stored "
+        f"WHERE id = NEW.id AND {unseen('stored')}"
+    )
+    bodies = {
+        "update": ("BEFORE UPDATE", kept),
+        "rename": ("BEFORE UPDATE", f"{replaced} AND NEW.id IS NOT OLD.id"),
+        "delete": ("BEFORE DELETE", kept),
+        "replace": ("BEFORE INSERT", replaced),
+        "insert": (
+            "AFTER INSERT",
+            (
+                f"INSERT INTO {new} SELECT NEW.rowid "
+                f"WHERE NOT EXISTS (SELECT 1 FROM {new} WHERE _rowid = NEW.rowid)"
+            ),
+        ),
+    }
+    for name, (event, body) in bodies.items():
+        conn.execute(
+            f"CREATE TEMP TRIGGER {qi(f'_capture_{t}_{name}')} {event} ON main.{qi(t)} "
+            f"BEGIN {body}; END"
+        )
+    return {f"_capture_{t}_{name}" for name in bodies}
+
+
+def _captured(conn: sqlite3.Connection, t: str) -> bool:
+    return _table_exists_temp(conn, f"_new_{t}")
+
+
 def write(path: Path, fn, *, ddl: bool = False, statement: str | None = None, only=None):
     """Run fn(conn) in one transaction; validate every changed row in every
     cataloged table; ROLLBACK and raise ValidationError on any violation.
@@ -1045,18 +1103,27 @@ def write(path: Path, fn, *, ddl: bool = False, statement: str | None = None, on
             if targets is not None:
                 tables = [t for t in tables if t in targets]
         marks = {}
+        # A write whose tables are declared keeps images of the rows it touches;
+        # DDL and undeclared callbacks copy each table, which also covers a
+        # shape the triggers could not follow.
+        touched_only = not ddl and (targets is not None or only is not None)
+        capturing: set[str] = set()
         for t in tables:
-            # ponytail: whole-table snapshot per write; scope by rowid past ~1M rows
-            conn.execute(
-                f"CREATE TEMP TABLE temp.{qi(f'_before_{t}')} AS "
-                f"SELECT rowid AS _rowid, * FROM {qi(t)}"
-            )
+            if touched_only:
+                capturing |= _capture(conn, t)
+            else:
+                conn.execute(
+                    f"CREATE TEMP TABLE temp.{qi(f'_before_{t}')} AS "
+                    f"SELECT rowid AS _rowid, * FROM {qi(t)}"
+                )
             marks[t] = conn.execute(f"SELECT coalesce(max(rowid), 0) FROM {qi(t)}").fetchone()[0]
 
         def guard(action, table, column, database, trigger):
-            if action in {sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE} and (
-                database != "main" or table not in targets
-            ):
+            if action not in {sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE}:
+                return sqlite3.SQLITE_OK
+            if database == "temp" and action == sqlite3.SQLITE_INSERT and trigger in capturing:
+                return sqlite3.SQLITE_OK  # the capture triggers' own bookkeeping
+            if database != "main" or table not in targets:
                 return sqlite3.SQLITE_DENY
             return sqlite3.SQLITE_OK
 
@@ -1121,9 +1188,21 @@ def _validate_changed(conn, marks, t0) -> tuple[list[Violation], list[tuple]]:
         live = {r[1] for r in conn.execute(f"PRAGMA table_info({qi(t)})").fetchall()}
         shared_names = [c for c in snap[1:] if c in live]
         shared = [qi(c) for c in shared_names]
+        # With captured images only touched rows can differ; a full copy
+        # compares the whole table.
+        touched = (
+            f" WHERE rowid IN (SELECT _rowid FROM {before_t}) OR id IN (SELECT id FROM {before_t})"
+            if _captured(conn, t)
+            else ""
+        )
+        inserted = (
+            f" OR rowid IN (SELECT _rowid FROM temp.{qi(f'_new_{t}')})"
+            if _captured(conn, t)
+            else ""
+        )
         rows = conn.execute(
-            f"SELECT * FROM {qi(t)} WHERE rowid > ? OR rowid IN (SELECT _rowid FROM "
-            f"(SELECT {', '.join(['rowid AS _rowid'] + shared)} FROM {qi(t)} "
+            f"SELECT * FROM {qi(t)} WHERE rowid > ?{inserted} OR rowid IN (SELECT _rowid FROM "
+            f"(SELECT {', '.join(['rowid AS _rowid'] + shared)} FROM {qi(t)}{touched} "
             f"EXCEPT SELECT {', '.join(['_rowid'] + shared)} FROM {before_t}))",
             (max_rowid,),
         ).fetchall()
@@ -1252,11 +1331,21 @@ def _mirror(conn, marks) -> list[Violation]:
         q = _partner(pairs, p)
         if not q or tbl not in marks or not _table_exists(conn, tbl):
             continue
+        before = f"temp.{qi(f'_before_{tbl}')}"
+        # Captured images cover touched rows only: a row with none is unchanged
+        # unless this transaction inserted it.
+        scope = (
+            f"(a.rowid > {int(marks[tbl])} OR a.rowid IN (SELECT _rowid FROM {before}) "
+            f"OR a.id IN (SELECT id FROM {before}) "
+            f"OR a.rowid IN (SELECT _rowid FROM temp.{qi(f'_new_{tbl}')})) AND "
+            if _captured(conn, tbl)
+            else ""
+        )
         try:
             rows = conn.execute(
                 f"SELECT a.id, b.{qi(col)} AS old, a.{qi(col)} AS new FROM {qi(tbl)} a "
-                f"LEFT JOIN temp.{qi(f'_before_{tbl}')} b ON b.id = a.id "
-                f"WHERE a.{qi(col)} IS NOT b.{qi(col)} ORDER BY a.rowid"
+                f"LEFT JOIN {before} b ON b.id = a.id "
+                f"WHERE {scope}a.{qi(col)} IS NOT b.{qi(col)} ORDER BY a.rowid"
             ).fetchall()
         except sqlite3.OperationalError:
             continue  # this transaction's DDL added or renamed the column
