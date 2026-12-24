@@ -658,10 +658,10 @@ class LocalHub:
         return self._query("SELECT applied_at, ddl FROM _schema_log ORDER BY applied_at, id")
 
     def schema_push(self, entries: list[dict]) -> int:
-        known = {r["ddl"] for r in self.schema_pull()}
+        known = {_schema_key(r) for r in self.schema_pull()}
         applied = 0
         for e in entries:
-            if e["ddl"] in known:
+            if _schema_key(e) in known:
                 continue
             try:
                 self._query(e["ddl"])
@@ -1296,6 +1296,16 @@ def _set_state(path: Path, key: str, value: str) -> None:
         )
 
 
+# Entries logged before this were matched by text alone, and estates converged
+# under that rule; re-keying them would replay stale drops. Newer entries are
+# identified by (applied_at, ddl), so a repeated statement still replays.
+SCHEMA_KEYED_FROM = "2026-12-24T01:00:00.000Z"
+
+
+def _schema_key(e: dict):
+    return e["ddl"] if e["applied_at"] < SCHEMA_KEYED_FROM else (e["applied_at"], e["ddl"])
+
+
 def _already_applied(exc: Exception, ddl: str = "") -> bool:
     """Replay is idempotent-by-skip: a CREATE that already exists, an ADD of a
     column already there, a RENAME of a column that is already gone (a fresh
@@ -1446,13 +1456,13 @@ def _sync_locked(path: Path, hub) -> dict:
             path, "SELECT applied_at, ddl FROM _schema_log ORDER BY applied_at, id"
         )
         hub_log = hub.schema_pull()
-        hub_ddls = {e["ddl"] for e in hub_log}
-        local_ddls = {e["ddl"] for e in local_log}
+        hub_ddls = {_schema_key(e) for e in hub_log}
+        local_ddls = {_schema_key(e) for e in local_log}
 
-        unsent = [e for e in local_log if e["ddl"] not in hub_ddls]
+        unsent = [e for e in local_log if _schema_key(e) not in hub_ddls]
         ddl_applied = hub.schema_push(unsent) if unsent else 0
         for entry in hub_log:
-            if entry["ddl"] not in local_ddls:
+            if _schema_key(entry) not in local_ddls:
                 _apply_local_ddl(path, entry)
                 ddl_applied += 1
     # Only a hub mark read before the replay may be trusted next round: one read

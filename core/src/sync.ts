@@ -4,6 +4,10 @@ import { qident, validEditTimestamp, type Row } from './validate.ts';
 import { COVERAGE_VERSION, coverageProblem, coverageSchema, incrementalProof, initCoverage } from './coverage.ts';
 import type { SyncSettings, SyncResult } from './contract.generated.ts';
 import { evictWindow, initWindow, windowFloor } from './window.ts';
+// Mirrors _schema_key (Python) and schemaKey (hub): entries before the cutoff are
+// matched by text alone, newer ones by (applied_at, ddl) so a repeated statement replays.
+const SCHEMA_KEYED_FROM = '2026-12-24T01:00:00.000Z';
+const schemaKey = (e: Row) => String(e.applied_at) < SCHEMA_KEYED_FROM ? String(e.ddl) : `${e.applied_at}\u0000${e.ddl}`;
 export type { SyncResult } from './contract.generated.ts';
 export type SyncOptions = SyncSettings & { now?: () => Date; maxClockSkewMs?: number };
 /** The size rule: without a host's maxRows, a round skips tables holding more rows than this. */
@@ -137,15 +141,15 @@ async function syncLocked(db: SqlDriver, hub: Hub, options: SyncOptions): Promis
   const localMax=await logMax();
   if(!marks || exchanged!==JSON.stringify({hub:marks.schema ?? null,local:localMax})) {
   const local = await db.all('SELECT applied_at,ddl FROM _schema_log ORDER BY applied_at,id');
-  const known = new Set(local.map(r=>r.ddl));
+  const known = new Set(local.map(schemaKey));
   const {entries} = await post('/v1/schema/pull');
   if (!Array.isArray(entries)) throw new Error('invalid schema response');
-  const remoteKnown = new Set(entries.map(e=>e.ddl));
-  const unsent = local.filter(e=>!remoteKnown.has(e.ddl));
+  const remoteKnown = new Set(entries.map(schemaKey));
+  const unsent = local.filter(e=>!remoteKnown.has(schemaKey(e)));
   if (unsent.length) await post('/v1/schema/push',{entries:unsent});
   const tableDefinitions=async()=>new Map((await db.all("SELECT name,sql FROM main.sqlite_master WHERE type='table'")).map(r=>[String(r.name),String(r.sql)]));
   for (const entry of entries) {
-    if (known.has(entry.ddl)) continue;
+    if (known.has(schemaKey(entry))) continue;
     await db.transaction(async () => {
       await db.run("INSERT OR REPLACE INTO _core_state(key,value) VALUES ('coverage_phase','refreshing')");
       const before=await tableDefinitions();
@@ -164,7 +168,7 @@ async function syncLocked(db: SqlDriver, hub: Hub, options: SyncOptions): Promis
         await db.run('DELETE FROM _core_pull_progress WHERE tbl=?',[name]);
       }
     });
-    known.add(entry.ddl);
+    known.add(schemaKey(entry));
   }
   // Our push moved the hub's log; its id is only known after the next cursor
   // read, which this round takes anyway when the table list changed.

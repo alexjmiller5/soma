@@ -729,7 +729,9 @@ replica performs a full sync once; another endpoint requires a fresh data
 directory. Never reuse cursors from an unknown or different hub.
 
 State-based, never op-log. `sync(path, hub)`: `ensure_hub_at`, replay missing
-`_schema_log` DDL both ways (idempotent-by-skip on "already exists" /
+`_schema_log` DDL both ways (an entry is identified by `(applied_at, ddl)`, so a
+repeated statement still replays; entries before `SCHEMA_KEYED_FROM` match by text,
+mirrored in `core/src/sync.ts` and the hub's schema push) (idempotent-by-skip on "already exists" /
 "duplicate column", renamed-away objects, or an absent DROP VIEW target),
 snapshot push candidates BEFORE applying the pull (else
 pulled rows echo straight back), pull then push, then advance the

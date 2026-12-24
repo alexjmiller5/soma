@@ -43,6 +43,8 @@ import { applySubscriptionSchema, handleSubscription } from "./subscriptions.js"
 import { hasSchemaAccess, scopedReplicaUnsupported, sessionCapabilities, broadTableAccess, authorizeTable, authorizeRead, authorizeRowPatch, authorizeEdges, edgePolicy, scopedPatchTable, scopedInsertTable, scopedTable, scopedQuery, prefetchTables, scopedRows, scopedOptions, scopedResult, ScopeDenied } from "./scopes.js";
 
 // Must match the trigger in wrangler.jsonc.
+const SCHEMA_KEYED_FROM = "2026-12-24T01:00:00.000Z";
+const schemaKey = (e) => (e.applied_at < SCHEMA_KEYED_FROM ? e.ddl : `${e.applied_at}\u0000${e.ddl}`);
 const SWEEP_CRON = "*/15 * * * *";
 
 async function pingHealthcheck(base, check, suffix = "") {
@@ -630,6 +632,7 @@ const ROUTES = {
     }
     return Object.fromEntries(entries);
   },
+  // mirrors _schema_key in the Python client: text identity only before SCHEMA_KEYED_FROM
   "/v1/schema/pull": async (_body, db) => {
     const { results } = await db
       .prepare("SELECT applied_at, ddl FROM _schema_log ORDER BY applied_at, id")
@@ -638,12 +641,12 @@ const ROUTES = {
   },
 
   "/v1/schema/push": async (body, db) => {
-    const { results } = await db.prepare("SELECT ddl FROM _schema_log").all();
-    const known = new Set((results ?? []).map((r) => r.ddl));
+    const { results } = await db.prepare("SELECT applied_at, ddl FROM _schema_log").all();
+    const known = new Set((results ?? []).map(schemaKey));
     let applied = 0;
     for (const entry of body.entries ?? []) {
       assertGenericDDL(entry.ddl);
-      if (known.has(entry.ddl)) continue;
+      if (known.has(schemaKey(entry))) continue;
       try {
         await applySubscriptionSchema(db,entry.ddl);
       } catch (e) {

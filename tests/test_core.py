@@ -10,6 +10,7 @@ from typing import ClassVar
 
 import pytest
 
+import soma
 from soma import (
     DEFAULT_HUB_URL,
     NOW,
@@ -1435,3 +1436,18 @@ def test_schema_replay_absent_view_drop_then_replacement(db, tmp_path, target):
             entry["ddl"] in {r["ddl"] for r in execute_sql(db, "SELECT ddl FROM _schema_log")}
             for entry in entries
         )
+
+
+def test_recreated_view_with_repeated_text_reaches_hub_and_replicas(db, hub, tmp_path, monkeypatch):
+    monkeypatch.setattr(soma, "SCHEMA_KEYED_FROM", "")
+    other = init(tmp_path / "other" / "soma.db")
+    v1 = "CREATE VIEW v AS SELECT 1 AS x"
+    v2 = "CREATE VIEW v AS SELECT 2 AS x"
+    for stmt in (v1, None, "DROP VIEW v", v2, None, "DROP VIEW v", v1, None):
+        if stmt:
+            execute_sql(db, stmt)
+        else:
+            sync(db, hub)
+            sync(other, hub)
+    assert execute_sql(other, "SELECT x FROM v") == [{"x": 1}]
+    assert hub._query("SELECT x FROM v") == [{"x": 1}]
