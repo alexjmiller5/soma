@@ -62,6 +62,7 @@ reads never provision either store or rewrite saved definitions.
 - `src/soma/background.py` - persistent CLI toggle, status and supervised loop.
   `soma sync` delegates a fresh round to an enabled, active runner through
   private request/result files, with serialized callers and a 60-second timeout.
+  An idle runner notices the request file within a sixteenth of a second.
   Explicit endpoint or token environment overrides retain direct sync.
   No credential crosses this local interface.
   Live stream tails and managed archive queries use the same serialized private
@@ -913,7 +914,14 @@ whose own log has not moved since its last completed replay reads the cursor
 first and skips `schema/pull` while `schema` has not moved either
 (`_sync_state.schema_seen` = `<hub mark>:<local mark>`). A hub mark read after
 a replay is never stored (another replica's DDL may land in between), so each
-schema change costs two full-log rounds. Push candidates scan an unlogged
+schema change costs two full-log rounds. A table sitting exactly on the pull
+cursor is quiet too while the hub's `at_mark` count for it equals the count
+stored with the cursor (`_sync_state.pull_marks`), so a quiet round is the one
+cursor request; a round with nothing to pull or push also skips the push order
+and the purge index, which read whole tables. `/v1/cursor`, `rows/pull` and
+`rows/push` (`KEPT_ROUTES`, all safe to send twice) share one kept connection
+per thread, dropped after `KEEP_SECONDS` idle and replaced within the request
+when the hub has closed it; a configured proxy turns this off. Push candidates scan an unlogged
 `<table>_updated_at` index each replica creates for itself, and pulled rows
 commit per 200-row chunk so a `soma sql` writer never waits a whole pull.
 

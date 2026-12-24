@@ -3,6 +3,7 @@
 import argparse
 import fcntl
 import http.client
+import io
 import json
 import os
 import re
@@ -31,6 +32,9 @@ RENAME_COLUMN = re.compile(r"^\s*ALTER\s+TABLE\s+\S+\s+RENAME\s+(?!TO\b)", re.IG
 DROP_TABLE = re.compile(r"^\s*DROP\s+TABLE\b", re.IGNORECASE)
 CHUNK = 200  # rows per upsert (one JSON parameter regardless of row width)
 DERIVE_CHUNK = 50  # max ids per /v1/derive call
+KEEP_SECONDS = 30  # a hub connection idle longer than this is not reused
+# Requests safe to send twice, which is what a kept connection can cost.
+KEPT_ROUTES = {"/v1/cursor", "/v1/rows/pull", "/v1/rows/push"}
 RETRY_DELAYS = (1, 4, 15)  # seconds before each retry of an idempotent hub request
 
 PLUMBING_STMTS = [
@@ -910,8 +914,8 @@ class LocalHub:
     def cursor(self, tables: list[str]) -> str:
         return self.marks(tables)[0]
 
-    def marks(self, tables: list[str]) -> tuple[str, dict[str, str], int]:
-        marks = {}
+    def marks(self, tables: list[str]) -> tuple[str, dict[str, str], int, dict[str, int]]:
+        marks, at_mark = {}, {}
         for t in tables:
             # As the service: a table renamed or dropped by a replay the caller
             # has not run yet has no arrivals.
@@ -923,9 +927,12 @@ class LocalHub:
             col = "hub_at" if self._has_hub_at(t) else "updated_at"
             rows = self._query(f"SELECT max({col}) AS m FROM {qi(t)}")
             marks[t] = rows[0]["m"] or ""
+            if marks[t]:
+                n = self._query(f"SELECT count(*) AS n FROM {qi(t)} WHERE {col} = ?", [marks[t]])
+                at_mark[t] = n[0]["n"]
         self.ensure_ready()  # as the service does before every route
         schema = self._query("SELECT coalesce(max(id), 0) AS m FROM _schema_log")[0]["m"]
-        return max(marks.values(), default=""), marks, schema
+        return max(marks.values(), default=""), marks, schema, at_mark
 
     def derive(self, table: str, ids: list[str], col: str | None = None) -> dict:
         return {"derived": 0, "failed": []}  # derivations run on the hub only
@@ -1002,15 +1009,17 @@ class HttpHub:
         self.headers = _validate_headers({"User-Agent": f"soma/{VERSION}", **dict(headers or {})})
         self.timeout = timeout
         self.opener = urllib.request.build_opener(_NoRedirect())
+        self._kept = threading.local()  # one kept connection per thread
 
     def _post(self, route: str, body: dict) -> dict:
+        url = f"{self.base}{route}"
+        headers = {**self.headers, "Content-Type": "application/json"}
+        data = json.dumps(body).encode()
         try:
+            if route in KEPT_ROUTES and not urllib.request.getproxies():
+                return self._post_kept(url, headers, data)
             with _open_hub_request(
-                f"{self.base}{route}",
-                {**self.headers, "Content-Type": "application/json"},
-                data=json.dumps(body).encode(),
-                opener=self.opener,
-                timeout=self.timeout,
+                url, headers, data=data, opener=self.opener, timeout=self.timeout
             ) as r:
                 return json.load(r)
         except urllib.error.HTTPError as e:
@@ -1020,6 +1029,52 @@ class HttpHub:
             raise RuntimeError(f"hub HTTP {e.code}: {e.read().decode()[:300]}") from e
         except urllib.error.URLError as e:
             raise RuntimeError(f"hub unreachable: {e.reason}") from e
+        except OSError as e:
+            raise RuntimeError(f"hub unreachable: {e}") from e
+
+    def _post_kept(self, url: str, headers: dict, data: bytes) -> dict:
+        """POST on this thread's kept connection, so a round's requests share one
+        handshake. Only for requests safe to repeat: a kept connection the hub
+        has closed fails once and the request goes again on a new one. Never
+        follows a redirect."""
+        from urllib.parse import urlsplit
+
+        parts = urlsplit(url)
+        try:
+            headers = _validate_headers(headers)
+        except (ValueError, UnicodeError):
+            raise ValueError("invalid hub request headers") from None
+        kept = self._kept
+        for last in (False, True):
+            conn = getattr(kept, "conn", None)
+            # A connection idle for long may be dead without a reset to say so.
+            if conn is not None and time.monotonic() - kept.used > KEEP_SECONDS:
+                conn.close()
+                conn = None
+            reused = conn is not None and conn.sock is not None  # else it reconnects
+            if conn is None:
+                cls = (
+                    http.client.HTTPSConnection
+                    if parts.scheme == "https"
+                    else http.client.HTTPConnection
+                )
+                conn = kept.conn = cls(parts.netloc, timeout=self.timeout)
+            try:
+                conn.request("POST", parts.path, data, headers)
+                r = conn.getresponse()
+                payload = r.read()
+            except (http.client.HTTPException, OSError):
+                conn.close()
+                kept.conn = None
+                if last or not reused:
+                    raise
+                continue
+            kept.used = time.monotonic()
+            if r.status >= 300:
+                raise urllib.error.HTTPError(
+                    url, r.status, r.reason, r.headers, io.BytesIO(payload)
+                )
+            return json.loads(payload)
 
     def _post_idempotent(self, route: str, body: dict) -> dict:
         """Pull pages and LWW pushes are safe to repeat: ride out brief hub failures."""
@@ -1125,11 +1180,12 @@ class HttpHub:
     def cursor(self, tables: list[str]) -> str:
         return self.marks(tables)[0]
 
-    def marks(self, tables: list[str]) -> tuple[str, dict[str, str] | None, int | None]:
-        """The pull cursor, each table's newest arrival and the schema log's newest
-        entry (None for either from a hub too old to say)."""
+    def marks(self, tables: list[str]) -> tuple:
+        """The pull cursor, each table's newest arrival, the schema log's newest
+        entry and how many rows each table holds at its newest arrival (None for
+        any of the last three from a hub too old to say)."""
         out = self._post("/v1/cursor", {"tables": tables})
-        return out.get("max_hub_at") or "", out.get("tables"), out.get("schema")
+        return out.get("max_hub_at") or "", out.get("tables"), out.get("schema"), out.get("at_mark")
 
     def changes(self, since: int | None, wait: int) -> int:
         """The hub's change sequence, once it differs from `since` or `wait` runs out."""
@@ -1403,10 +1459,10 @@ def ensure_hub_at(path: Path) -> bool:
 
 
 def _marks(hub, tables: list[str]) -> tuple:
-    """(cursor, per-table marks, schema log mark); hubs from before the schema
-    mark answer with the first two only."""
-    pull_cursor, marks, *schema = hub.marks(tables)
-    return pull_cursor, marks, schema[0] if schema else None
+    """(cursor, per-table marks, schema log mark, rows at each table's mark);
+    older hubs answer with fewer, and the missing ones are None or empty."""
+    pull_cursor, marks, *more = [*hub.marks(tables), None, None][:4]
+    return pull_cursor, marks, more[0], more[1] or {}
 
 
 def sync(path: Path, hub) -> dict:
@@ -1448,8 +1504,9 @@ def _sync_locked(path: Path, hub) -> dict:
     seen_hub, _, seen_local = _get_state(path, "schema_seen").partition(":")
     early = hasattr(hub, "marks") and not (unbound_hub or repair) and seen_local == local_mark
     marks = schema_mark = None
+    at_mark: dict = {}
     if early:
-        pull_cursor, marks, schema_mark = _marks(hub, _user_tables(path))
+        pull_cursor, marks, schema_mark, at_mark = _marks(hub, _user_tables(path))
     ddl_applied = 0
     if not early or schema_mark is None or str(schema_mark) != seen_hub:
         local_log = execute_sql(
@@ -1479,7 +1536,7 @@ def _sync_locked(path: Path, hub) -> dict:
     # a quiet round costs a handful of requests instead of one per table.
     if not early:
         if hasattr(hub, "marks"):
-            pull_cursor, marks, _ = _marks(hub, _user_tables(path))
+            pull_cursor, marks, _, at_mark = _marks(hub, _user_tables(path))
         else:
             pull_cursor = hub.cursor(_user_tables(path))
     last_pull = _get_state(path, "last_pull")
@@ -1505,6 +1562,19 @@ def _sync_locked(path: Path, hub) -> dict:
         last_pull = ""
     if unbound_hub or repair:
         last_push = ""
+    held = json.loads(_get_state(path, "pull_marks") or "{}")
+
+    def quiet(table: str) -> bool:
+        """Nothing to pull: the table's newest arrival never reached our cursor
+        (the pull is inclusive, so is this test), or it IS our cursor and the hub
+        holds as many rows at that mark as when we pulled it. A commit stamped
+        in that millisecond after the pull adds one."""
+        if marks is None or not last_pull:
+            return False
+        mark = marks.get(table, last_pull)
+        return mark < last_pull or (
+            mark == last_pull and table in at_mark and held.get(table) == at_mark[table]
+        )
 
     # Serialize with local writers before reading our clock and snapshot.
     # Never derive this checkpoint from rows: pulled revisions may be dated
@@ -1517,7 +1587,7 @@ def _sync_locked(path: Path, hub) -> dict:
         ]
         # DDL is a writer too. A table created since schema replay must be
         # included (or fail the round for schema retry), never checkpointed past.
-        tables = _push_order(snapshot, _user_tables(path, snapshot))
+        tables = _user_tables(path, snapshot)
         candidates, columns = {}, {}
         push_cursor = snapshot.execute(f"SELECT {NOW}").fetchone()[0]
         progress = {}
@@ -1569,6 +1639,11 @@ def _sync_locked(path: Path, hub) -> dict:
                 )
             ]
         pending_history = candidates.get("history", [])
+        # A round with nothing to pull or push walks no table, so it skips the
+        # catalog reads behind the order and the purge index: it is the common
+        # round, and those are whole-table reads.
+        busy = resumable or any(candidates.values()) or not all(quiet(t) for t in tables)
+        tables = _push_order(snapshot, tables) if busy else []
     withheld = set()
     # Purge markers travel first, so this replica deletes what they cover
     # before it can push a stale copy back.
@@ -1654,9 +1729,7 @@ def _sync_locked(path: Path, hub) -> dict:
             if f"recovery_done:{table}" not in progress:
                 verify(table, {r["id"] for r in mine})
         else:
-            # the pull is inclusive (hub_at >= cursor), so the comparison is too
-            quiet = marks is not None and last_pull and marks.get(table, last_pull) < last_pull
-            remote = [] if quiet else hub.rows_pull(table, cols, last_pull)
+            remote = [] if quiet(table) else hub.rows_pull(table, cols, last_pull)
             if remote := _uncovered(purged, table, remote):
                 apply(table, remote)
         if table == PURGES:
@@ -1672,6 +1745,13 @@ def _sync_locked(path: Path, hub) -> dict:
         push(table, mine, events)
 
     state = {"last_pull": progress.get("recovery_pull", pull_cursor), "schema_seen": schema_seen}
+    # Every table at the new cursor was pulled after the hub counted it (or was
+    # quiet at that count), so the count is what this replica holds there.
+    state["pull_marks"] = json.dumps(
+        {}
+        if resumable or not marks
+        else {t: n for t, n in at_mark.items() if marks.get(t) == pull_cursor}
+    )
     if not rejected:
         state.update(last_push=push_cursor, checkpoint_version="3")
         if isinstance(hub, HttpHub):

@@ -217,7 +217,7 @@ def _request(data: Path, payload: dict, capability: str, timeout: float) -> dict
                     if reply.get("error"):
                         raise ValueError("background sync failed: " + reply["error"])
                     return reply["stats"]
-                time.sleep(0.1)
+                time.sleep(0.02)
             raise ValueError("timed out waiting for background sync; the runner may still finish")
         finally:
             request.unlink(missing_ok=True)
@@ -555,6 +555,11 @@ def run(data: Path, poll_seconds: int) -> int:
             # a round the moment they land. Any other state ignores signals, and
             # an iteration that failed before taking one would never clear it.
             if remote is not None and current.get("state") == "idle":
-                remote.wait(1)
+                # A `soma sync` waiting on this runner ends the tick too.
+                # Sixteenths are exact in binary: a tick stays one whole second.
+                tick = time.monotonic() + 1
+                while time.monotonic() < tick and not (data / "sync-request.json").exists():
+                    if remote.wait(1 / 16):
+                        break
             else:
                 time.sleep(1)

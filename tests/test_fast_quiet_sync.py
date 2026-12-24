@@ -1,0 +1,116 @@
+"""A quiet `soma sync` costs one hub request and little else."""
+
+import json
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+import soma
+from soma import HttpHub, LocalHub, background, execute_sql, init, sync
+
+
+def _hub(drop_after_reply=False):
+    """An HTTP/1.1 hub that answers /v1/cursor and records each request's socket."""
+    sockets = []
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            sockets.append(self.client_address)
+            payload = json.dumps({"max_hub_at": "", "tables": {}, "schema": 0}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            # closes without saying so, as a server does to a connection it kept too long
+            self.close_connection = drop_after_reply
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return HttpHub(f"http://127.0.0.1:{server.server_port}"), sockets, server
+
+
+def test_repeatable_requests_share_one_connection():
+    hub, sockets, server = _hub()
+    try:
+        hub.marks([])
+        hub.marks([])
+    finally:
+        server.shutdown()
+    assert len(sockets) == 2 and len(set(sockets)) == 1
+
+
+def test_a_kept_connection_the_hub_closed_is_replaced_within_the_request():
+    hub, sockets, server = _hub(drop_after_reply=True)
+    try:
+        hub.marks([])
+        time.sleep(0.1)  # the server's close reaches this side
+        assert hub.marks([])[0] == ""
+    finally:
+        server.shutdown()
+    assert len(set(sockets)) == 2
+
+
+def test_a_long_idle_connection_is_not_trusted(monkeypatch):
+    hub, sockets, server = _hub()
+    try:
+        hub.marks([])
+        monkeypatch.setattr(soma, "KEEP_SECONDS", 0)
+        hub.marks([])
+    finally:
+        server.shutdown()
+    assert len(set(sockets)) == 2
+
+
+def test_a_quiet_round_skips_the_whole_table_reads(tmp_path, monkeypatch):
+    path = tmp_path / "soma.db"
+    init(path)
+    execute_sql(path, "CREATE TABLE t (id TEXT PRIMARY KEY, updated_at TEXT, deleted_at TEXT)")
+    execute_sql(path, "INSERT INTO t (id, updated_at) VALUES ('a', '2026-01-01T00:00:00.000Z')")
+    hub = LocalHub(tmp_path / "hub.db")
+    sync(path, hub)
+    sync(path, hub)  # the echo of our own push
+
+    def boom(*args, **kwargs):
+        raise AssertionError("a quiet round read a whole table")
+
+    monkeypatch.setattr(soma, "_push_order", boom)
+    monkeypatch.setattr(soma, "_purge_index", boom)
+    monkeypatch.setattr(hub, "rows_pull", boom)  # not even the table at the cursor
+    assert sync(path, hub) == {"pushed": 0, "pulled": 0, "ddl_applied": 0, "rejected": []}
+
+    monkeypatch.undo()
+    # another replica's row lands in the very millisecond of our cursor
+    mark = execute_sql(tmp_path / "hub.db", "SELECT max(hub_at) AS m FROM t")[0]["m"]
+    with soma.connect(tmp_path / "hub.db") as conn:
+        conn.execute(
+            "INSERT INTO t (id, updated_at, hub_at) VALUES ('late', '2026-01-02T00:00:00.000Z', ?)",
+            (mark,),
+        )
+    assert sync(path, hub)["pulled"] == 1
+    assert sync(path, hub)["pulled"] == 0
+    execute_sql(path, "UPDATE t SET updated_at = '2030-01-01T00:00:00.000Z' WHERE id = 'a'")
+    assert sync(path, hub)["pushed"] == 1
+
+
+@pytest.fixture
+def delegated_runner(tmp_path, request):
+    from test_background import delegated_runner as fixture
+
+    yield from fixture.__wrapped__(tmp_path)
+
+
+def test_a_requested_sync_does_not_wait_for_the_runner_tick(delegated_runner):
+    data, _, _ = delegated_runner
+    background.request_sync(data)
+    start = time.monotonic()
+    for _ in range(4):
+        background.request_sync(data)
+    assert time.monotonic() - start < 2  # four ticks alone would be about 4 s
