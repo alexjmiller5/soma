@@ -689,6 +689,10 @@ def _as_list(v):
     return v if isinstance(v, list) else None
 
 
+def _text(v) -> str | None:
+    return None if v is None else str(int(v) if isinstance(v, bool) else v)
+
+
 def _same(a, b) -> bool:
     la, lb = _as_list(a), _as_list(b)
     if la is not None and lb is not None:
@@ -733,7 +737,9 @@ def validate_row(
             continue
         # Preserve retired values, including when a client tries to clear them.
         if p.get("deprecated"):
-            if changed:
+            # an insert inherits the column's default; that is not a write to it
+            fresh_default = before is None and p.get("default_value") == _text(v)
+            if changed and not fresh_default:
                 fail(
                     col,
                     "deprecated",

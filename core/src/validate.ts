@@ -91,7 +91,9 @@ export function validateRow(
       continue;
     }
     // Preserve retired values, including when a client tries to clear them.
-    if (p.deprecated) { if (changed) fail("deprecated", `${col} is deleted. Run \`soma property restore ${p.tbl ?? "TABLE"}.${col}\` before writing it.`); continue; }
+    // an insert inherits the column's default; that is not a write to it
+    const freshDefault = before == null && v != null && p.default_value === String(typeof v === "boolean" ? Number(v) : v);
+    if (p.deprecated) { if (changed && !freshDefault) fail("deprecated", `${col} is deleted. Run \`soma property restore ${p.tbl ?? "TABLE"}.${col}\` before writing it.`); continue; }
     if (p.derived_by && changed && !inDerive.has(col)) { fail("derived", `${col} is derived by ${p.derived_by} on the hub. Never write it.`); continue; }
     if (p.immutable && before != null && changed) { fail("immutable", `${col} is set once and never changed.`); continue; }
     if (p.required && empty(v)) { fail("required", `${label} is required.`); continue; }
