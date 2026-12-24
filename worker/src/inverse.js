@@ -2,7 +2,7 @@
 // `claimPaired` decides what a pushed paired cell claims; `mirrorPlan` carries
 // every accepted change onto the rows it names, in the committing batch.
 import { ident, qident, validEditTimestamp } from '../../core/src/validate.ts';
-import { cellValue, linkIds, mirrorChange, paired, partners } from '../../core/src/inverse.ts';
+import { cellValue, linkIds, mirrorChange, paired, partners, single } from '../../core/src/inverse.ts';
 import { propertiesFor } from './validate.js';
 
 const NOW = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
@@ -173,9 +173,12 @@ export async function mirrorPlan(view, db, table, props, transitions, jsonChunks
   for (const name of new Set(deltas.map(d => d.q.tbl))) {
     await load(name, deltas.filter(d => d.q.tbl === name).flatMap(d => [...d.before, ...d.after]));
   }
-  for (const name of new Set(deltas.map(d => d.p.tbl))) {
+  // Only a single-valued counterpart can displace a previous holder.
+  // Appending to a list must not read and guard every sibling row.
+  const replacements = deltas.filter(d => single(d.q));
+  for (const name of new Set(replacements.map(d => d.p.tbl))) {
     const holders = [];
-    for (const d of deltas) if (d.p.tbl === name) for (const y of d.after) holders.push(...(await store.get(d.q, y) ?? []));
+    for (const d of replacements) if (d.p.tbl === name) for (const y of d.after) holders.push(...(await store.get(d.q, y) ?? []));
     await load(name, holders);
   }
   for (const d of deltas) {

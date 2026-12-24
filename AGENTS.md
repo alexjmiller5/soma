@@ -1666,8 +1666,8 @@ restoring a row changes no link.
   row's `updated_at` moves one millisecond past it so the writer's next pull
   replaces its copy. `rows/insert` is not rewritten. `mirrorPlan` runs in
   `commitChecked` for every transition that carries a before and after (push,
-  insert, patch): it reads counterpart rows through the write's guarded reads
-  and appends one `UPDATE ... FROM json_each` per table and column set after
+  insert, patch): it guards the counterpart rows and loads prior holders only
+  for single-valued counterparts. It appends one `UPDATE ... FROM json_each` per table and column set after
   the write's helper triggers are dropped, so the counterpart writes add no
   history, need no approval and need no grant on the other table. Each is
   stamped `updated_at` = stored plus one millisecond and a fresh `hub_at`. A
@@ -1676,7 +1676,9 @@ restoring a row changes no link.
   for one JSON chunk binds its cells in its own `UPDATE`; a cell past
   `CELL_BYTES` (about 30,000 ids) rejects the write with `write-budget`, as
   does one write whose changed cells name more than `LINK_BUDGET` rows, so the
-  client retries it in halves. Writers that bypass
+  client retries it in halves. A D1 compound SELECT limit during push also
+  returns a retryable write-budget rejection, leaving failed rows pending.
+  Writers that bypass
   `commitChecked` (creation, intake, changesets, derivations) and `LocalHub` do
   not mirror.
 - **check, rename, doc.** `catalog.unmirrored` reports rule `inverse` for a live

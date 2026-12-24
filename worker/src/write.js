@@ -362,6 +362,17 @@ export function queryBudget(db, maximum) {
 
 const rejectAll = (rows, rule, message) => ({accepted:[],rejected:rows.map(row=>({id:row.id,col:null,rule,message}))});
 
+// D1 rolls back a failed batch. Replicas split budget rejections and keep
+// a failing singleton pending while still pushing other tables.
+function budgetRejections(rows, error) {
+  if (String(error).includes('D1_ERROR: too many terms in compound SELECT')) {
+    const out = rejectAll(rows, 'write-budget', 'D1 compound SELECT limit reached. Retry in a smaller batch.');
+    for (const r of out.rejected) r.retryable = true;
+    return out;
+  }
+  if (String(error).includes('life_write_budget')) return rejectAll(rows,'write-budget','Write budget reached; retry this row in a smaller batch.');
+}
+
 export async function pushChecked(db, table, rows, upsertSql, stamping, history = [], insertOnly = false, policy = null, audit = null, bases = new Map()) {
   // Include rollback-only isolation probes in the same request budget.
   db = queryBudget(db,750);
@@ -377,7 +388,8 @@ export async function pushChecked(db, table, rows, upsertSql, stamping, history 
       return out;
     }
     if (e.code === 'write-conflict') return rejectAll(rows,e.code,e.message);
-    if (String(e).includes('life_write_budget')) return rejectAll(rows,'write-budget','Write budget reached; retry this row in a smaller batch.');
+    const budget = budgetRejections(rows, e);
+    if (budget) return budget;
     throw e;
   }
 }
@@ -420,7 +432,8 @@ async function pushAtomicHistory(rows, attempt) {
 async function pushGroup(rows, attempt) {
   try { return await attempt(rows); }
   catch (e) {
-    if (String(e).includes('life_write_budget')) return rejectAll(rows,'write-budget','Write budget reached; retry this row in a smaller batch.');
+    const budget = budgetRejections(rows, e);
+    if (budget) return budget;
     if (!e.failure) throw e;
     if (rows.length > 1) {
       const mid=Math.floor(rows.length/2);

@@ -335,3 +335,57 @@ test("a list that is not ordered keeps the hub's order when a push only reorders
   await accepted(db, "items", ...reorder(at(5)));
   expect(row(db, "items", "i1")).toMatchObject({ group_ids: '["g1","g2"]', updated_at: "2026-01-01T00:00:05.001Z" });
 });
+
+test("a new task mirrors its project and parent in one D1 push", async () => {
+  const db = new LimitedD1();
+  try {
+    for (const sql of [
+      `CREATE TABLE catalog_properties (id TEXT PRIMARY KEY, tbl TEXT, col TEXT, sort INTEGER, type TEXT, options TEXT, options_sql TEXT, max_items INTEGER, ref_table TEXT, inverse TEXT, derived_by TEXT, default_value TEXT, inputs TEXT, ${sync})`,
+      `CREATE TABLE projects (id TEXT PRIMARY KEY, task_ids TEXT, ${sync})`,
+      `CREATE TABLE tasks (id TEXT PRIMARY KEY, project_ids TEXT, parent_task_ids TEXT, child_task_ids TEXT, ${sync})`,
+      `CREATE TABLE history (id TEXT PRIMARY KEY, tbl TEXT, row_id TEXT, col TEXT, old TEXT, new TEXT, origin TEXT, ${sync})`,
+      "INSERT INTO catalog_properties(id,tbl,col,type,ref_table,inverse) VALUES ('projects.task_ids','projects','task_ids','multi_ref','tasks','project_ids'),('tasks.project_ids','tasks','project_ids','multi_ref','projects','task_ids'),('tasks.parent_task_ids','tasks','parent_task_ids','multi_ref','tasks','child_task_ids'),('tasks.child_task_ids','tasks','child_task_ids','multi_ref','tasks','parent_task_ids')",
+      `INSERT INTO projects(id,updated_at,hub_at) VALUES ('p','${T0}','${T0}')`,
+      `INSERT INTO tasks(id,updated_at,hub_at) VALUES ('parent','${T0}','${T0}')`,
+    ]) await db.prepare(sql).run();
+    const siblings = Array.from({length: 12}, (_, i) => "sibling" + i);
+    await db.prepare("UPDATE projects SET task_ids=?").bind(list(siblings)).run();
+    await db.prepare("UPDATE tasks SET child_task_ids=?").bind(list(siblings)).run();
+    const request = db.request.bind(db);
+    const siblingReads = [];
+    db.request = statement => {
+      if (statement.sql?.startsWith("SELECT") && statement.args.includes(list(siblings))) siblingReads.push(statement.sql);
+      return request(statement);
+    };
+    const task = {id: "child", project_ids: list(["p"]), parent_task_ids: list(["parent"]), updated_at: at(1)};
+    const history = ["project_ids", "parent_task_ids"].map(col => event("tasks", task.id, col, null, task[col], at(1)));
+    const out = await ROUTES["/v1/rows/push"]({table: "tasks", columns: Object.keys(task), rows: [task], history}, db);
+    expect(out).toMatchObject({upserted: 1, rejected: []});
+    expect(await db.prepare("SELECT task_ids FROM projects WHERE id='p'").first()).toEqual({task_ids: list([...siblings, "child"])});
+    expect(await db.prepare("SELECT child_task_ids FROM tasks WHERE id='parent'").first()).toEqual({child_task_ids: list([...siblings, "child"])});
+    expect(siblingReads).toEqual([]);
+  } finally { await db.close(); }
+});
+
+test("a D1 compound limit leaves the failed push retryable and the mirrors untouched", async () => {
+  const db = hub();
+  const prepare = db.prepare.bind(db);
+  db.prepare = sql => Object.assign(prepare(sql), {sql});
+  const batch = db.batch.bind(db);
+  db.batch = async statements => {
+    if (statements.some(s => s.sql.includes("life_write_conflict"))) {
+      throw new Error("D1_ERROR: too many terms in compound SELECT: SQLITE_ERROR");
+    }
+    return batch(statements);
+  };
+  const item = {id: "new", group_ids: list(["g1"]), updated_at: at(1)};
+  for (const events of [[], [event("items", item.id, "group_ids", null, item.group_ids, at(1))]]) {
+    expect(await push(db, "items", [item], events)).toMatchObject({
+      upserted: 0, rejected: [{id: "new", rule: "write-budget", retryable: true}],
+    });
+    expect(row(db, "groups", "g1").item_ids).toBeNull();
+  }
+  db.batch = batch;
+  expect(await accepted(db, "items", [item])).toMatchObject({upserted: 1});
+  expect(row(db, "groups", "g1").item_ids).toBe(list(["new"]));
+});
