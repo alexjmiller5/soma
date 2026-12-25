@@ -104,7 +104,7 @@ def test_a_quiet_round_skips_the_whole_table_reads(tmp_path, monkeypatch):
 def delegated_runner(tmp_path, request):
     from test_background import delegated_runner as fixture
 
-    yield from fixture.__wrapped__(tmp_path)
+    yield from fixture.__wrapped__(tmp_path, request)
 
 
 def test_a_requested_sync_does_not_wait_for_the_runner_tick(delegated_runner):
