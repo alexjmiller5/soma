@@ -427,7 +427,7 @@ async function pushAtomicHistory(rows, attempt) {
   const isolated=await isolate(rows);
   try {
     const out=await attempt(isolated.accepted);
-    return {accepted:out.accepted,rejected:[...isolated.rejected,...out.rejected]};
+    return {accepted:out.accepted,rejected:[...isolated.rejected,...out.rejected],stored:out.stored};
   } catch (e) {
     if (e.failure) throw conflict();
     throw e;
@@ -446,7 +446,8 @@ async function pushGroup(rows, attempt) {
       const left=await pushGroup(rows.slice(0,mid),attempt);
       const right=await pushGroup(rows.slice(mid),attempt);
       return {accepted:[...left.accepted,...right.accepted],rejected:[...left.rejected,...right.rejected],
-        existing:[...(left.existing ?? []),...(right.existing ?? [])],issues:[...(left.issues ?? []),...(right.issues ?? [])]};
+        existing:[...(left.existing ?? []),...(right.existing ?? [])],issues:[...(left.issues ?? []),...(right.issues ?? [])],
+        stored:[...(left.stored ?? []),...(right.stored ?? [])]};
     }
     return {accepted:[],rejected:[...e.rejected,{id:rows[0].id,...e.failure}],existing:e.existing ?? []};
   }
@@ -499,7 +500,9 @@ async function pushAttempt(db, table, rows, upsertSql, stamping, history, probe,
       return {accepted:accepted.filter(row=>inserted.has(row.id)),rejected,existing};
     }
     const committed = new Set(accepted.map(row=>row.id));
-    return {accepted,rejected,issues:merged.issues.filter(issue=>committed.has(issue.id))};
+    // The attached events the hub now holds, so a replica need not send them again as history rows.
+    const stored = log && !probe ? [...new Set(history.filter(e=>committed.has(e.row_id)).map(e=>e.id))] : [];
+    return {accepted,rejected,issues:merged.issues.filter(issue=>committed.has(issue.id)),stored};
   } catch (e) {
     const outbox = /life_outbox_(capacity|event_size)/.exec(String(e));
     if (outbox) {

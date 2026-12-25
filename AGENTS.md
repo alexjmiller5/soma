@@ -584,7 +584,10 @@ reads never provision either store or rewrite saved definitions.
   one `hub:reconcile` cell transition. Stale rows may import unseen originals.
   Failed validation/invariants roll back both row and attached history.
   Ordinary history-table sync remains as an ID-idempotent fallback for old
-  servers that ignore attachments. History sorts last, and events belonging
+  servers that ignore attachments. A rows/push answer lists the attached events
+  the hub now holds as `history_stored` (absent when none); the Python client
+  leaves those out of its `history` push, except a tombstoned event, which an
+  attachment cannot carry. History sorts last, and events belonging
   to rejected mutations are withheld. Old clients do not attach history, so a
   new hub may log their transition before original random-ID events arrive;
   legacy compatibility is explicitly best effort. Upgraded replicas supplying
@@ -826,8 +829,10 @@ holds the per-route budgets (a warm read is three round trips plus the usage
 flush after the response); a cold download is dozens of these requests.
 A push attempt (`pushAttempt` in `write.js`) fetches what its steps are known
 to read in two `checkedReads.prefetch` batches, schema first, then the rows,
-catalog and history of the tables that exist, so a warm push is about eight
-round trips before its response. The lists (`pushSchemaReads`, `pushRowReads`,
+catalog and history of the tables that exist; `validatePush` batches its
+reference targets and option lists, and `claimPaired` its partners' catalogs
+and linked ids. A warm push is eight to twelve round trips before its
+response. The lists (`pushSchemaReads`, `pushRowReads`, `propertyReads`,
 `historySchemaReads`, `historyRowReads`, `continuityReads`) share their SQL
 constants with the code that reads: a read missing from a list still works and
 costs its own round trip, which the budget test catches. Table columns are the

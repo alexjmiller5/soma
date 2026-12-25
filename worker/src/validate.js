@@ -39,6 +39,11 @@ export function pushRowReads(table, names, ids) {
   return list;
 }
 
+// What propertiesFor will read for these tables, as checkedReads.prefetch items.
+export const propertyReads = (tables) => tables.filter((t) => !ENGINE_TABLES.has(t)).map((t) => [PROPERTIES, [t], false]);
+const REF_TARGET = "SELECT 1 FROM sqlite_master WHERE type IN ('table','view') AND name=?";
+const liveRefs = (p) => `SELECT value AS id FROM json_each(?) AS j WHERE ${liveRef(p.ref_table, 'j.value')}`;
+
 async function tableExists(db, name) {
   return !!(await db.prepare(TABLE_EXISTS).bind(name).first());
 }
@@ -138,13 +143,20 @@ export async function validatePush(db, table, rows, storageDb = null, insertOnly
   const derivedCols = new Set(props.filter((p) => p.derived_by).map((p) => p.col));
 
   const refSet = new Set();
-  for (const p of props.filter((p) => (p.type === "ref" || p.type === "multi_ref") && p.ref_table)) {
-    if (!(await db.prepare("SELECT 1 FROM sqlite_master WHERE type IN ('table','view') AND name=?").bind(p.ref_table).first())) continue;
+  const refs = props.filter((p) => (p.type === "ref" || p.type === "multi_ref") && p.ref_table).map((p) => {
     const ids = new Set();
     for (const r of rows) for (const x of asList(r[p.col]) ?? [r[p.col]]) if (x != null) ids.add(x);
-    if (ids.size) {
-      const { results } = await db.prepare(`SELECT value AS id FROM json_each(?) AS j WHERE ${liveRef(p.ref_table, 'j.value')}`)
-        .bind(JSON.stringify([...ids])).all();
+    return { p, ids: JSON.stringify([...ids]), any: ids.size > 0 };
+  });
+  // One round trip for every target and option list; a failing one is read alone below.
+  await db.prefetch?.([
+    ...refs.flatMap(({ p, ids, any }) => [[REF_TARGET, [p.ref_table], true], ...(any ? [[liveRefs(p), [ids], false]] : [])]),
+    ...props.filter((p) => p.options_sql).map((p) => [p.options_sql, [], false]),
+  ]);
+  for (const { p, ids, any } of refs) {
+    if (!(await db.prepare(REF_TARGET).bind(p.ref_table).first())) continue;
+    if (any) {
+      const { results } = await db.prepare(liveRefs(p)).bind(ids).all();
       for (const hit of results ?? []) refSet.add(`${p.ref_table}:${hit.id}`);
     }
   }

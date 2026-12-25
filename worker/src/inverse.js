@@ -3,7 +3,7 @@
 // every accepted change onto the rows it names, in the committing batch.
 import { ident, qident, validEditTimestamp } from '../../core/src/validate.ts';
 import { cellValue, linkIds, mirrorChange, paired, partners, single } from '../../core/src/inverse.ts';
-import { propertiesFor } from './validate.js';
+import { propertiesFor, propertyReads } from './validate.js';
 
 const NOW = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
 const TABLE = "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?";
@@ -25,8 +25,11 @@ const mirrorOf = async (view, p) => (await propertiesFor(view, p.ref_table)).fin
 // row's own arrival, which mirrors them back.
 export async function claimPaired(view, table, rows, originals, history) {
   if (!rows.length) return rows;
-  const sides = [];
-  for (const p of (await propertiesFor(view, table)).filter(paired)) if (partners(p, await mirrorOf(view, p))) sides.push(p);
+  const sides = [], pairs = (await propertiesFor(view, table)).filter(paired);
+  // Every D1 call is a round trip: the partners' catalogs and the table checks below travel together.
+  const targets = [...new Set(pairs.map(p => p.ref_table))];
+  if (pairs.length) await view.prefetch?.([...propertyReads(targets), ...[table, 'history', ...targets].map(name => [TABLE, [name], true])]);
+  for (const p of pairs) if (partners(p, await mirrorOf(view, p))) sides.push(p);
   if (!sides.length || !await view.prepare(TABLE).bind(table).first()) return rows;
   const {results} = await view.prepare(`SELECT id,updated_at${sides.map(p => ',' + qident(p.col)).join('')} FROM ${qident(table)}
     WHERE id IN (SELECT value FROM json_each(?))`).bind(JSON.stringify([...new Set(rows.map(row => row.id))])).all();
@@ -43,14 +46,16 @@ export async function claimPaired(view, table, rows, originals, history) {
   const fresh = events.filter(e => !seen.has(e.id));
   const replica = new Set(history.filter(e => e && e.tbl === table).map(e => e.row_id));
   const known = new Map();
+  const named = new Map(sides.map(p => [p.col, new Set([
+    ...rows.flatMap(row => linkIds(p, (originals.get(row.id) ?? row)[p.col])),
+    ...fresh.filter(e => e.col === p.col).flatMap(e => linkIds(p, e.new)),
+  ])]));
+  const linked = p => [`SELECT id FROM ${qident(p.ref_table)} WHERE id IN (SELECT value FROM json_each(?))`, [JSON.stringify([...named.get(p.col)])], false];
+  await view.prefetch?.(sides.filter(p => named.get(p.col).size).map(linked));
   for (const p of sides) {
-    const named = new Set([
-      ...rows.flatMap(row => linkIds(p, (originals.get(row.id) ?? row)[p.col])),
-      ...fresh.filter(e => e.col === p.col).flatMap(e => linkIds(p, e.new)),
-    ]);
-    if (!named.size || !await view.prepare(TABLE).bind(p.ref_table).first()) continue;
-    const {results} = await view.prepare(`SELECT id FROM ${qident(p.ref_table)} WHERE id IN (SELECT value FROM json_each(?))`)
-      .bind(JSON.stringify([...named])).all();
+    if (!named.get(p.col).size || !await view.prepare(TABLE).bind(p.ref_table).first()) continue;
+    const [sql, args] = linked(p);
+    const {results} = await view.prepare(sql).bind(...args).all();
     // A self relation may name a row that arrives in this same push.
     known.set(p.col, new Set([...results.map(row => row.id), ...(p.ref_table === table ? rows.map(row => row.id) : [])]));
   }

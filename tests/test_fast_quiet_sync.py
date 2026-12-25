@@ -114,3 +114,40 @@ def test_a_requested_sync_does_not_wait_for_the_runner_tick(delegated_runner):
     for _ in range(4):
         background.request_sync(data)
     assert time.monotonic() - start < 2  # four ticks alone would be about 4 s
+
+
+def test_http_push_reports_the_history_the_hub_stored(monkeypatch):
+    hub = HttpHub("https://hub.test")
+    replies = iter([{"upserted": 1, "rejected": [], "history_stored": ["e1"]}])
+    monkeypatch.setattr(hub, "_post", lambda route, body: next(replies))
+    out = hub.rows_push("t", ["id"], [{"id": "a"}], history=[{"id": "e1", "row_id": "a"}])
+    assert out == {"upserted": 1, "rejected": [], "history_stored": ["e1"]}
+
+
+def test_history_the_hub_stored_from_an_attachment_is_not_pushed_again(tmp_path):
+    hub = LocalHub(init(tmp_path / "hub.db"))
+    soma.create_table(hub.path, "items", ["name:text!"])
+    path = init(tmp_path / "soma.db")
+    hub.rows_push(
+        "items",
+        ["id", "name", "updated_at"],
+        [{"id": i, "name": "A", "updated_at": "2025-01-01T00:00:00.000Z"} for i in "ab"],
+    )
+    sync(path, hub)
+    execute_sql(path, "UPDATE items SET name='B' WHERE id='a'")
+    execute_sql(path, "UPDATE items SET name='C' WHERE id='b'")
+    first, second = (
+        execute_sql(path, f"SELECT id FROM history WHERE row_id='{i}'")[0]["id"] for i in "ab"
+    )
+    real, sent = hub.rows_push, []
+
+    def rows_push(table, columns, rows, *, history=None):
+        sent.append((table, sorted(r["id"] for r in rows)))
+        out = real(table, columns, rows, history=history)
+        # this hub answers for only one of the two attached events
+        return {**out, "history_stored": [first]} if history else out
+
+    hub.rows_push = rows_push
+    assert sync(path, hub)["rejected"] == []
+    assert ("items", ["a", "b"]) in sent and ("history", [second]) in sent
+    assert len(execute_sql(hub.path, "SELECT id FROM history")) == 2

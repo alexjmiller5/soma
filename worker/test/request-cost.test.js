@@ -124,29 +124,32 @@ test("a warm write audits but skips governance setup while the schema is unchang
   expect(trips).toBeLessThanOrEqual(11);
 });
 
-test("a warm write on a full estate reads its schema, catalog and rows in two batches", async () => {
+test("a warm write on a full estate reads its schema, catalog, rows and references in batches", async () => {
   const { env, call } = await hub();
   env.DB.db.exec(`CREATE TABLE catalog_tables (id TEXT PRIMARY KEY, kind TEXT, deprecated INTEGER, updated_at TEXT, deleted_at TEXT, hub_at TEXT);
     CREATE TABLE catalog_rules (id TEXT PRIMARY KEY, tbl TEXT, col TEXT, kind TEXT, enforce INTEGER, sql TEXT, text TEXT, updated_at TEXT, deleted_at TEXT, hub_at TEXT);
     CREATE TABLE purges (id TEXT PRIMARY KEY, tbl TEXT, row_id TEXT, col TEXT, purged_at TEXT, updated_at TEXT, deleted_at TEXT, hub_at TEXT);
-    INSERT INTO catalog_properties (id, tbl, col, type) VALUES ('people.name', 'people', 'name', 'text');
+    ALTER TABLE people ADD COLUMN boss TEXT; ALTER TABLE people ADD COLUMN peer TEXT;
+    INSERT INTO people (id, name) VALUES ('z', 'Zed');
+    INSERT INTO catalog_properties (id, tbl, col, type, ref_table) VALUES ('people.name', 'people', 'name', 'text', NULL),
+      ('people.boss', 'people', 'boss', 'ref', 'people'), ('people.peer', 'people', 'peer', 'ref', 'people');
     INSERT INTO catalog_rules (id, tbl, kind, enforce, sql, text) VALUES ('named', 'people', 'invariant', 1, 'SELECT id FROM changed WHERE name IS NULL', 'A person has a name');`);
   for (const [p, b] of reads) await call(p, b);
   // As a replica pushes: the row with the original history event of its edit.
-  const push = (old, name, at) => call("/v1/rows/push", { table: "people", columns: ["id", "name", "updated_at"], rows: [{ id: "a", name, updated_at: at }],
+  const push = (old, name, at) => call("/v1/rows/push", { table: "people", columns: ["id", "name", "boss", "peer", "updated_at"], rows: [{ id: "a", name, boss: "z", peer: "z", updated_at: at }],
     history: old == null ? [] : [{ id: `e-${name}`, tbl: "people", row_id: "a", col: "name", old, new: name, origin: "replica", created_at: at, updated_at: at }] });
   await push(null, "A", "2026-01-01T00:00:00.000Z");
   await push("A", "A2", "2026-01-01T00:00:00.500Z");
   env.DB.calls = env.AUTH_DB.calls = 0;
   env.DB.singles = [];
   const trips = await push("A2", "B", "2026-01-01T00:00:01.000Z");
-  expect(env.DB.db.query("SELECT name FROM people").get().name).toBe("B");
+  expect(env.DB.db.query("SELECT name FROM people WHERE id = 'a'").get().name).toBe("B");
   expect(env.DB.db.query("SELECT id FROM history WHERE id = 'e-B'").all().length).toBe(1);
   // The purge index and the stored arrival stamp are the route's own; the
   // derivation that follows the response asks for the last two.
   expect(env.DB.singles.length).toBe(4);
-  // Before: 25 reads travelled alone.
-  expect(trips).toBeLessThanOrEqual(11);
+  // Before: 25 reads travelled alone. The reference targets are one more batch.
+  expect(trips).toBeLessThanOrEqual(12);
 });
 
 // A new isolate over an already set-up database: production spreads requests
@@ -326,4 +329,20 @@ test("a prefetch never replaces a read the write already relied on", async () =>
   expect((await view.prepare("SELECT id FROM t").all()).results).toEqual([{ id: "a" }]);
   expect(await view.prepare("SELECT count(*) AS n FROM t").first()).toEqual({ n: 2 });
   await view.prefetch([]); // nothing to ask is no round trip
+});
+
+test("a push names the attached history events the hub now holds", async () => {
+  const { env } = await hub();
+  env.DB.db.exec(`CREATE TABLE catalog_rules (id TEXT PRIMARY KEY, tbl TEXT, col TEXT, kind TEXT, enforce INTEGER, sql TEXT, text TEXT, updated_at TEXT, deleted_at TEXT, hub_at TEXT);
+    INSERT INTO catalog_rules (id, tbl, kind, enforce, sql, text) VALUES ('short', 'people', 'invariant', 1, 'SELECT id FROM changed WHERE length(name) > 5', 'Names are short');`);
+  const event = (id, row_id, old, name, at) => ({ id, tbl: "people", row_id, col: "name", old, new: name, origin: "replica", created_at: at, updated_at: at });
+  const push = async (rows, history) => (await rawCall(env, "/v1/rows/push", { table: "people", columns: ["id", "name", "updated_at"], rows, history })).json();
+  const at = (s) => `2026-01-01T00:00:0${s}.000Z`;
+  expect((await push([{ id: "a", name: "A", updated_at: at(0) }, { id: "b", name: "B", updated_at: at(0) }], [])).history_stored).toBeUndefined();
+  // The rejected row's event is not stored, so the replica keeps it.
+  const out = await push([{ id: "a", name: "A2", updated_at: at(1) }, { id: "b", name: "too long", updated_at: at(1) }],
+    [event("e1", "a", "A", "A2", at(1)), event("e2", "b", "B", "too long", at(1))]);
+  expect(out.rejected.map((r) => r.id)).toEqual(["b"]);
+  expect(out.history_stored).toEqual(["e1"]);
+  expect(env.DB.db.query("SELECT id FROM history WHERE id IN ('e1','e2')").all()).toEqual([{ id: "e1" }]);
 });

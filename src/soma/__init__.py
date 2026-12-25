@@ -1118,6 +1118,8 @@ class HttpHub:
     def rows_push(self, table: str, columns: list[str], rows: list[dict], *, history=None) -> dict:
         # the response also carries the hub_at the hub stamped; nothing reads it
         # - the pull cursor never advances on a push
+        stored: list[str] = []  # attached events the hub says it now holds
+
         def push(part: list[dict]) -> tuple[int, list[dict]]:
             body = {"table": table, "columns": columns, "rows": part}
             if history:
@@ -1125,6 +1127,7 @@ class HttpHub:
                 body["history"] = [e for e in history if e["row_id"] in ids]
             out = self._post_idempotent("/v1/rows/push", body)
             upserted, rejected = out["upserted"], out.get("rejected", [])
+            stored.extend(out.get("history_stored") or [])
             # The hub asks for a smaller batch when one request runs out of its
             # statement budget; halve those rows until a single row still fails.
             retry = {
@@ -1149,7 +1152,8 @@ class HttpHub:
             n, bad = push(rows[i : i + CHUNK])
             total += n
             rejected += bad
-        return {"upserted": total, "rejected": rejected}
+        out = {"upserted": total, "rejected": rejected}
+        return {**out, "history_stored": stored} if stored else out
 
     def rows_insert(
         self, table: str, columns: list[str], rows: list[dict], *, history=None
@@ -1645,6 +1649,7 @@ def _sync_locked(path: Path, hub) -> dict:
         busy = resumable or any(candidates.values()) or not all(quiet(t) for t in tables)
         tables = _push_order(snapshot, tables) if busy else []
     withheld = set()
+    delivered = set()  # history the hub stored from a row push's attachments
     # Purge markers travel first, so this replica deletes what they cover
     # before it can push a stale copy back.
     first = [PURGES] if PURGES in tables else []
@@ -1677,10 +1682,16 @@ def _sync_locked(path: Path, hub) -> dict:
     def push(table: str, rows: list[dict], events: list[dict]) -> None:
         nonlocal pushed
         if table == "history":
-            rows = [r for r in rows if r["id"] not in withheld]
+            # An attachment carries no tombstone, so a deleted event still goes as a row.
+            rows = [
+                r
+                for r in rows
+                if r["id"] not in withheld and (r["id"] not in delivered or r.get("deleted_at"))
+            ]
         if not rows:
             return
         out = hub.rows_push(table, columns[table], rows, **({"history": events} if events else {}))
+        delivered.update(out.get("history_stored") or ())
         bad = {r["id"] for r in out["rejected"]}
         withheld.update(e["id"] for e in events if e["row_id"] in bad)
         rejected.extend({"table": table, **r} for r in out["rejected"])

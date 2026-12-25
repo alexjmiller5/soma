@@ -709,7 +709,7 @@ const ROUTES = {
         return (await writer).sync(target,transitions,events);
       },
     } : null;
-    const { accepted, rejected, issues } = await pushChecked(db, table,
+    const { accepted, rejected, issues, stored } = await pushChecked(db, table,
       rows.filter(row => validEditTimestamp(row.updated_at)), upsertSql, stamping,
       uncovered(purged, "history", body.history ?? []), false, policy, audit, bases);
     // The hub logs its own event for an accepted edit; a marker that covers
@@ -739,7 +739,8 @@ const ROUTES = {
     const hubAt = stamping && accepted.length
       ? (await db.prepare(`SELECT max(hub_at) AS t FROM ${qident(table)} WHERE id IN (SELECT value FROM json_each(?))`)
         .bind(JSON.stringify(accepted.map(row => row.id))).first()).t ?? "" : "";
-    return { upserted: accepted.length, rejected, hub_at: hubAt, ...(issues?.length ? { issues } : {}) };
+    return { upserted: accepted.length, rejected, hub_at: hubAt, ...(issues?.length ? { issues } : {}),
+      ...(stored?.length ? { history_stored: stored } : {}) };
   },
 
   "/v1/rows/patch": async (body, db, env, ctx, policy, tenant) => {
