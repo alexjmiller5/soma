@@ -1460,7 +1460,6 @@ consumer reads them, never in this repo.
 | Bookmarks Sync | profile `bookmarks-sync-writer-v1` | Bookmarks Sync ENV `SOMA_HUB_TOKEN` (Worker secret) |
 | Media Center poller | profile `media-center-poller-v2` (46 exact grants: column reads, `feed_since` patches, item writes with `provenance:create:<table>`; definition in media-center `docs/poller-profile.json`) | Media Center ENV `SOMA_HUB_TOKEN` (Modal secret) |
 | Media Center capture worker | profile `media-center-capture-v1`, separate from the poller. Nine projected podcast reads, four field patches, and one revision-bound HTTPS URL create policy. No whole-table write or replica access. | Media Center capture worker only, via its own scoped enrollment |
-| Media Center apps | profile `media-center`, one enrollment per device | device Keychain |
 | Public Event Archiver pilot | profile `public-event-archiver-v1` (read `public_event_archive_sources` and `public_event_page_captures`, write `public_event_page_captures`, read/write `captures/event-pilot/`, consume only the isolated public-event subscription) | isolated consumer Keychain |
 | Music Sync | profile `music-sync-writer-v1` (broad read/write: catalog, derive, `provenance`) | Music Sync ENV `SOMA_HUB_TOKEN` (Modal secret) |
 | Screentime Dashboard | profile `screentime-dashboard-archive-v1` | Screentime Dashboard ENV `SOMA_HUB_TOKEN` (Worker secret) |
