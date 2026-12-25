@@ -512,8 +512,10 @@ reads never provision either store or rewrite saved definitions.
   JSON snapshots use bounded UTF-8 chunks; a guard's UNION ALL nests in groups
   of five, D1's compound SELECT limit, which the LimitedD1 test fixture also
   enforces. `readGuards` packs assertions into shared statements (a balanced
-  AND, within 99 bound parameters and 60,000 characters of SQL each), because D1
-  spends milliseconds on every statement of a batch. Read guards retain whole-result
+  AND of at most eight, within 99 bound parameters and 60,000 characters of SQL),
+  because D1 spends milliseconds on every statement of a batch. SQLite counts
+  every subquery of a statement against its nesting limit, so a snapshot past
+  one JSON chunk or bound natively keeps its own statement. Read guards retain whole-result
   multiplicity and binary comparison; oversized encoded rows or exhausted JSON
   binding capacity use native cells and global counts within 99 parameters.
   A native row wider than the remaining bindings fails with the write budget.

@@ -531,16 +531,16 @@ test("read guards share statements: D1 spends milliseconds on each statement of 
   const { readGuards, checkedReads } = await import("../src/write.js");
   const db = new D1Shim();
   db.db.exec("CREATE TABLE t (id TEXT PRIMARY KEY, n REAL, body TEXT)");
-  for (let i = 0; i < 40; i++) db.db.query("INSERT INTO t VALUES (?, ?, ?)").run(`r${i}`, i + 0.1, "x".repeat(50));
+  for (let i = 0; i < 40; i++) db.db.query("INSERT INTO t VALUES (?, ?, ?)").run(`r${i}`, i === 7 ? 7.5 : i, "x".repeat(50));
   const view = checkedReads(db, new Map());
   for (let i = 0; i < 40; i++) await view.prepare("SELECT * FROM t WHERE id = ?").bind(`r${i}`).all();
   await view.prepare("SELECT * FROM t WHERE id = ?").bind("absent").all();
   await view.prepare("SELECT * FROM t ORDER BY id").all();
   const guards = readGuards(db, view.reads);
-  expect(guards.length).toBeLessThanOrEqual(3);
+  expect(guards.length).toBeLessThanOrEqual(9);
   await db.batch(guards);
   // Any one read moving fails the batch, wherever its guard was packed.
-  for (const [change, undo] of [["UPDATE t SET n = 5 WHERE id = 'r0'", "UPDATE t SET n = 0.1 WHERE id = 'r0'"],
+  for (const [change, undo] of [["UPDATE t SET n = 5 WHERE id = 'r0'", "UPDATE t SET n = 0 WHERE id = 'r0'"], ["UPDATE t SET n = 7.25 WHERE id = 'r7'", "UPDATE t SET n = 7.5 WHERE id = 'r7'"],
     ["UPDATE t SET body = 'y' WHERE id = 'r39'", `UPDATE t SET body = '${"x".repeat(50)}' WHERE id = 'r39'`],
     ["INSERT INTO t VALUES ('absent', 1, '')", "DELETE FROM t WHERE id = 'absent'"]]) {
     db.db.exec(change);
@@ -552,11 +552,11 @@ test("read guards share statements: D1 spends milliseconds on each statement of 
   }
   // Bound parameters stay within D1's 100 a statement.
   const wide = checkedReads(db, new Map());
-  for (let i = 0; i < 60; i++) await wide.prepare("SELECT ? AS a, ? AS b, ? AS c, id FROM t WHERE id = ?").bind(i, i, i, `r${i % 40}`).all();
+  for (let i = 0; i < 60; i++) await wide.prepare(`SELECT ${Array(13).fill("?").join("+")} AS a, id FROM t WHERE id = ?`).bind(...Array(13).fill(i), `r${i % 40}`).all();
   const bound = [], prepare = db.prepare.bind(db);
   db.prepare = (sql) => { const stmt = prepare(sql), bind = stmt.bind.bind(stmt); stmt.bind = (...args) => { bound.push(args.length); return bind(...args); }; return stmt; };
   const packed = readGuards(db, wide.reads);
-  expect(packed.length).toBeLessThan(60);
+  expect(packed.length).toBeLessThanOrEqual(12);
   expect(Math.max(...bound)).toBeLessThanOrEqual(99);
   expect(Math.max(...bound)).toBeGreaterThan(50);
   await db.batch(packed);

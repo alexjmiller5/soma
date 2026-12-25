@@ -100,7 +100,8 @@ export function readGuards(db, reads) {
   // Assertions share a statement while its bound parameters and SQL text fit:
   // D1 spends a few milliseconds on every statement of a batch, and a write guards dozens of reads.
   const checks=[],guards={push:check=>checks.push(check)};
-  const assertion=(equal,args)=>({equal,args});
+  // `alone`: a snapshot past one JSON chunk, or bound natively, already nests near D1's expression depth.
+  const assertion=(equal,args,alone=false)=>({equal,args,alone});
   for(const {sql,args,rows} of reads.values()){
     if(!rows.length){guards.push(assertion(`NOT EXISTS (${sql})`,args));continue;}
     const cols=Object.keys(rows[0]);
@@ -131,7 +132,7 @@ export function readGuards(db, reads) {
         const nativeSQL=numbers.length?`${nativeName}(id,value) AS (VALUES ${numbers.map((_,i)=>`(${i},?)`).join(',')}),`:'';
         const source=unionAll(chunks.map(()=>'SELECT value FROM json_each(?)'));
         const guard=equal(sql,`SELECT ${expected} FROM (${source}) j`,cols).replace(`WITH ${actualName} AS`,`WITH ${nativeSQL}${actualName} AS`);
-        guards.push(assertion(guard,[...numbers,...args,...chunks]));
+        guards.push(assertion(guard,[...numbers,...args,...chunks],chunks.length>1 || numbers.length>0));
         continue;
       }
     }
@@ -139,7 +140,7 @@ export function readGuards(db, reads) {
     // preserve those values; bounded slices stay below D1's parameter limit.
     const capacity=99-args.length;
     if(capacity<cols.length)throw new Error('life_write_budget');
-    guards.push(assertion(`(SELECT count(*) FROM (${sql}))=${rows.length}`,args));
+    guards.push(assertion(`(SELECT count(*) FROM (${sql}))=${rows.length}`,args,true));
     // Every distinct expected row must retain its GLOBAL multiplicity, and
     // total cardinality excludes extra rows. This is independent of query
     // order and never loses correlations by comparing columns separately.
@@ -158,16 +159,18 @@ export function readGuards(db, reads) {
       const expected=unionAll(slice.map(({count})=>`SELECT ${cols.map(c=>'? AS '+quoteColumn(c)).join(',')},${count} AS ${countName}`));
       guards.push(assertion(`WITH ${actualName} AS (${actual}),${expectedName} AS (${expected})
         SELECT NOT EXISTS (SELECT * FROM ${expectedName} EXCEPT SELECT * FROM ${actualName})`,
-      [...args,...slice.flatMap(({row})=>cols.map(c=>row[c]))]));
+      [...args,...slice.flatMap(({row})=>cols.map(c=>row[c]))],true));
     }
   }
-  // A balanced AND keeps the expression shallow.
+  // A balanced AND keeps the expression shallow. Eight to a statement: SQLite counts every
+  // subquery of a statement against its nesting limit, and sixteen of the plain form still fit D1's 100.
   const all=list=>list.length===1 ? list[0].equal : `(${all(list.slice(0,list.length>>1))}) AND (${all(list.slice(list.length>>1))})`;
   const statement=list=>db.prepare(`SELECT CASE WHEN (${all(list)}) THEN 1 ELSE abs(-9223372036854775808) END AS life_write_conflict`).bind(...list.flatMap(check=>check.args));
   const packed=[];
   let group=[],bound=0,size=0;
   for(const check of checks){
-    if(group.length && (bound+check.args.length>99 || size+check.equal.length>60000 || group.length>=32)){packed.push(statement(group));group=[];bound=0;size=0;}
+    if(check.alone){packed.push(statement([check]));continue;}
+    if(group.length && (bound+check.args.length>99 || size+check.equal.length>60000 || group.length>=8)){packed.push(statement(group));group=[];bound=0;size=0;}
     group.push(check);bound+=check.args.length;size+=check.equal.length;
   }
   if(group.length)packed.push(statement(group));
