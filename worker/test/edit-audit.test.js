@@ -272,3 +272,22 @@ test('a running D1 export answers 503 with a longer Retry-After', async () => {
   expect(response.headers.get('retry-after')).toBe('60');
   expect((await response.json()).error).toBe('hub backup running');
 });
+
+test('a credential identity is looked up once per isolate, not on every write',async()=>{
+  const {env,request,owner,mint}=fixture();
+  const lookups=[],prepare=env.AUTH_DB.prepare.bind(env.AUTH_DB);
+  env.AUTH_DB.prepare=sql=>{if(sql.includes('_edit_audit_credentials') && sql.startsWith('SELECT'))lookups.push(sql);return prepare(sql);};
+  const first=await mint('first-uploader'),second=await mint('second-uploader');
+  const push=(token,title,at)=>request('/v1/rows/push',{table:'items',columns:['id','title','updated_at'],rows:[{id:'existing-record',title,updated_at:at}]},token);
+  // The first write ever creates the receipt storage, which its own schema guard refuses once.
+  await push(first,'zero','2026-01-01T12:00:00.000Z');
+  lookups.length=0;
+  expect((await push(first,'one','2026-01-02T00:00:00.000Z')).status).toBe(200);
+  expect((await push(first,'two','2026-01-03T00:00:00.000Z')).status).toBe(200);
+  expect(lookups).toHaveLength(0);
+  expect((await push(second,'three','2026-01-04T00:00:00.000Z')).status).toBe(200);
+  expect(lookups).toHaveLength(1);
+  const {receipts}=await (await owner()).json();
+  expect(receipts.map(r=>r.credentialLabel).sort()).toEqual(['first-uploader','first-uploader','second-uploader']);
+  expect(new Set(receipts.map(r=>r.credentialId)).size).toBe(2);
+});

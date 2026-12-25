@@ -795,7 +795,7 @@ def test_stdin_preference_failure_restores_native_item_or_reports_rollback_failu
 
 
 @pytest.fixture
-def delegated_runner(tmp_path):
+def delegated_runner(tmp_path, request):
     """A real daemon has a credential that the CLI's environment cannot read."""
     data = tmp_path / "client"
     data.mkdir()
@@ -809,6 +809,8 @@ def delegated_runner(tmp_path):
         )
     )
     assert cli(data, "init").returncode == 0
+    if getattr(request, "param", None):
+        assert cli(data, "table", "create", request.param, "name:text").returncode == 0
     assert cli(data, "background", "enable", "--token-command", "printf testtoken").returncode == 0
     env = {
         **os.environ,
@@ -978,21 +980,25 @@ def test_read_timeout_cleans_private_request_and_result(delegated_runner, monkey
         runner.send_signal(signal.SIGCONT)
 
 
+@pytest.mark.parametrize("delegated_runner", ["read_items"], indirect=True)
 def test_read_keeps_a_simultaneous_local_write_pending(delegated_runner, monkeypatch):
     import signal
 
-    from soma import background, insert_rows
+    from soma import background, catalog
 
     data, server, runner = delegated_runner
-    assert cli(data, "table", "create", "read_items", "name:text").returncode == 0
-    assert cli(data, "sync").returncode == 0
     write = background.write_json
 
     def insert_during_request(path, value):
-        runner.send_signal(signal.SIGSTOP)
-        try:
+        # Acquire the write transaction before stopping the reader. Otherwise
+        # SIGSTOP can freeze it holding a SQLite lock needed by the insert.
+        def insert(conn):
+            runner.send_signal(signal.SIGSTOP)
             write(path, value)
-            insert_rows(data / "soma.db", "read_items", [{"id": "new", "name": "Pending"}])
+            conn.execute("INSERT INTO read_items(id,name) VALUES ('new','Pending')")
+
+        try:
+            catalog.write(data / "soma.db", insert, only={"read_items"})
         finally:
             runner.send_signal(signal.SIGCONT)
 

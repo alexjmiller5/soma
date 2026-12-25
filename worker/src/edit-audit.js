@@ -54,17 +54,22 @@ async function open(ring,row) {
   } catch { throw unavailable(); }
 }
 
+const actors=new WeakMap();
 async function credentialId(db,hash) {
   if (!db || !hash) throw unavailable();
   if (!authReady.has(db)) {
     await db.prepare('CREATE TABLE IF NOT EXISTS _edit_audit_credentials (hash TEXT PRIMARY KEY, id TEXT NOT NULL UNIQUE)').run();
     authReady.add(db);
   }
+  // A hash keeps the id it was first given, so one isolate asks once per credential.
+  if (!actors.has(db)) actors.set(db,new Map());
+  if (actors.get(db).has(hash)) return actors.get(db).get(hash);
   const [,result]=await db.batch([
     db.prepare('INSERT OR IGNORE INTO _edit_audit_credentials(hash,id) VALUES (?,?)').bind(hash,crypto.randomUUID()),
     db.prepare('SELECT id FROM _edit_audit_credentials WHERE hash=?').bind(hash),
   ]);
   if (!result.results?.[0]?.id) throw unavailable();
+  actors.get(db).set(hash,result.results[0].id);
   return result.results[0].id;
 }
 

@@ -258,17 +258,17 @@ def test_update_via_sql_is_validated(db):
     assert execute_sql(db, "SELECT status FROM places")[0]["status"] == "want"
 
 
-def test_only_changed_rows_are_validated(db):
+def test_only_written_fields_are_validated_on_update(db):
     create_table(db, "places", ["name:text", "status:text"])
     insert_rows(db, "places", [{"id": "old", "name": "legacy", "status": "Weird"}])
     set_property(db, "places", "status", type="select", options=[{"v": "want"}])
     insert_rows(db, "places", [{"id": "new", "name": "n", "status": "want"}])
     execute_sql(db, "UPDATE places SET name = 'renamed' WHERE id = 'new'")  # legacy row untouched
     assert execute_sql(db, "SELECT name FROM places WHERE id='new'")[0]["name"] == "renamed"
-    with pytest.raises(ValidationError):
-        execute_sql(
-            db, "UPDATE places SET name = 'touch' WHERE id = 'old'"
-        )  # touching it forces the fix
+    execute_sql(db, "UPDATE places SET name = 'touch' WHERE id = 'old'")
+    assert execute_sql(db, "SELECT status FROM places WHERE id='old'")[0]["status"] == "Weird"
+    with pytest.raises(ValidationError, match="not an option"):
+        execute_sql(db, "UPDATE places SET status = 'bad' WHERE id = 'old'")
 
 
 def test_untouched_legacy_row_is_not_validated_by_its_timestamp(db):
@@ -308,8 +308,9 @@ def test_dropping_a_column_is_not_blocked_by_a_legacy_row(db):
     rename_column(db, "places", "name", "title")
     cols = {r["name"] for r in execute_sql(db, "PRAGMA table_info(places)")}
     assert "junk" not in cols and "title" in cols
-    with pytest.raises(ValidationError):  # touching the row still validates it
-        execute_sql(db, "UPDATE places SET title = 'touch' WHERE id = 'old'")
+    execute_sql(db, "UPDATE places SET title = 'touch' WHERE id = 'old'")
+    with pytest.raises(ValidationError, match="not an option"):
+        execute_sql(db, "UPDATE places SET status = status, title = 'bad' WHERE id = 'old'")
 
 
 def test_number_inputs_hash_the_same_from_the_table_and_from_a_pushed_row(db):
