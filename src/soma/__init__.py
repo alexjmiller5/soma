@@ -532,6 +532,17 @@ def apply_purges(conn: sqlite3.Connection, markers: list[dict]) -> None:
         if m.get("deleted_at"):
             continue
         tbl, rid, col, at = m["tbl"], m["row_id"], m.get("col"), m["purged_at"]
+        if exists("_sync_dirty") and tbl in changes.enabled(conn):
+            if col is None:
+                conn.execute(
+                    "DELETE FROM _sync_dirty WHERE tbl=? AND row_id=? AND json_extract(base,'$.updated_at')<=?",
+                    (tbl, rid, at),
+                )
+            elif SAFE_IDENT.fullmatch(col):
+                conn.execute(
+                    "UPDATE _sync_dirty SET base=json_remove(base,?) WHERE tbl=? AND row_id=? AND json_extract(base,'$.updated_at')<=?",
+                    ("$." + col, tbl, rid, at),
+                )
         if col is None:
             if exists(tbl):
                 conn.execute(f"DELETE FROM {qi(tbl)} WHERE id = ? AND updated_at <= ?", (rid, at))
@@ -704,8 +715,15 @@ class LocalHub:
             page = rows[i : i + CHUNK]
             yield page, page[-1]["id"] if i + CHUNK < len(rows) else None
 
-    def rows_push(self, table: str, columns: list[str], rows: list[dict], *, history=None) -> dict:
-        return self._rows_write(table, columns, rows, history=history)
+    def rows_push(
+        self, table: str, columns: list[str], rows: list[dict], *, history=None, edits=None
+    ) -> dict:
+        return self._rows_write(table, columns, rows, history=history, edits=edits)
+
+    def read_edit(self, table, columns, rid):
+        with connect(self.path) as conn:
+            row = conn.execute(f"SELECT * FROM {qi(table)} WHERE id=?", (rid,)).fetchone()
+            return dict(row) if row else None
 
     def rows_insert(
         self, table: str, columns: list[str], rows: list[dict], *, history=None
@@ -714,7 +732,14 @@ class LocalHub:
         return self._rows_write(table, columns, rows, insert_only=True)
 
     def _rows_write(
-        self, table: str, columns: list[str], rows: list[dict], *, history=None, insert_only=False
+        self,
+        table: str,
+        columns: list[str],
+        rows: list[dict],
+        *,
+        history=None,
+        insert_only=False,
+        edits=None,
     ) -> dict:
         qi(table)
         for col in columns:
@@ -769,6 +794,44 @@ class LocalHub:
                 before = conn.execute(
                     f"SELECT * FROM {qi(table)} WHERE id = ?", (row.get("id"),)
                 ).fetchone()
+                if base := (edits or {}).get(row["id"]):
+                    from datetime import datetime, timedelta
+
+                    if not before or before["deleted_at"] is not None:
+                        rejected.append(
+                            {
+                                "id": row["id"],
+                                "col": None,
+                                "rule": "deleted",
+                                "message": "Record unavailable.",
+                            }
+                        )
+                        continue
+                    conflicts = [
+                        c for c, v in base["fields"].items() if before[c] not in (v, row[c])
+                    ]
+                    if conflicts:
+                        rejected.extend(
+                            {
+                                "id": row["id"],
+                                "col": c,
+                                "rule": "field-conflict",
+                                "message": "Both replicas edited this field.",
+                            }
+                            for c in conflicts
+                        )
+                        continue
+                    if all(before[c] == row[c] for c in base["fields"]):
+                        row = dict(before)
+                    else:
+                        row = {**dict(before), **row}
+                        if row["updated_at"] <= before["updated_at"]:
+                            stamp = datetime.fromisoformat(before["updated_at"]) + timedelta(
+                                milliseconds=1
+                            )
+                            row["updated_at"] = stamp.isoformat(timespec="milliseconds").replace(
+                                "+00:00", "Z"
+                            )
                 stale = before and row["updated_at"] <= before["updated_at"]
                 conn.execute("SAVEPOINT pushed_row")
                 try:
@@ -1115,13 +1178,24 @@ class HttpHub:
     def rows_pull(self, table: str, columns: list[str], since: str) -> list[dict]:
         return [row for rows, _ in self.rows_pull_pages(table, columns, since) for row in rows]
 
-    def rows_push(self, table: str, columns: list[str], rows: list[dict], *, history=None) -> dict:
+    def read_edit(self, table, columns, rid):
+        out = self._post_idempotent(
+            "/v1/rows/pull", {"table": table, "columns": columns, "where": {"id": rid}}
+        )
+        rows = out["rows"]
+        return rows[0] if len(rows) == 1 and rows[0]["id"] == rid else None
+
+    def rows_push(
+        self, table: str, columns: list[str], rows: list[dict], *, history=None, edits=None
+    ) -> dict:
         # the response also carries the hub_at the hub stamped; nothing reads it
         # - the pull cursor never advances on a push
         stored: list[str] = []  # attached events the hub says it now holds
 
         def push(part: list[dict]) -> tuple[int, list[dict]]:
             body = {"table": table, "columns": columns, "rows": part}
+            if edits:
+                body["edits"] = {r["id"]: edits[r["id"]] for r in part if r["id"] in edits}
             if history:
                 ids = {r["id"] for r in part}
                 body["history"] = [e for e in history if e["row_id"] in ids]
@@ -1593,6 +1667,15 @@ def _sync_locked(path: Path, hub) -> dict:
         # included (or fail the round for schema retry), never checkpointed past.
         tables = _user_tables(path, snapshot)
         candidates, columns = {}, {}
+        merge_tables = changes.enabled(snapshot)
+        bases = {}
+        for table in merge_tables:
+            bases[table] = {
+                rid: json.loads(base) if base else None
+                for rid, base in snapshot.execute(
+                    "SELECT row_id,base FROM _sync_dirty WHERE tbl=?", (table,)
+                )
+            }
         push_cursor = snapshot.execute(f"SELECT {NOW}").fetchone()[0]
         progress = {}
         if resumable:
@@ -1642,6 +1725,9 @@ def _sync_locked(path: Path, hub) -> dict:
                     (last_push, table),
                 )
             ]
+            if table in merge_tables and last_push:
+                # A clean echo must never go back as an unconditional full-row edit.
+                candidates[table] = [r for r in candidates[table] if r["id"] in bases[table]]
         pending_history = candidates.get("history", [])
         # A round with nothing to pull or push walks no table, so it skips the
         # catalog reads behind the order and the purge index: it is the common
@@ -1669,9 +1755,20 @@ def _sync_locked(path: Path, hub) -> dict:
         nonlocal pulled
         with connect(path) as conn:
             for i in range(0, len(remote), CHUNK):
-                cur = conn.execute(
-                    _upsert_sql(table, columns[table]), (json.dumps(remote[i : i + CHUNK]),)
-                )
+                page = remote[i : i + CHUNK]
+                if table in merge_tables:
+                    conn.execute("BEGIN IMMEDIATE")
+                    pending = {
+                        r[0]
+                        for r in conn.execute(
+                            f"SELECT d.row_id FROM _sync_dirty d JOIN {qi(table)} t ON t.id=d.row_id "
+                            "WHERE d.tbl=? AND d.base IS NOT NULL AND t.deleted_at IS NULL "
+                            "AND json_extract(d.base,'$.deleted_at') IS NULL",
+                            (table,),
+                        )
+                    }
+                    page = [r for r in page if r["id"] not in pending]
+                cur = conn.execute(_upsert_sql(table, columns[table]), (json.dumps(page),))
                 pulled += cur.rowcount
                 # Short transactions: a `soma sql` writer waits one chunk, not a
                 # whole pull. A failure re-pulls; the LWW upsert is idempotent.
@@ -1690,9 +1787,58 @@ def _sync_locked(path: Path, hub) -> dict:
             ]
         if not rows:
             return
-        out = hub.rows_push(table, columns[table], rows, **({"history": events} if events else {}))
+        edits = {}
+        payload = []
+        for row in rows:
+            base = bases.get(table, {}).get(row["id"])
+            if not base or base["deleted_at"] is not None or row["deleted_at"] is not None:
+                payload.append(row)
+                continue
+            fields = {
+                c: v
+                for c, v in base.items()
+                if c not in {"id", "created_at", "updated_at", "deleted_at", "hub_at"}
+                and c in row
+                and row[c] != v
+            }
+            edits[row["id"]] = {"strict": True, "updated_at": base["updated_at"], "fields": fields}
+            payload.append(
+                {"id": row["id"], "updated_at": row["updated_at"], **{c: row[c] for c in fields}}
+            )
+        kwargs = {"history": events} if events else {}
+        if edits:
+            kwargs["edits"] = edits
+        out = hub.rows_push(table, columns[table], payload, **kwargs)
         delivered.update(out.get("history_stored") or ())
         bad = {r["id"] for r in out["rejected"]}
+        if edits and (
+            out["upserted"] + len(bad) != len(payload) or not bad <= {r["id"] for r in payload}
+        ):
+            raise RuntimeError("incomplete field merge receipt")
+        for rid in edits.keys() - bad:
+            current = hub.read_edit(table, columns[table], rid)
+            if not current or current.get("id") != rid or not set(columns[table]) <= current.keys():
+                raise RuntimeError("missing field merge readback")
+            with connect(path) as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                # A newer local edit owns the row. Keep its values and advance
+                # only the baseline of fields the acknowledged send changed.
+                if conn.execute(
+                    "DELETE FROM _sync_dirty WHERE tbl=? AND row_id=? AND seq<=?",
+                    (table, rid, dirty_cursor),
+                ).rowcount:
+                    cols = [c for c in columns[table] if c != "id"]
+                    sets = ", ".join(f"{qi(c)}=?" for c in cols)
+                    conn.execute(
+                        f"UPDATE {qi(table)} SET {sets} WHERE id=?",
+                        [*[current[c] for c in cols], rid],
+                    )
+                else:
+                    sent = next(r for r in rows if r["id"] == rid)
+                    conn.execute(
+                        "UPDATE _sync_dirty SET base=? WHERE tbl=? AND row_id=?",
+                        (json.dumps(sent), table, rid),
+                    )
         withheld.update(e["id"] for e in events if e["row_id"] in bad)
         rejected.extend({"table": table, **r} for r in out["rejected"])
         pushed += out["upserted"]
@@ -1920,6 +2066,9 @@ def main(argv: list[str] | None = None) -> int:
     p_sql.add_argument("statement")
     p_insert = sub.add_parser("insert", help="bulk-insert rows from a JSON array on stdin")
     p_insert.add_argument("table")
+    sub.add_parser(
+        "merge-fields", help="enable conflict-aware edits on a synced table"
+    ).add_argument("table")
     sub.add_parser("sync", help="sync once with the hub")
     p_check = sub.add_parser("check", help="whole-estate read-only report of catalog violations")
     p_check.add_argument("--as-of", dest="as_of")
@@ -2258,6 +2407,8 @@ def _dispatch(args: argparse.Namespace, path: Path) -> int:
         print(f"inserted {n} rows into {args.table}")
     elif args.command == "purge":
         print(json.dumps(purge(path, args.table, args.id, args.col)))
+    elif args.command == "merge-fields":
+        changes.enable_merge(path, args.table)
     elif args.command == "sync":
         from .background import request_sync
 

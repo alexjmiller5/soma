@@ -14,7 +14,7 @@ export function editBases(value, rows) {
   const bases = new Map(Object.entries(value));
   for (const [id, base] of bases) {
     const row = byId.get(id);
-    if (!row || !base || typeof base !== 'object' || Object.keys(base).length !== 2 ||
+    if (!row || !base || typeof base !== 'object' || Object.keys(base).length !== (base.strict === true ? 3 : 2) ||
       !validEditTimestamp(base.updated_at) ||
       !base.fields || typeof base.fields !== 'object' || Array.isArray(base.fields) ||
       Object.keys(row).length !== Object.keys(base.fields).length + 2 ||
@@ -62,7 +62,11 @@ export async function reconcileEdits(view, table, rows, bases, history) {
       // Preserve a concurrent authoritative edit to the same field. The
       // original offline attempt is still committed to edit history.
       if (same(live[col], row[col])) continue;
-      if (!same(live[col], previous) && !await alreadyReceived(row,col,live[col])) continue;
+      if (!same(live[col], previous) && (base.strict || !await alreadyReceived(row,col,live[col]))) {
+        if (base.strict) rejected.push({id:row.id, col, rule:'field-conflict',
+          message:'Both replicas edited this field. Review the pending local change.'});
+        continue;
+      }
       const property = properties.get(col);
       let next = row[col];
       if (property?.ref_table && ['ref','multi_ref'].includes(property.type) && next != null && next !== '') {
@@ -74,6 +78,10 @@ export async function reconcileEdits(view, table, rows, bases, history) {
           const available = references.filter(id => liveIds.has(id));
           if (available.length !== references.length) {
             const message = 'The linked record was deleted or is unavailable.';
+            if (base.strict) {
+              rejected.push({id:row.id, col, rule:'field-conflict', message});
+              continue;
+            }
             issues.push({id: row.id, col, message: property.required ? message + ' Choose another record.' : message});
             if (property.type === 'ref' || available.length < (property.min_items || Number(Boolean(property.required)))) continue;
             next = JSON.stringify(available);
@@ -86,7 +94,7 @@ export async function reconcileEdits(view, table, rows, bases, history) {
     // Preserve arrival ordering after incorporating a remote change. A retry
     // of an already applied edit with a newer hub revision can remain a no-op.
     const changed = Object.keys(patch).length > 2;
-    const rebased = live.updated_at !== base.updated_at ||
+    const rebased = (base.strict && changed && live.updated_at >= row.updated_at) || live.updated_at !== base.updated_at ||
       Object.keys(patch).length !== Object.keys(base.fields).length + 2;
     if (rebased && (changed || live.updated_at <= row.updated_at)) {
       const revision = Math.max(Date.parse(live.updated_at), Date.parse(row.updated_at));

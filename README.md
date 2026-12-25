@@ -118,6 +118,16 @@ for a lost device with a usable browser session, the service operator must also
 revoke that identity's Access sessions and secure the email account. The hosted
 service currently admits one owner and one dataset; it is not multi-user signup.
 
+To merge independent edits to existing rows on this replica, finish a clean
+`soma sync` and run `soma merge-fields TABLE` for each desired table. Use an
+updated hub and CLI on every writer sharing that local database. The setting
+persists locally. Creation, deletion and restoration keep the usual row rules.
+A pending edit keeps a local copy of its original row until acknowledged.
+If both sides changed the same field differently, `soma sync` reports
+`field-conflict` with the table, row ID and column. Review the local and hub
+values. To accept the hub field, set the local field to the hub value and
+sync. To keep a different value, apply it after that sync completes.
+
 With background sync enabled and its runner active, `soma sync` requests a fresh
 round from that runner and waits up to 60 seconds for its result. This works
 from SSH even when the caller cannot unlock the login Keychain. Credentials

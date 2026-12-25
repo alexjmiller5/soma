@@ -781,7 +781,15 @@ remote arrival discovery.
 
 Python local writes install connection-local INSERT/UPDATE triggers on syncable
 tables, including uncataloged tables and catalog metadata. `_sync_dirty` retains
-one identity per table/row with an increasing sequence, never row payloads.
+one identity per table/row with an increasing sequence. On replicas opting
+an ordinary table into `soma merge-fields TABLE`, the first local update
+retains its pre-edit row in the dirty receipt. Protect pending live edits
+during pull, including edits made after the snapshot. Send sparse strict
+`edits` with original changed cells through rows/push. The guarded Worker
+rejects overlapping changes as field-conflict. Re-read accepted rows through
+rows/pull before acknowledging that generation. An in-flight successor keeps
+its own values and uses the previous send as its baseline. Other tables,
+inserts, deletions and restores retain ordinary row-level semantics.
 Snapshots capture a sequence boundary under BEGIN IMMEDIATE. The successful
 final checkpoint transaction clears only receipts at or before that boundary;
 failure/rejection retains them and later writes survive an older acknowledgment.

@@ -436,3 +436,15 @@ test("a link table keeps one live row per pair of ends on push", async () => {
   out = await ROUTES["/v1/rows/push"]({ table: "links", columns, rows: [link({ role: "host", updated_at: "2026-12-19T01:00:00.000Z" })] }, db);
   expect(out.rejected).toEqual([]);
 });
+
+test("strict offline edits preserve concurrent fields and hold a conflicting row",async()=>{
+  const db=new D1Shim();
+  await seed(db);
+  const push=body=>ROUTES["/v1/rows/push"]({table:"places",columns:cols,...body},db);
+  await push({rows:[row({name:"current"})]});
+  const edit=previous=>push({rows:[{id:"a",name:"edited",updated_at:"2026-09-02T00:00:00.000Z"}],
+    edits:{a:{strict:true,updated_at:"2026-09-01T00:00:00.000Z",fields:{name:previous}}}});
+  expect((await edit("old")).rejected).toMatchObject([{rule:"field-conflict",col:"name"}]);
+  expect((await edit("current")).rejected).toEqual([]);
+  expect(await db.prepare("SELECT name,status FROM places").first()).toEqual({name:"edited",status:"want"});
+});

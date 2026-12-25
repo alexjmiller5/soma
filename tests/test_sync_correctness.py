@@ -790,3 +790,143 @@ def test_rejected_recovery_rescans_the_hub_on_retry(estate, clock, monkeypatch):
     assert not soma.sync(path, hub)["rejected"]
     assert "missed" in ids(hub)
     assert state(path)["checkpoint_version"] == "3"
+
+
+@pytest.mark.parametrize("remote_stamp", [T0, T1, T2])
+@pytest.mark.parametrize("overlap", [False, True])
+def test_field_merge_preserves_both_orders_and_holds_conflicts(
+    tmp_path, clock, remote_stamp, overlap
+):
+    db = soma.init(tmp_path / "replica.db")
+    hub = soma.LocalHub(tmp_path / "hub.db")
+    soma.create_table(db, "jobs", ["label:text", "stage:text"])
+    soma.insert_rows(
+        db,
+        "jobs",
+        [{"id": "j", "label": "old", "stage": "queued", "updated_at": "2025-01-01T00:00:00.000Z"}],
+    )
+    soma.sync(db, hub)
+    soma.changes.enable_merge(db, "jobs")
+    clock[0] = T1
+    soma.execute_sql(db, "UPDATE jobs SET label='draft'")
+    soma.execute_sql(db, "UPDATE jobs SET label='edited'")
+    patch = {"id": "j", "updated_at": remote_stamp, "stage": "started"}
+    if overlap:
+        patch["label"] = "other"
+    assert not hub.rows_push("jobs", list(patch), [patch])["rejected"]
+    for _ in range(2):
+        out = soma.sync(db, hub)
+        local = soma.execute_sql(db, "SELECT label,stage FROM jobs")[0]
+        remote = hub.rows_pull("jobs", ["label", "stage"], "")[0]
+        assert local["label"] == "edited"
+        assert remote["stage"] == "started"
+        assert bool(soma.execute_sql(db, "SELECT * FROM _sync_dirty WHERE tbl='jobs'")) == overlap
+        if overlap:
+            assert out["rejected"][0]["rule"] == "field-conflict"
+            assert remote["label"] == "other"
+        else:
+            assert not out["rejected"]
+            assert local == remote
+
+
+@pytest.mark.parametrize("lost", [True, False])
+def test_field_merge_in_flight_and_lost_receipt(estate, monkeypatch, lost):
+    db, hub = estate
+    soma.insert_rows(db, "items", [{"id": "j", "name": "old"}])
+    soma.sync(db, hub)
+    soma.changes.enable_merge(db, "items")
+    soma.execute_sql(db, "UPDATE items SET name='first'")
+    read = hub.read_edit
+
+    def interrupt(*args):
+        if lost:
+            raise TimeoutError
+        soma.execute_sql(db, "UPDATE items SET name='second'")
+        return read(*args)
+
+    monkeypatch.setattr(hub, "read_edit", interrupt)
+    if lost:
+        with pytest.raises(TimeoutError):
+            soma.sync(db, hub)
+    else:
+        soma.sync(db, hub)
+    assert soma.execute_sql(db, "SELECT * FROM _sync_dirty WHERE tbl='items'")
+    monkeypatch.setattr(hub, "read_edit", read)
+    assert not soma.sync(db, hub)["rejected"]
+    assert hub.rows_pull("items", ["name"], "") == [{"name": "first" if lost else "second"}]
+    assert not soma.execute_sql(db, "SELECT * FROM _sync_dirty WHERE tbl='items'")
+
+
+def test_field_merge_http_worker(tmp_path, monkeypatch):
+    import json
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    if not shutil.which("bun"):
+        pytest.skip("requires Worker test runtime")
+    db = soma.init(tmp_path / "replica.db")
+    hub = soma.LocalHub(tmp_path / "hub.db")
+    soma.catalog.ensure_catalog(db)
+    soma.create_table(db, "jobs", ["label:text", "stage:text"])
+    soma.insert_rows(db, "jobs", [{"id": "j", "label": "old", "stage": "queued"}])
+    soma.sync(db, hub)
+    soma.changes.enable_merge(db, "jobs")
+    soma.execute_sql(db, "UPDATE jobs SET label='edited'")
+    patch = {"id": "j", "stage": "started", "updated_at": FUTURE}
+    assert not hub.rows_push("jobs", list(patch), [patch])["rejected"]
+    client = soma.HttpHub("https://example.invalid")
+
+    def post(route, body):
+        script = """
+        import {ROUTES} from './src/index.js';
+        import {D1Shim} from './test/d1shim.js';
+        const [path,route,body]=await Bun.stdin.json();
+        const result=await ROUTES[route](body,new D1Shim(path));
+        console.log(JSON.stringify(result instanceof Response ? await result.json() : result));
+        """
+        return json.loads(
+            subprocess.check_output(
+                ["bun", "-e", script],
+                cwd=Path(__file__).resolve().parents[1] / "worker",
+                input=json.dumps([str(hub.path), route, body]),
+                text=True,
+            )
+        )
+
+    monkeypatch.setattr(client, "_post_idempotent", post)
+    monkeypatch.setattr(hub, "rows_push", client.rows_push)
+    monkeypatch.setattr(hub, "read_edit", client.read_edit)
+    assert not soma.sync(db, hub)["rejected"]
+    assert soma.execute_sql(db, "SELECT label,stage FROM jobs") == [
+        {"label": "edited", "stage": "started"}
+    ]
+    assert not soma.execute_sql(db, "SELECT * FROM _sync_dirty")
+
+
+def test_field_merge_late_local_edit_during_pull(estate, monkeypatch, clock):
+    db, hub = estate
+    soma.insert_rows(db, "items", [{"id": "j", "name": "old"}])
+    with pytest.raises(ValueError, match="pending"):
+        soma.changes.enable_merge(db, "items")
+    soma.sync(db, hub)
+    soma.changes.enable_merge(db, "items")
+    clock[0] = T1
+    hub.rows_push(
+        "items", ["id", "updated_at", "name"], [{"id": "j", "updated_at": T2, "name": "remote"}]
+    )
+    pull = hub.rows_pull
+
+    def edit(table, *args):
+        if table == "items":
+            soma.execute_sql(db, "UPDATE items SET name='local'")
+        return pull(table, *args)
+
+    monkeypatch.setattr(hub, "rows_pull", edit)
+    soma.sync(db, hub)
+    monkeypatch.setattr(hub, "rows_pull", pull)
+    assert soma.execute_sql(db, "SELECT name FROM items") == [{"name": "local"}]
+    assert soma.sync(db, hub)["rejected"][0]["rule"] == "field-conflict"
+    soma.execute_sql(db, "UPDATE items SET name='remote'")
+    assert not soma.sync(db, hub)["rejected"]
+    assert not soma.execute_sql(db, "SELECT * FROM _sync_dirty")
