@@ -1124,6 +1124,9 @@ def write(path: Path, fn, *, ddl: bool = False, statement: str | None = None, on
                 )
             marks[t] = conn.execute(f"SELECT coalesce(max(rowid), 0) FROM {qi(t)}").fetchone()[0]
 
+        # An explicit SET col=col is still a claim, even without a value diff.
+        written: dict[str, set[str]] = {}
+
         def guard(action, table, column, database, trigger):
             if action not in {sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE}:
                 return sqlite3.SQLITE_OK
@@ -1131,6 +1134,8 @@ def write(path: Path, fn, *, ddl: bool = False, statement: str | None = None, on
                 return sqlite3.SQLITE_OK  # the capture triggers' own bookkeeping
             if database != "main" or table not in targets:
                 return sqlite3.SQLITE_DENY
+            if action == sqlite3.SQLITE_UPDATE and not trigger:
+                written.setdefault(table, set()).add(column)
             return sqlite3.SQLITE_OK
 
         try:
@@ -1142,7 +1147,7 @@ def write(path: Path, fn, *, ddl: bool = False, statement: str | None = None, on
                 if targets is not None:
                     conn.set_authorizer(None)
             mirrored = _mirror(conn, marks)
-            violations, changes = _validate_changed(conn, marks, t0)
+            violations, changes = _validate_changed(conn, marks, t0, written)
             violations = mirrored + violations
             if ddl:
                 for rid in compile_all(conn):
@@ -1172,7 +1177,7 @@ def write(path: Path, fn, *, ddl: bool = False, statement: str | None = None, on
         conn.close()
 
 
-def _validate_changed(conn, marks, t0) -> tuple[list[Violation], list[tuple]]:
+def _validate_changed(conn, marks, t0, written) -> tuple[list[Violation], list[tuple]]:
     """Validate every changed row; also return the cell diffs of UPDATEd rows
     as (tbl, row_id, col, old, new) - the history the write leaves behind."""
     out: list[Violation] = []
@@ -1245,6 +1250,11 @@ def _validate_changed(conn, marks, t0) -> tuple[list[Violation], list[tuple]]:
                 after,
                 ref_ok=_ref_ok(conn),
                 extra_options=_extra_options(conn),
+                touched=(
+                    written.get(t, set()) | {c for c in after if before.get(c) != after[c]}
+                    if before
+                    else None
+                ),
             )
         changed_ids = [r["id"] for r in rows]
         for rule in rules(conn, tbl=t, kind="invariant"):
@@ -1347,15 +1357,24 @@ def _mirror(conn, marks) -> list[Violation]:
             if _captured(conn, tbl)
             else ""
         )
+        # List membership follows liveness. A scalar pointing at a deleted
+        # target remains intact, as do the deleted row's own stored cells.
+        old, new = f"b.{qi(col)}", f"a.{qi(col)}"
+        if q["type"] == "multi_ref":
+            old = f"CASE WHEN b.deleted_at IS NULL THEN {old} END"
+            new = f"CASE WHEN a.deleted_at IS NULL THEN {new} END"
         try:
             rows = conn.execute(
-                f"SELECT a.id, b.{qi(col)} AS old, a.{qi(col)} AS new FROM {qi(tbl)} a "
+                f"SELECT a.id, {old} AS old, {new} AS new, "
+                f"b.deleted_at IS NOT NULL AND a.deleted_at IS NULL AS restoring FROM {qi(tbl)} a "
                 f"LEFT JOIN {before} b ON b.id = a.id "
-                f"WHERE {scope}a.{qi(col)} IS NOT b.{qi(col)} ORDER BY a.rowid"
+                f"WHERE {scope}{old} IS NOT {new} ORDER BY a.rowid"
             ).fetchall()
         except sqlite3.OperationalError:
             continue  # this transaction's DDL added or renamed the column
-        changed += [(p, q, r["id"], _ids(p, r["old"]), _ids(p, r["new"])) for r in rows]
+        changed += [
+            (p, q, r["id"], _ids(p, r["old"]), _ids(p, r["new"]), r["restoring"]) for r in rows
+        ]
 
     def cell(p, row_id):
         try:
@@ -1367,7 +1386,7 @@ def _mirror(conn, marks) -> list[Violation]:
         return None if row is None else _ids(p, row[0])  # None: no such row, not mirrored
 
     out = []
-    for p, q, x, old, new in changed:
+    for p, q, x, old, new, restoring in changed:
         for y in old:
             held = None if y in new else cell(q, y)
             if held and x in held:
@@ -1376,7 +1395,7 @@ def _mirror(conn, marks) -> list[Violation]:
             held = None if y in old else cell(q, y)
             if held is None or x in held:
                 continue
-            if _single(q):
+            if _single(q) and not (restoring and q["type"] == "multi_ref"):
                 for previous in held:  # the row that held y until now lets go
                     theirs = cell(p, previous)
                     if theirs and y in theirs:

@@ -438,7 +438,11 @@ it is a complete backup. Never put the data dir inside a file-sync folder
   that holds one row (`ref`, or a list with `max_items` 1) moves: the row that
   held it before loses the link. A list that is already at its `max_items`
   rejects the write. A table can pair two of its own columns (parent and
-  children). The hub is the authority: it applies each edit as the links it
+  children).
+  Soft deletion removes the row ID from paired lists. It keeps the row’s
+  own links and single references to it. Restore appends the ID once without
+  reordering other entries. A full list blocks restoration, even at a limit
+  of one. The hub is the authority: it applies each edit as the links it
   added and removed, so links added on two offline devices both survive, and
   it sends the other row to every replica. On an ordered list an edit that
   moves ids, or places a new one anywhere but the end, also sets their order;

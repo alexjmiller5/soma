@@ -3,7 +3,7 @@
 // JavaScript writer applies (core's local writer, the hub); the Python writer's
 // `catalog._mirror` is its mirror image.
 
-import { asList, type Property } from './validate.ts';
+import { asList, type Property, type Row } from './validate.ts';
 
 const REFERENCES = ['ref', 'multi_ref'];
 
@@ -25,6 +25,11 @@ export function linkIds(p: Property, value: unknown): string[] {
   return (asList(value) ?? []).filter((id): id is string => typeof id === 'string');
 }
 
+/** Only live rows contribute list entries. Scalar pointers survive target deletion. */
+export function mirroredIds(p: Property, q: Property, row: Row | null): string[] {
+  return q.type === 'multi_ref' && row?.deleted_at != null ? [] : linkIds(p, row?.[p.col]);
+}
+
 /** Stored form shared by every writer: a scalar, or compact JSON. */
 export function cellValue(p: Property, ids: string[]): string | null {
   if (p.type === 'ref') return ids.at(-1) ?? null;
@@ -41,7 +46,7 @@ export type LinkStore = {
 /** Carry one cell's change (row x of p, before -> after) onto the rows it names.
  * A list appends; a single holder is replaced and its previous holder lets go.
  * Returns a message when a counterpart list is full, else null. */
-export async function mirrorChange(store: LinkStore, p: Property, q: Property, x: string, before: string[], after: string[]): Promise<string | null> {
+export async function mirrorChange(store: LinkStore, p: Property, q: Property, x: string, before: string[], after: string[], restoring = false): Promise<string | null> {
   for (const y of before) {
     if (after.includes(y)) continue;
     const held = await store.get(q, y);
@@ -51,7 +56,7 @@ export async function mirrorChange(store: LinkStore, p: Property, q: Property, x
     if (before.includes(y)) continue;
     const held = await store.get(q, y);
     if (!held || held.includes(x)) continue;
-    if (single(q)) {
+    if (single(q) && !(restoring && q.type === 'multi_ref')) {
       for (const previous of held) {
         const theirs = await store.get(p, previous);
         if (theirs?.includes(y)) await store.set(p, previous, theirs.filter(id => id !== y));

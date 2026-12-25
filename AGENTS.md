@@ -494,7 +494,9 @@ reads never provision either store or rewrite saved definitions.
   still rejected. Per-value checks (type/options/pattern/ref) judge only the
   columns the payload carries - a stored value is not this write's claim.
   `validateRow`'s `touched` option is what draws that line, and the shared
-  fixture covers both sides of it.
+  fixture covers both sides of it. CLI updates use the columns SQLite reports
+  in the SET clause plus actual cell changes. Inserts and `soma check` still
+  validate every field.
   The Worker resolves existing rows and references in bulk. LocalHub holds
   BEGIN IMMEDIATE while validating, sparsely upserting, checking actual values,
   running enforced invariants, and logging history, with a savepoint per row.
@@ -1656,9 +1658,11 @@ The hub's endpoint restrictions also apply to online-only lookups.
 ordinary `ref`/`multi_ref` columns, either may be edited, and a table may pair
 two of its own columns. A pair is active only while both properties are live and
 point straight back at each other; anything else behaves as unpaired and
-`soma check` reports it. The invariant: for a live row `x`, `y` is in `x.a`
-exactly when `x` is in `y.b`. Ids naming no row are not mirrored, and trashing or
-restoring a row changes no link.
+`soma check` reports it. For two live rows, `y` is in `x.a` exactly when `x`
+is in `y.b`. Missing rows receive no mirror writes. Soft deletion removes
+the row ID from paired `multi_ref` lists and preserves its own cells and scalar
+pointers to it. Restore appends the ID once to each current list, preserving
+existing order. A full list rejects restoration even at `max_items = 1`.
 
 - **Setter.** `soma property pair X.a Y.b [--type ref|multi_ref] [--description]`
   (`catalog.pair`) requires `X.a` to reference `Y`, adds `Y.b` when absent (logged

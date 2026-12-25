@@ -2,7 +2,7 @@
 // `claimPaired` decides what a pushed paired cell claims; `mirrorPlan` carries
 // every accepted change onto the rows it names, in the committing batch.
 import { ident, qident, validEditTimestamp } from '../../core/src/validate.ts';
-import { cellValue, linkIds, mirrorChange, paired, partners, single } from '../../core/src/inverse.ts';
+import { cellValue, linkIds, mirrorChange, mirroredIds, paired, partners, single } from '../../core/src/inverse.ts';
 import { SCHEMA, propertiesFor, propertyReads, storedById } from './validate.js';
 import { STORED_EVENTS } from './history.js';
 
@@ -136,10 +136,14 @@ export async function mirrorPlan(view, db, table, props, transitions, jsonChunks
   const deltas = [];
   for (const t of transitions) for (const p of props) {
     if (!t.after || !paired(p)) continue;
-    const before = linkIds(p, t.before?.[p.col]), after = linkIds(p, t.after[p.col]);
-    if (sameIds(before, after)) continue;
+    const lifecycle = (t.before?.deleted_at != null) !== (t.after.deleted_at != null);
+    if (!lifecycle && (t.before?.[p.col] ?? null) === (t.after[p.col] ?? null)) continue;
+    if (t.before?.[p.col] == null && t.after[p.col] == null) continue;
     const q = (await propsOf(p.ref_table)).find(o => o.col === p.inverse);
-    if (partners(p, q)) deltas.push({p, q, x: t.after.id, before, after});
+    if (!partners(p, q)) continue;
+    const before = mirroredIds(p, q, t.before), after = mirroredIds(p, q, t.after);
+    if (!sameIds(before, after)) deltas.push({p, q, x: t.after.id, before, after,
+      restoring: lifecycle && t.after.deleted_at == null});
   }
   if (!deltas.length) return null;
   // Every linked row is read; past the budget the client retries in halves.
@@ -193,7 +197,7 @@ export async function mirrorPlan(view, db, table, props, transitions, jsonChunks
     await load(name, holders);
   }
   for (const d of deltas) {
-    const full = await mirrorChange(store, d.p, d.q, d.x, d.before, d.after);
+    const full = await mirrorChange(store, d.p, d.q, d.x, d.before, d.after, d.restoring);
     if (full) throw Object.assign(new Error('life_inverse_max'), {inverse: {col: d.p.col, message: full}});
   }
   const shapes = new Map();

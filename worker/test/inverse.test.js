@@ -405,3 +405,24 @@ test("restoring a deleted link cannot evict the new holder of a full list", asyn
   expect(row(db, "tasks", "first").deleted_at).toBe(at(2));
   expect(ids(db, "groups", "g1", "task_ids")).toEqual(["next"]);
 });
+
+test("sparse delete keeps membership cells and restores only the current links once", async () => {
+  const db = hub();
+  const send = async (n, values) => {
+    const item = { id: "i", updated_at: at(n), ...values };
+    const result = await ROUTES["/v1/rows/push"]({ table: "items", columns: Object.keys(item), rows: [item] }, db);
+    expect(result.rejected).toEqual([]);
+  };
+  await send(1, { group_ids: list(["g1", "g2"]) });
+  await send(2, { deleted_at: at(2) });
+  expect(ids(db, "items", "i", "group_ids")).toEqual(["g1", "g2"]);
+  expect(ids(db, "groups", "g1", "item_ids")).toEqual([]);
+  await send(3, { group_ids: list(["g2", "g3"]) });
+  expect(ids(db, "groups", "g3", "item_ids")).toEqual([]);
+  await accepted(db, "items", [{ id: "other", group_ids: list(["g2"]), updated_at: at(4) }]);
+  await send(5, { deleted_at: null });
+  await send(6, { deleted_at: null });
+  expect(ids(db, "groups", "g1", "item_ids")).toEqual([]);
+  expect(ids(db, "groups", "g2", "item_ids")).toEqual(["other", "i"]);
+  expect(ids(db, "groups", "g3", "item_ids")).toEqual(["i"]);
+});

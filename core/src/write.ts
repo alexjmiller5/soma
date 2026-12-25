@@ -8,7 +8,7 @@ import { pinWindowRow, windowedTableNames } from './window.ts';
 import { supportedRuleSql } from './rule-sql.ts';
 import { isSearchTrigger } from './search.ts';
 import { asList, empty, qident, same, tableDeleted, validEditTimestamp, validateRow, type Property, type Row, type Violation } from './validate.ts';
-import { cellValue, linkIds, mirrorChange, paired, partners, type LinkStore } from './inverse.ts';
+import { cellValue, linkIds, mirrorChange, mirroredIds, paired, partners, type LinkStore } from './inverse.ts';
 
 import type { WriteViolation, Writeability, WriteabilityArgs } from './contract.generated.ts';
 export type { WriteViolation } from './contract.generated.ts';
@@ -194,7 +194,8 @@ export async function assertCatalogCoverage(db: SqlDriver, fail: Fail): Promise<
  * pending marker, so they are never pushed as this device's claim; the hub
  * computes the same cells from the edited side. Returns whether anything paired changed. */
 async function mirrorLinks(db: SqlDriver, props: Property[], rowId: string, before: Row | null, after: Row, fail: Fail): Promise<boolean> {
-  const sides = props.filter(p => paired(p) && !same(before?.[p.col] ?? null, after[p.col] ?? null));
+  const lifecycle = (before?.deleted_at != null) !== (after.deleted_at != null);
+  const sides = props.filter(p => paired(p) && (lifecycle || !same(before?.[p.col] ?? null, after[p.col] ?? null)));
   if (!sides.length) return false;
   const missing = (p: Property) => fail(p.col, 'schema', `${p.tbl}.${p.col} is absent from this replica; sync its schema before writing.`);
   const store: LinkStore = {
@@ -217,7 +218,7 @@ async function mirrorLinks(db: SqlDriver, props: Property[], rowId: string, befo
     let q: Property | null = null;
     try { q = row ? decodeProperty(row) : null; } catch { fail(p.col, 'catalog', 'Invalid catalog property; repair options/inputs before writing.'); }
     if (!partners(p, q)) continue;
-    const full = await mirrorChange(store, p, q, rowId, linkIds(p, before?.[p.col]), linkIds(p, after[p.col]));
+    const full = await mirrorChange(store, p, q, rowId, mirroredIds(p, q, before), mirroredIds(p, q, after), lifecycle && after.deleted_at == null);
     if (full) fail(p.col, 'max_items', full);
   }
   return true;

@@ -69,6 +69,10 @@ source imports no platform modules. Inject a `SqlDriver` and a `Hub`.
   only the edited row is pushed; the hub mirrors it and the other rows return
   by pull. A row the write itself links back to is returned as stored.
   Mirroring appends and removes ids and never reorders a cell.
+  Soft deletion removes the row ID from paired lists. It keeps the row’s
+  own links and single references to it. Restore appends the ID once without
+  reordering other entries. A full list blocks restoration, even at a limit
+  of one.
 - `Property.ordered` marks a `multi_ref` whose id order is data the owner
   set: offer reordering there. `writeRow` stores the list as given; a reorder
   is an ordinary edit with its history event, and on a paired list it writes
