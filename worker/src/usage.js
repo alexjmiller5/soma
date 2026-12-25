@@ -71,14 +71,20 @@ export class Meter {
   // length in ms. Workers advance the clock only across I/O, which is what these are.
   started = Date.now();
   trips = [];
-  async time(name, statements, call) {
-    const at = Date.now();
-    try { return await call(); } finally { this.trips.push([name, statements, at - this.started, Date.now() - at]); }
+  async time(name, sqls, call) {
+    const at = Date.now(), trip = [name, sqls.length, at - this.started, 0, ""];
+    this.trips.push(trip);
+    try {
+      const out = await call();
+      // Each statement's own execution time as D1 reports it, beside the start of its SQL.
+      trip[4] = [out].flat().map((r, i) => `${Math.round((r?.meta?.duration ?? 0) * 10) / 10}:${(sqls[i] ?? "").replace(/[^A-Za-z0-9_ *().=]/g, "").slice(0, sqls.length > 1 ? 14 : 60)}`).join("/");
+      return out;
+    } finally { trip[3] = Date.now() - at; }
   }
   // Server-Timing: the total, then each trip in order (at most 40).
   get timing() {
     return [`total;dur=${Date.now() - this.started}`, `d1;dur=${this.trips.reduce((sum, t) => sum + t[3], 0)};desc="${this.trips.length} trips"`,
-      ...this.trips.slice(0, 40).map(([name, n, at, ms], i) => `t${i};dur=${ms};desc="${name} x${n} @${at}"`)].join(", ");
+      ...this.trips.slice(0, 40).map(([name, n, at, ms, detail], i) => `t${i};dur=${ms};desc="${name} x${n} @${at} ${detail}"`)].join(", ");
   }
   add(meta, name) {
     if (!meta) return;
@@ -104,18 +110,19 @@ export function meteredDb(raw, name = "DB") {
       als.getStore()?.add(r?.meta, name);
       return r;
     };
-    const timed = (n, call) => als.getStore()?.time(name, n, call) ?? call();
-    const statement = (inner) => ({
+    const timed = (sqls, call) => als.getStore()?.time(name, sqls, call) ?? call();
+    const statement = (inner, sql) => ({
       [RAW]: inner,
-      bind: (...args) => statement(inner.bind(...args)),
-      all: async () => record(await timed(1, () => inner.all())),
-      run: async () => record(await timed(1, () => inner.run())),
+      sql,
+      bind: (...args) => statement(inner.bind(...args), sql),
+      all: async () => record(await timed([sql], () => inner.all())),
+      run: async () => record(await timed([sql], () => inner.run())),
       // D1 returns no meta from raw(); the hub's only raw() call reads zero rows.
       raw: (...args) => inner.raw(...args),
       // D1's own first() runs the whole statement and drops the meta, so all()
       // bills the same; this keeps first()'s return and error semantics.
       async first(col) {
-        const row = record(await timed(1, () => inner.all())).results?.[0];
+        const row = record(await timed([sql], () => inner.all())).results?.[0];
         if (!row) return null;
         if (col === undefined) return row;
         if (!(col in row)) throw new Error(`D1_COLUMN_NOTFOUND: Column not found (${col})`);
@@ -126,10 +133,10 @@ export function meteredDb(raw, name = "DB") {
       raw,
       new Proxy(raw, {
         get(target, key) {
-          if (key === "prepare") return (sql) => statement(target.prepare(sql));
+          if (key === "prepare") return (sql) => statement(target.prepare(sql), sql);
           if (key === "batch") {
             return async (stmts) => {
-              const out = await timed(stmts.length, () => target.batch(stmts.map((s) => s[RAW] ?? s)));
+              const out = await timed(stmts.map((s) => s.sql), () => target.batch(stmts.map((s) => s[RAW] ?? s)));
               out.forEach(record);
               return out;
             };
@@ -574,8 +581,8 @@ export function withUsage(hub, { authenticate, sweepCron, deliverNotifications =
           return cors(request, env, json({ error: String(e) }, 500));
         }
         const response = await hub.fetch(request, menv, mctx);
-        // On request, an authenticated caller sees where the time went.
-        if (!tenant || request.headers.get("X-Timing") !== "1" || response.status === 101) return response;
+        // On request, a caller with full access sees where the time went (it names the SQL run).
+        if (!(tenant?.admin || tenant?.scopes?.includes("full")) || request.headers.get("X-Timing") !== "1" || response.status === 101) return response;
         const out = new Response(response.body, response);
         out.headers.set("Server-Timing", meter.timing);
         return out;

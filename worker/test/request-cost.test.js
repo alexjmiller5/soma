@@ -433,10 +433,15 @@ test("X-Timing asks for a Server-Timing header with one entry per D1 round trip"
   const entries = timed.headers.get("Server-Timing").split(", ");
   expect(entries[0]).toMatch(/^total;dur=\d+$/);
   expect(entries[1]).toMatch(/^d1;dur=\d+;desc="\d+ trips"$/);
-  expect(entries.slice(2).every((e) => /^t\d+;dur=\d+;desc="(DB|AUTH_DB) x\d+ @\d+"$/.test(e))).toBe(true);
+  expect(entries.slice(2).every((e) => /^t\d+;dur=\d+;desc="(DB|AUTH_DB) x\d+ @\d+ [A-Za-z0-9_ *().=:\/]*"$/.test(e))).toBe(true);
+  expect(entries.slice(2).some((e) => e.includes(":SELECT "))).toBe(true);
   // At least the token lookup and the cursor read; the usage flush follows the response.
   expect(entries.length - 2).toBeGreaterThanOrEqual(2);
   expect(entries.length - 2).toBeLessThanOrEqual(env.DB.calls + env.AUTH_DB.calls);
+  // It names SQL, so a narrower token gets none.
+  await env.AUTH_DB.prepare("INSERT INTO _tokens (hash, name, scopes) VALUES (?, ?, ?)").bind(await hashToken("t-narrow"), "narrow", "tables:read").run();
+  const narrow = await worker.fetch(new Request("https://hub.test/v1/cursor", { method: "POST", headers: { Authorization: "Bearer t-narrow", "X-Timing": "1" }, body: JSON.stringify({ tables: ["people"] }) }), env, { waitUntil() {} });
+  expect([narrow.status, narrow.headers.get("Server-Timing")]).toEqual([200, null]);
   // Never without a valid token.
   const anonymous = await worker.fetch(new Request("https://hub.test/v1/cursor", { method: "POST", headers: { "X-Timing": "1" }, body: "{}" }), env, { waitUntil() {} });
   expect(anonymous.headers.get("Server-Timing")).toBeNull();

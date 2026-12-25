@@ -389,3 +389,19 @@ test("a D1 compound limit leaves the failed push retryable and the mirrors untou
   expect(await accepted(db, "items", [item])).toMatchObject({upserted: 1});
   expect(row(db, "groups", "g1").item_ids).toBe(list(["new"]));
 });
+
+test("restoring a deleted link cannot evict the new holder of a full list", async () => {
+  const db = hub();
+  db.db.exec("UPDATE catalog_properties SET max_items=1 WHERE id='groups.task_ids'");
+  const send = (id, n, deleted_at) => ROUTES["/v1/rows/push"]({
+    table: "tasks", columns: ["id", "group_id", "deleted_at", "updated_at"],
+    rows: [{ id, group_id: "g1", deleted_at, updated_at: at(n) }],
+  }, db);
+  await send("first", 1, null);
+  await send("first", 2, at(2));
+  expect(ids(db, "groups", "g1", "task_ids")).toEqual([]);
+  await send("next", 3, null);
+  expect((await send("first", 4, null)).rejected).toMatchObject([{rule: "max_items"}]);
+  expect(row(db, "tasks", "first").deleted_at).toBe(at(2));
+  expect(ids(db, "groups", "g1", "task_ids")).toEqual(["next"]);
+});

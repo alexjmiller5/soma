@@ -89,8 +89,10 @@ def test_writes_add_and_remove_the_link_on_the_other_row(db):
     execute_sql(db, "UPDATE groups SET item_ids = NULL WHERE id = 'g3'")
     assert cell(db, "items", "i1", "group_ids") == ["g2"]
     assert cell(db, "items", "i2", "group_ids") == ["g1"]
-    # trashing a row changes no link
     execute_sql(db, "UPDATE items SET deleted_at = updated_at WHERE id = 'i2'")
+    assert cell(db, "groups", "g1", "item_ids") == []
+    assert cell(db, "items", "i2", "group_ids") == ["g1"]
+    execute_sql(db, "UPDATE items SET deleted_at = NULL WHERE id = 'i2'")
     assert cell(db, "groups", "g1", "item_ids") == ["i2"]
     assert [v for v in check(db) if v["rule"] == "inverse"] == []
 
@@ -281,3 +283,40 @@ def test_sync_pushes_the_edited_row_and_never_the_engine_written_one(db, tmp_pat
     soma.sync(db, hub)
     assert ("groups", "g1", ["name"]) in hub.pushed
     assert not [p for p in hub.pushed if p[:2] == ("groups", "g2")]
+
+
+def test_cli_validates_written_fields_but_check_still_finds_stale_refs(db, monkeypatch):
+    monkeypatch.setenv("SOMA_DATA_DIR", str(db.parent))
+    insert_rows(db, "items", [{"id": "i", "plain_ids": ["g1"]}])
+    execute_sql(db, "UPDATE groups SET deleted_at=updated_at WHERE id='g1'")
+    main(["sql", "UPDATE items SET name='edited' WHERE id='i'"])
+    assert cell(db, "items", "i", "name") == "edited"
+    assert any(v["rule"] == "ref" for v in check(db))
+    with pytest.raises(ValidationError):
+        execute_sql(db, "UPDATE items SET plain_ids=plain_ids, name='bad' WHERE id='i'")
+    with pytest.raises(ValidationError):
+        insert_rows(db, "items", [{"id": "bad", "plain_ids": ["g1"]}])
+
+
+def test_deleted_membership_leaves_both_lists_and_restore_respects_capacity(db):
+    create_table(db, "members", ["group_id:ref", "item_id:ref"])
+    insert_rows(db, "items", [{"id": "i"}])
+    for col, table in [("group_id", "groups"), ("item_id", "items")]:
+        set_property(db, "members", col, ref_table=table)
+        pair(db, "members", col, table, "member_ids")
+    set_property(db, "items", "member_ids", max_items=1)
+    insert_rows(db, "members", [{"id": "m", "group_id": "g1", "item_id": "i"}])
+    execute_sql(db, "UPDATE members SET deleted_at=updated_at WHERE id='m'")
+    assert cell(db, "groups", "g1", "member_ids") == []
+    assert cell(db, "items", "i", "member_ids") == []
+    insert_rows(db, "members", [{"id": "other", "item_id": "i"}])
+    with pytest.raises(ValidationError):
+        execute_sql(db, "UPDATE members SET deleted_at=NULL WHERE id='m'")
+    assert cell(db, "items", "i", "member_ids") == ["other"]
+    assert cell(db, "groups", "g1", "member_ids") == []
+    execute_sql(db, "UPDATE members SET deleted_at=updated_at WHERE id='other'")
+    execute_sql(db, "UPDATE members SET deleted_at=NULL WHERE id='m'")
+    assert cell(db, "groups", "g1", "member_ids") == ["m"]
+    assert cell(db, "items", "i", "member_ids") == ["m"]
+    execute_sql(db, "UPDATE groups SET deleted_at=updated_at WHERE id='g1'")
+    assert cell(db, "members", "m", "group_id") == "g1"

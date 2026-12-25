@@ -59,8 +59,10 @@ test('a write adds and removes the link on the rows it names, from either side',
   expect(await cell(db, 'items', 'i2', 'group_ids')).toEqual(['g1', 'g3']);
   await writeRow(db, 'groups', { id: 'g3', item_ids: null }, now);
   expect(await cell(db, 'items', 'i1', 'group_ids')).toEqual(['g2']);
-  // trashing or restoring a row changes no link
   await writeRow(db, 'items', { id: 'i2', deleted_at: true }, now);
+  expect(await cell(db, 'groups', 'g1', 'item_ids')).toEqual([]);
+  expect(await cell(db, 'items', 'i2', 'group_ids')).toEqual(['g1']);
+  await writeRow(db, 'items', { id: 'i2', deleted_at: null }, now);
   expect(await cell(db, 'groups', 'g1', 'item_ids')).toEqual(['i2']);
 });
 
@@ -228,4 +230,25 @@ test('a reorder of an ordered list writes nothing on the other side and survives
   for (const db of [one, two, one, two]) await syncCore(db, hub);
   for (const db of [one, two]) expect(await cell(db, 'items', 'i1', 'group_ids')).toEqual(['g2', 'g1', 'g3']);
   expect(remote.db.query('SELECT id,item_ids FROM groups ORDER BY id').all().map((g: any) => g.item_ids)).toEqual(['["i1"]', '["i1"]', '["i1"]']);
+});
+
+test('deletion and restoration propagate through the hub without clearing single refs', async () => {
+  const { hub, replica } = await fleet();
+  const one = await replica(), two = await replica();
+  await writeRow(one, 'tasks', { group_id: 'g1' }, { ...soon(0), id: () => 't' });
+  await syncCore(one, hub);
+  await syncCore(two, hub);
+  for (const deleted_at of [true, null]) {
+    await writeRow(one, 'tasks', { id: 't', deleted_at }, soon(deleted_at ? 50 : 100));
+    expect((await syncCore(one, hub)).rejected).toEqual([]);
+    await syncCore(two, hub);
+    for (const db of [two, one]) {
+      expect(await cell(db, 'groups', 'g1', 'task_ids')).toEqual(deleted_at ? [] : ['t']);
+      expect(await cell(db, 'tasks', 't', 'group_id')).toBe('g1');
+    }
+  }
+  await writeRow(one, 'groups', { id: 'g1', deleted_at: true }, soon(150));
+  expect((await syncCore(one, hub)).rejected).toEqual([]);
+  await syncCore(two, hub);
+  expect(await cell(two, 'tasks', 't', 'group_id')).toBe('g1');
 });
