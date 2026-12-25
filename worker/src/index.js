@@ -11,7 +11,7 @@ import {archiveIndexed,enableStreamIndex,indexedRecords,repairStreamIndexes} fro
 // changing that function and nothing else — no route, no query, no sync logic
 // knows how the caller was authenticated.
 
-import { pushChecked, queryBudget, checkedReads, readGuards } from "./write.js";
+import { pushChecked, pushReads, queryBudget, checkedReads, readGuards } from "./write.js";
 import {pushConfiguration,pushCapability,pushRegistrationRoute,handlePushRegistration} from './apple-push.js';
 import {handleCreation,creationCapability,hasCreationScope,creationPolicies,creationGrant} from "./creation.js";
 import {captureGateway,captureCapability} from './capture-gateway.js';
@@ -691,13 +691,16 @@ const ROUTES = {
     const columns = body.columns.map(ident);
     // The same sparse payload must reach validation and SQL: unlisted keys
     // are not writes, and an omitted listed key is not an explicit NULL.
-    const purged = policy ? new Map() : await purgeIndex(db);
     const incoming = (body.rows ?? []).map((row) => Object.fromEntries(
       columns.filter((col) => Object.hasOwn(row, col)).map((col) => [col, row[col]])
     ));
     const bases = editBases(body.edits, incoming);
     if (!bases || (bases.size && (policy || /^(?:_|catalog_|history$|provenance$|purges$)/i.test(table))))
       return json({error: "invalid replica edit bases"}, 400);
+    // Two independent reads, in flight together.
+    const timely = incoming.filter(row => validEditTimestamp(row.updated_at));
+    const [purged, reads] = policy ? [new Map(), null]
+      : await Promise.all([purgeIndex(db), timely.length ? pushReads(db, table, timely, body.history ?? []) : null]);
     const rows = uncovered(purged, table, incoming);
     const stamping = await hasHubAt(db, table);
     const ordinary=table!==PURGES && !/^(?:_|catalog_|history$|provenance$)/i.test(table);
@@ -709,14 +712,13 @@ const ROUTES = {
         return (await writer).sync(target,transitions,events);
       },
     } : null;
-    const { accepted, rejected, issues, stored } = await pushChecked(db, table,
+    const { accepted, rejected, issues, stored, hubAt: committed } = await pushChecked(db, table,
       rows.filter(row => validEditTimestamp(row.updated_at)), upsertSql, stamping,
-      uncovered(purged, "history", body.history ?? []), false, policy, audit, bases);
+      uncovered(purged, "history", body.history ?? []), false, policy, audit, bases, reads && { db, reads });
     // The hub logs its own event for an accepted edit; a marker that covers
     // the row removes it again, old value included.
-    if (!policy && table !== PURGES && accepted.length) {
-      await applyPurges(db, markersFor(purged, table, accepted.map((row) => row.id)),env);
-    }
+    const markers = !policy && table !== PURGES && accepted.length ? markersFor(purged, table, accepted.map((row) => row.id)) : [];
+    if (!policy && table !== PURGES && accepted.length) await applyPurges(db, markers, env);
     if (table === PURGES && accepted.length) {
       const { results } = await db
         .prepare(`SELECT * FROM ${PURGES} WHERE id IN (SELECT value FROM json_each(?))`)
@@ -736,9 +738,10 @@ const ROUTES = {
     if (!policy && accepted.length && ctx && env) ctx.waitUntil(logDerive(deriveStale(queryBudget(db, 200), env, table, accepted)));
     // Report stored arrivals, never a timestamp captured before the write.
     // This diagnostic is not a pull checkpoint (another write may follow).
-    const hubAt = stamping && accepted.length
-      ? (await db.prepare(`SELECT max(hub_at) AS t FROM ${qident(table)} WHERE id IN (SELECT value FROM json_each(?))`)
-        .bind(JSON.stringify(accepted.map(row => row.id))).first()).t ?? "" : "";
+    // The committing batch read it, unless a later step here could have moved it.
+    const hubAt = !(stamping && accepted.length) ? "" : committed !== undefined && !markers.length && table !== PURGES ? committed
+      : (await db.prepare(`SELECT max(hub_at) AS t FROM ${qident(table)} WHERE id IN (SELECT value FROM json_each(?))`)
+        .bind(JSON.stringify(accepted.map(row => row.id))).first()).t ?? "";
     return { upserted: accepted.length, rejected, hub_at: hubAt, ...(issues?.length ? { issues } : {}),
       ...(stored?.length ? { history_stored: stored } : {}) };
   },

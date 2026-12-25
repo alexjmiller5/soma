@@ -827,16 +827,28 @@ lookup and its governance authority are one AUTH_DB batch; a token's last-use
 stamp is written at most once a minute. `worker/test/request-cost.test.js`
 holds the per-route budgets (a warm read is three round trips plus the usage
 flush after the response); a cold download is dozens of these requests.
-A push attempt (`pushAttempt` in `write.js`) fetches what its steps are known
-to read in two `checkedReads.prefetch` batches, schema first, then the rows,
-catalog and history of the tables that exist; `validatePush` batches its
-reference targets and option lists, and `claimPaired` its partners' catalogs
-and linked ids. A warm push is eight to twelve round trips before its
-response. The lists (`pushSchemaReads`, `pushRowReads`, `propertyReads`,
-`historySchemaReads`, `historyRowReads`, `continuityReads`) share their SQL
-constants with the code that reads: a read missing from a list still works and
-costs its own round trip, which the budget test catches. Table columns are the
-guarded `TABLE_INFO` read, shared by validation, history and the commit plan.
+A warm push waits on six round trips before its response: the token, the
+audit, the known reads (beside the purge index), references and links, the
+history comparison, and the commit. `pushReads` (`write.js`) starts the known
+reads while the route reads the purge index: the schema reads plus, for the
+table names this isolate last saw, the rows, catalog, rules, history and the
+catalogs of the table's mirrored partners, in one `checkedReads.prefetch`
+batch; an isolate that has not pushed yet takes the usual two batches. Only
+the first attempt of a push relies on reads taken ahead, since isolation
+commits rows between attempts. `claimPaired` reads the schema, stored rows and
+attached events exactly as the push already asked for them, and its one batch
+for linked ids also carries the reference targets and option lists
+`validatePush` reads next (`dependencyReads`). The commit batch ends with the
+arrival stamp read, so the route reads it back only when a purge marker
+applied after the commit. The audit sends the catalog reads its last run
+needed with its schema reads and uses their answers only when this run's
+schema asks for exactly those statements. The lists (`schemaReads`,
+`rowReads`, `pushSchemaReads`, `pushRowReads`, `propertyReads`, `pairedReads`,
+`historySchemaReads`, `historyRowReads`, `continuityReads`, `dependencyReads`)
+share their SQL constants with the code that reads: a read missing from a list
+still works and costs its own round trip, which the budget test catches. Table
+columns are the guarded `TABLE_INFO` read, shared by validation, history and
+the commit plan.
 
 **The hub owns a `hub_at` index per user table** (`<table>_hub_at`, unlogged
 like the engine indexes, ensured once per isolate on cursor/pull and again

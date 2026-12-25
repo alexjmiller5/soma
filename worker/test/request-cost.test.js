@@ -120,8 +120,9 @@ test("a warm write audits but skips governance setup while the schema is unchang
   // Before: 42, of which 19 re-ran governance setup that a fingerprint of the
   // audited schema proves unnecessary; then 25, with each schema, catalog and
   // row read of the write path its own round trip. Now those travel in two
-  // batches ahead of the committing one.
-  expect(trips).toBeLessThanOrEqual(11);
+  // batches ahead of the committing one; then 11. Now the audit is one batch,
+  // the known reads are one batch and the commit reads the arrival stamp.
+  expect(trips).toBeLessThanOrEqual(8);
 });
 
 test("a warm write on a full estate reads its schema, catalog, rows and references in batches", async () => {
@@ -129,14 +130,17 @@ test("a warm write on a full estate reads its schema, catalog, rows and referenc
   env.DB.db.exec(`CREATE TABLE catalog_tables (id TEXT PRIMARY KEY, kind TEXT, deprecated INTEGER, updated_at TEXT, deleted_at TEXT, hub_at TEXT);
     CREATE TABLE catalog_rules (id TEXT PRIMARY KEY, tbl TEXT, col TEXT, kind TEXT, enforce INTEGER, sql TEXT, text TEXT, updated_at TEXT, deleted_at TEXT, hub_at TEXT);
     CREATE TABLE purges (id TEXT PRIMARY KEY, tbl TEXT, row_id TEXT, col TEXT, purged_at TEXT, updated_at TEXT, deleted_at TEXT, hub_at TEXT);
-    ALTER TABLE people ADD COLUMN boss TEXT; ALTER TABLE people ADD COLUMN peer TEXT;
-    INSERT INTO people (id, name) VALUES ('z', 'Zed');
-    INSERT INTO catalog_properties (id, tbl, col, type, ref_table) VALUES ('people.name', 'people', 'name', 'text', NULL),
-      ('people.boss', 'people', 'boss', 'ref', 'people'), ('people.peer', 'people', 'peer', 'ref', 'people');
+    ALTER TABLE people ADD COLUMN boss TEXT; ALTER TABLE people ADD COLUMN peer TEXT; ALTER TABLE people ADD COLUMN teams TEXT;
+    CREATE TABLE teams (id TEXT PRIMARY KEY, name TEXT, members TEXT, updated_at TEXT, deleted_at TEXT, hub_at TEXT);
+    ALTER TABLE catalog_properties ADD COLUMN inverse TEXT;
+    INSERT INTO people (id, name) VALUES ('z', 'Zed'); INSERT INTO teams (id, name) VALUES ('t', 'Team'), ('u', 'Other');
+    INSERT INTO catalog_properties (id, tbl, col, type, ref_table, inverse) VALUES ('people.name', 'people', 'name', 'text', NULL, NULL),
+      ('people.boss', 'people', 'boss', 'ref', 'people', NULL), ('people.peer', 'people', 'peer', 'ref', 'people', NULL),
+      ('people.teams', 'people', 'teams', 'multi_ref', 'teams', 'members'), ('teams.members', 'teams', 'members', 'multi_ref', 'people', 'teams');
     INSERT INTO catalog_rules (id, tbl, kind, enforce, sql, text) VALUES ('named', 'people', 'invariant', 1, 'SELECT id FROM changed WHERE name IS NULL', 'A person has a name');`);
   for (const [p, b] of reads) await call(p, b);
   // As a replica pushes: the row with the original history event of its edit.
-  const push = (old, name, at) => call("/v1/rows/push", { table: "people", columns: ["id", "name", "boss", "peer", "updated_at"], rows: [{ id: "a", name, boss: "z", peer: "z", updated_at: at }],
+  const push = (old, name, at) => call("/v1/rows/push", { table: "people", columns: ["id", "name", "boss", "peer", "teams", "updated_at"], rows: [{ id: "a", name, boss: "z", peer: "z", teams: '["t"]', updated_at: at }],
     history: old == null ? [] : [{ id: `e-${name}`, tbl: "people", row_id: "a", col: "name", old, new: name, origin: "replica", created_at: at, updated_at: at }] });
   await push(null, "A", "2026-01-01T00:00:00.000Z");
   await push("A", "A2", "2026-01-01T00:00:00.500Z");
@@ -145,11 +149,35 @@ test("a warm write on a full estate reads its schema, catalog, rows and referenc
   const trips = await push("A2", "B", "2026-01-01T00:00:01.000Z");
   expect(env.DB.db.query("SELECT name FROM people WHERE id = 'a'").get().name).toBe("B");
   expect(env.DB.db.query("SELECT id FROM history WHERE id = 'e-B'").all().length).toBe(1);
-  // The purge index and the stored arrival stamp are the route's own; the
-  // derivation that follows the response asks for the last two.
-  expect(env.DB.singles.length).toBe(4);
-  // Before: 25 reads travelled alone. The reference targets are one more batch.
-  expect(trips).toBeLessThanOrEqual(12);
+  expect(env.DB.db.query("SELECT members FROM teams WHERE id = 't'").get().members).toBe('["a"]');
+  // The purge index travels alone, beside the schema batch; the derivation
+  // that follows the response asks for the other two.
+  expect(env.DB.singles.length).toBe(3);
+  // Before: 25 reads travelled alone; then 15 trips, with the audit in two
+  // batches, a mirrored pair's three reads and the arrival stamp read back
+  // after the commit. Now: token, audit, purge index beside one batch of
+  // schema, rows and catalogs, then references and links, history, commit,
+  // and the derivation's two.
+  expect(trips).toBeLessThanOrEqual(9);
+});
+
+test("a push that edits a mirrored link still lands both sides", async () => {
+  const { env, call } = await hub();
+  env.DB.db.exec(`ALTER TABLE people ADD COLUMN teams TEXT; ALTER TABLE catalog_properties ADD COLUMN inverse TEXT;
+    CREATE TABLE teams (id TEXT PRIMARY KEY, name TEXT, members TEXT, updated_at TEXT, deleted_at TEXT, hub_at TEXT);
+    INSERT INTO teams (id, name) VALUES ('t', 'Team'), ('u', 'Other');
+    INSERT INTO catalog_properties (id, tbl, col, type, ref_table, inverse) VALUES ('people.name', 'people', 'name', 'text', NULL, NULL),
+      ('people.teams', 'people', 'teams', 'multi_ref', 'teams', 'members'), ('teams.members', 'teams', 'members', 'multi_ref', 'people', 'teams');`);
+  for (const [p, b] of reads) await call(p, b);
+  const push = (old, teams, at) => call("/v1/rows/push", { table: "people", columns: ["id", "name", "teams", "updated_at"], rows: [{ id: "a", name: "A", teams, updated_at: at }],
+    history: old == null ? [] : [{ id: `e-${at}`, tbl: "people", row_id: "a", col: "teams", old, new: teams, origin: "replica", created_at: at, updated_at: at }] });
+  await push(null, '["t"]', "2026-01-01T00:00:00.000Z");
+  // "ghost" names no row: the hub drops it and keeps the real link.
+  await push('["t"]', '["t","u","ghost"]', "2026-01-01T00:00:01.000Z");
+  expect(env.DB.db.query("SELECT teams FROM people WHERE id = 'a'").get().teams).toBe('["t","u"]');
+  expect(env.DB.db.query("SELECT id, members FROM teams ORDER BY id").all()).toEqual([{ id: "t", members: '["a"]' }, { id: "u", members: '["a"]' }]);
+  await push('["t","u"]', '["u"]', "2026-01-01T00:00:02.000Z");
+  expect(env.DB.db.query("SELECT id, members FROM teams ORDER BY id").all()).toEqual([{ id: "t", members: "[]" }, { id: "u", members: '["a"]' }]);
 });
 
 // A new isolate over an already set-up database: production spreads requests
@@ -186,8 +214,10 @@ test("a new isolate's governance setup costs a handful of round trips", async ()
   env.DB.calls = 0;
   await push("C", "2026-01-01T00:00:02.000Z");
   // Before: 21 more than a warm write - each idempotent CREATE and continuity
-  // read was its own round trip, plus a second audit.
-  expect(first - env.DB.calls).toBeLessThanOrEqual(8);
+  // read was its own round trip, plus a second audit. A warm audit is one
+  // batch (it knows which catalog reads to send along) and so are its schema,
+  // row and catalog reads (it knows the tables); a new isolate needs two of each.
+  expect(first - env.DB.calls).toBeLessThanOrEqual(10);
 });
 
 test("a write after out-of-band DDL runs governance setup again", async () => {
@@ -345,4 +375,47 @@ test("a push names the attached history events the hub now holds", async () => {
   expect(out.rejected.map((r) => r.id)).toEqual(["b"]);
   expect(out.history_stored).toEqual(["e1"]);
   expect(env.DB.db.query("SELECT id FROM history WHERE id IN ('e1','e2')").all()).toEqual([{ id: "e1" }]);
+});
+
+test("a warm write audits in one round trip and still reads the catalog's SQL", async () => {
+  const { env, call } = await hub();
+  env.DB.db.exec("CREATE TABLE catalog_rules (id TEXT PRIMARY KEY, tbl TEXT, col TEXT, kind TEXT, enforce INTEGER, sql TEXT, text TEXT, updated_at TEXT, deleted_at TEXT, hub_at TEXT)");
+  for (const [p, b] of reads) await call(p, b);
+  const push = (name, at) => rawCall(env, "/v1/rows/push", { table: "people", columns: ["id", "name", "updated_at"], rows: [{ id: "a", name, updated_at: at }] });
+  const at = (s) => `2026-01-01T00:00:0${s}.000Z`;
+  expect((await push("A", at(0))).status).toBe(200);
+  expect((await push("B", at(1))).status).toBe(200);
+  let batches = [];
+  const batch = env.DB.batch.bind(env.DB);
+  env.DB.batch = (stmts) => { batches.push(stmts.map((s) => s.sql)); return batch(stmts); };
+  expect((await push("C", at(2))).status).toBe(200);
+  const audits = () => batches.filter((sqls) => sqls.some((sql) => sql === AUDIT || /^SELECT sql FROM catalog_rules$/.test(sql)));
+  expect(audits().length).toBe(1);
+  expect(audits()[0]).toContain("SELECT sql FROM catalog_rules");
+  // Catalog SQL that names private storage is still refused, on that one batch.
+  env.DB.db.exec("INSERT INTO catalog_rules (id, tbl, kind, enforce, sql) VALUES ('bad', 'people', 'invariant', 1, 'SELECT id FROM _governance_history')");
+  expect((await push("D", at(3))).status).toBe(403);
+  env.DB.db.exec("DELETE FROM catalog_rules");
+  expect((await push("D", at(3))).status).toBe(200);
+  // A catalog table dropped since the last audit: the audit asks again without it.
+  env.DB.db.exec("DROP TABLE catalog_rules");
+  batches = [];
+  expect((await push("E", at(4))).status).toBe(200);
+  expect(audits().at(-1)).not.toContain("SELECT sql FROM catalog_rules");
+  expect(env.DB.db.query("SELECT name FROM people WHERE id = 'a'").get().name).toBe("E");
+});
+
+test("a push reports the arrival stamp its commit stored, without reading it back", async () => {
+  const { env, call } = await hub();
+  for (const [p, b] of reads) await call(p, b);
+  const push = async (rows) => (await rawCall(env, "/v1/rows/push", { table: "people", columns: ["id", "name", "updated_at"], rows })).json();
+  const first = await push([{ id: "a", name: "A", updated_at: "2026-01-01T00:00:01.000Z" }]);
+  env.DB.singles = [];
+  // A stale row is accepted and changes nothing: it reports the stamp already stored.
+  const stale = await push([{ id: "a", name: "old", updated_at: "2026-01-01T00:00:00.000Z" }]);
+  expect(stale.hub_at).toBe(first.hub_at);
+  const out = await push([{ id: "a", name: "A2", updated_at: "2026-01-01T00:00:02.000Z" }, { id: "b", name: "B", updated_at: "2026-01-01T00:00:02.000Z" }]);
+  expect(out.hub_at).toBe(env.DB.db.query("SELECT max(hub_at) AS t FROM people").get().t);
+  expect(out.hub_at > first.hub_at).toBe(true);
+  expect(env.DB.singles.filter((sql) => /max\(hub_at\)/.test(sql))).toEqual([]);
 });

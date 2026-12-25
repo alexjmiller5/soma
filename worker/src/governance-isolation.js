@@ -48,15 +48,25 @@ export async function assertGenericState(view){
 // for a later write guard use assertGenericState.
 // Returns what it verified: `objects`, the exact schema, and `stamp`, the
 // cheap SCHEMA_STAMP fingerprint of it, read in the same round trip.
+// The catalog statements this database's last audit asked for. Sent with the
+// schema reads they make the audit one round trip; their answers count only
+// when this audit's own schema asks for exactly those statements.
+const lastCatalog=new WeakMap();
 export async function assertGenericStateBatched(db){
-  const [{results:objects},{results:columns},{results:[stamp]}]=await db.batch([db.prepare(OBJECTS),db.prepare(CONTINUITY_COLUMNS),db.prepare(SCHEMA_STAMP)]);
+  const head=[OBJECTS,CONTINUITY_COLUMNS,SCHEMA_STAMP];
+  let guess=lastCatalog.get(db) ?? [],out;
+  try{out=await db.batch([...head,...guess].map(sql=>db.prepare(sql)));}
+  catch(e){if(!guess.length)throw e;guess=[];out=await db.batch(head.map(sql=>db.prepare(sql)));} // a catalog table or column has gone
+  const [{results:objects},{results:columns},{results:[stamp]},...guessed]=out;
   checkObjects(objects,continuityTables(columns));
   const catalog=CATALOG_SQL.map(([table,checked])=>[table,checked.filter(c=>columns.some(r=>r.tbl===table && r.col===c))])
-    .filter(([table,selected])=>selected.length && objects.some(o=>o.type==='table' && o.name===table));
+    .filter(([table,selected])=>selected.length && objects.some(o=>o.type==='table' && o.name===table))
+    .map(([table,selected])=>`SELECT ${selected.join(',')} FROM ${table}`);
   if(catalog.length){
-    const contents=await db.batch(catalog.map(([table,selected])=>db.prepare(`SELECT ${selected.join(',')} FROM ${table}`)));
+    const contents=catalog.join('\n')===guess.join('\n') ? guessed : await db.batch(catalog.map(sql=>db.prepare(sql)));
     if(contents.some(({results})=>results.some(row=>Object.values(row).some(reserved))))deny();
   }
+  lastCatalog.set(db,catalog);
   return {objects:JSON.stringify(objects),stamp:stampKey(stamp)};
 }
 // One row: any added, dropped or resized schema object moves it.

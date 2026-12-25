@@ -19,6 +19,8 @@ const TABLE_EXISTS = "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?"
 const PUSH_TABLES = "SELECT name FROM sqlite_master WHERE type='table' AND name IN (?,'catalog_properties','catalog_tables')";
 const PROPERTIES = "SELECT * FROM catalog_properties WHERE deleted_at IS NULL AND tbl = ? ORDER BY sort, col";
 const CATALOG_TABLE = 'SELECT * FROM catalog_tables WHERE id=? AND deleted_at IS NULL';
+// Every table and trigger a write can meet, read once per attempt.
+export const SCHEMA = "SELECT name, sql, type FROM sqlite_master WHERE type IN ('table','trigger') AND name NOT LIKE '_cf_%' AND name NOT GLOB '_life_write_*' ORDER BY name";
 const storedRows = (table, chunk) => `SELECT * FROM ${qident(table)} WHERE id IN (${chunk.map(() => "?").join(", ")})`;
 // A guarded read, so one answer serves validation, history and the commit plan.
 export const TABLE_INFO = 'SELECT * FROM pragma_table_info(?) ORDER BY cid';
@@ -53,6 +55,29 @@ async function tableExists(db, name) {
 // NULL, so every row the view returns is live. A target without `id` is an error.
 export const liveRef = (table, x) => `EXISTS (SELECT 1 FROM (SELECT NULL AS deleted_at) WHERE EXISTS (
   SELECT 1 FROM ${qident(table)} WHERE ${qident(table)}.id=${x} AND deleted_at IS NULL))`;
+
+// The stored rows a push names, read as pushRowReads lists them. One read for
+// the whole push (D1 caps bind params at ~100), not one per row.
+export async function storedById(db, table, rows) {
+  const stored = new Map(), ids = [...new Set(rows.map((r) => r.id))];
+  for (let i = 0; i < ids.length; i += 90) {
+    const chunk = ids.slice(i, i + 90);
+    const { results } = await db.prepare(storedRows(table, chunk)).bind(...chunk).all();
+    for (const r of results ?? []) stored.set(r.id, r);
+  }
+  return stored;
+}
+
+// The reference targets and option lists validatePush reads for these rows.
+const refsOf = (props, rows) => props.filter((p) => (p.type === "ref" || p.type === "multi_ref") && p.ref_table).map((p) => {
+  const ids = new Set();
+  for (const r of rows) for (const x of asList(r[p.col]) ?? [r[p.col]]) if (x != null) ids.add(x);
+  return { p, ids: JSON.stringify([...ids]), any: ids.size > 0 };
+});
+export const dependencyReads = (props, rows) => [
+  ...refsOf(props, rows).flatMap(({ p, ids, any }) => [[REF_TARGET, [p.ref_table], true], ...(any ? [[liveRefs(p), [ids], false]] : [])]),
+  ...props.filter((p) => p.options_sql).map((p) => [p.options_sql, [], false]),
+];
 
 export async function propertiesFor(db, table, cataloged = null) {
   if (ENGINE_TABLES.has(table) || !(cataloged ?? await tableExists(db, "catalog_properties"))) return [];
@@ -111,17 +136,7 @@ export async function validatePush(db, table, rows, storageDb = null, insertOnly
   const exists = names.has(table);
   // One read for the whole push (D1 caps bind params at ~100), not one per row:
   // a push of 500 rows must not cost 500 round trips.
-  const stored = new Map();
-  if (exists) {
-    const ids = [...new Set(rows.map((r) => r.id))];
-    for (let i = 0; i < ids.length; i += 90) {
-      const chunk = ids.slice(i, i + 90);
-      const { results } = await db
-        .prepare(storedRows(table, chunk))
-        .bind(...chunk).all();
-      for (const r of results ?? []) stored.set(r.id, r);
-    }
-  }
+  const stored = exists ? await storedById(db, table, rows) : new Map();
 
   const existing = [], rejected = [];
   if (insertOnly) {
@@ -143,16 +158,9 @@ export async function validatePush(db, table, rows, storageDb = null, insertOnly
   const derivedCols = new Set(props.filter((p) => p.derived_by).map((p) => p.col));
 
   const refSet = new Set();
-  const refs = props.filter((p) => (p.type === "ref" || p.type === "multi_ref") && p.ref_table).map((p) => {
-    const ids = new Set();
-    for (const r of rows) for (const x of asList(r[p.col]) ?? [r[p.col]]) if (x != null) ids.add(x);
-    return { p, ids: JSON.stringify([...ids]), any: ids.size > 0 };
-  });
+  const refs = refsOf(props, rows);
   // One round trip for every target and option list; a failing one is read alone below.
-  await db.prefetch?.([
-    ...refs.flatMap(({ p, ids, any }) => [[REF_TARGET, [p.ref_table], true], ...(any ? [[liveRefs(p), [ids], false]] : [])]),
-    ...props.filter((p) => p.options_sql).map((p) => [p.options_sql, [], false]),
-  ]);
+  await db.prefetch?.(dependencyReads(props, rows));
   for (const { p, ids, any } of refs) {
     if (!(await db.prepare(REF_TARGET).bind(p.ref_table).first())) continue;
     if (any) {

@@ -2,12 +2,12 @@ import { reconcileEdits } from './replica-edits.js';
 // D1 has transactional batch(), not an interactive JavaScript transaction.
 // Keep preflight honest with read-set assertions inside the same batch.
 import { historyPlan, historyRowReads, historySchemaReads, historyStatements } from './history.js';
-import { literal, liveRef, pushRowReads, pushSchemaReads, qident, TABLE_INFO, validatePush } from './validate.js';
+import { dependencyReads, literal, liveRef, propertiesFor, pushRowReads, pushSchemaReads, qident, SCHEMA, TABLE_INFO, validatePush } from './validate.js';
 import {assertPublicSql} from './governance-isolation.js';
 import { markChanged } from './changes.js';
 import { supportedRuleSql } from '../../core/src/rule-sql.ts';
 import { paired } from '../../core/src/inverse.ts';
-import { claimPaired, mirrorPlan } from './inverse.js';
+import { claimPaired, mirrorPlan, pairedReads } from './inverse.js';
 
 const quoteColumn = (v) => '"' + v.replaceAll('"', '""') + '"';
 const JSON_BYTES = 256 * 1024;
@@ -327,7 +327,7 @@ function prepareHistoryAudit(db, records) {
 }
 
 // Every participating read guard runs before the plan setup and mutations.
-export async function commitChecked(db, reads, table, rules, statements, now, history = null, expected = [], props = [], transitions = [], probe = false, syncAudit = null) {
+export async function commitChecked(db, reads, table, rules, statements, now, history = null, expected = [], props = [], transitions = [], probe = false, syncAudit = null, tail = []) {
   // Mirrored reference pairs: planned before the guards so its reads are guarded too.
   const mirror=props.some(paired) ? await mirrorPlan(checkedReads(db,reads),db,table,props,transitions,jsonChunks) : null;
   // Read through the guarded set: usually already answered, and guarded if not.
@@ -338,9 +338,10 @@ export async function commitChecked(db, reads, table, rules, statements, now, hi
   const importedReceipts=prepareHistoryAudit(db,syncAudit?.history ?? []);
   const offset=guards.length+plan.begin.length+capture.begin.length;
   try {
-    const result = await db.batch([...guards,...plan.begin,...capture.begin,...plan.statements,...capture.end,...plan.end,...(mirror?.statements ?? []),...importedReceipts]);
+    const result = await db.batch([...guards,...plan.begin,...capture.begin,...plan.statements,...capture.end,...plan.end,...(mirror?.statements ?? []),...importedReceipts,...tail]);
     if (!probe && transitions.length) markChanged([table,...(mirror?.tables ?? [])]);
-    return result.slice(offset,offset+plan.statements.length);
+    // `tail` reads run last, over everything the batch wrote.
+    return Object.assign(result.slice(offset,offset+plan.statements.length),{tail:tail.length ? result.slice(-tail.length) : []});
   }
   catch (e) {
     if (probe && String(e).includes('life_probe_complete')) return;
@@ -379,12 +380,28 @@ function budgetRejections(rows, error) {
   if (String(error).includes('life_write_budget')) return rejectAll(rows,'write-budget','Write budget reached; retry this row in a smaller batch.');
 }
 
-export async function pushChecked(db, table, rows, upsertSql, stamping, history = [], insertOnly = false, policy = null, audit = null, bases = new Map()) {
+// A push's known reads, started while the route still reads something else,
+// so the round trips overlap. The table names this isolate last saw let the
+// row and catalog reads travel with the schema reads: one batch when the
+// schema still holds them, the usual two when it does not. Every answer stays
+// a guarded read of the attempt.
+const lastNames = new WeakMap();
+export async function pushReads(db, table, rows, history) {
+  const view = checkedReads(db), known = lastNames.get(db);
+  if (known) await view.prefetch([...schemaReads(table, false), ...rowReads(table, known, rows, history, false)]);
+  await view.prefetch(schemaReads(table, false));
+  return view.reads;
+}
+
+export async function pushChecked(db, table, rows, upsertSql, stamping, history = [], insertOnly = false, policy = null, audit = null, bases = new Map(), schema = null) {
   // Include rollback-only isolation probes in the same request budget.
   db = queryBudget(db,750);
   const originals = new Map(rows.filter(row => bases.has(row.id)).map(row => [row.id, row]));
+  // Reads taken ahead describe the state before any attempt: only the first may rely on them.
+  let ahead = schema?.reads;
+  const take = () => { const reads = ahead; ahead = null; return reads; };
   const attempt = (rows, probe=false) => pushAttempt(db,table,rows.map(row=>originals.get(row.id) ?? row),
-    upsertSql,stamping,history,probe,insertOnly,policy,audit,bases);
+    upsertSql,stamping,history,probe,insertOnly,policy,audit,bases,schema && {db:schema.db,reads:take()});
   try {
     return history.length ? await pushAtomicHistory(rows,attempt) : await pushGroup(rows,attempt);
   } catch (e) {
@@ -427,7 +444,7 @@ async function pushAtomicHistory(rows, attempt) {
   const isolated=await isolate(rows);
   try {
     const out=await attempt(isolated.accepted);
-    return {accepted:out.accepted,rejected:[...isolated.rejected,...out.rejected],stored:out.stored};
+    return {accepted:out.accepted,rejected:[...isolated.rejected,...out.rejected],stored:out.stored,hubAt:out.hubAt};
   } catch (e) {
     if (e.failure) throw conflict();
     throw e;
@@ -447,28 +464,38 @@ async function pushGroup(rows, attempt) {
       const right=await pushGroup(rows.slice(mid),attempt);
       return {accepted:[...left.accepted,...right.accepted],rejected:[...left.rejected,...right.rejected],
         existing:[...(left.existing ?? []),...(right.existing ?? [])],issues:[...(left.issues ?? []),...(right.issues ?? [])],
-        stored:[...(left.stored ?? []),...(right.stored ?? [])]};
+        stored:[...(left.stored ?? []),...(right.stored ?? [])],
+        ...(left.hubAt === undefined || right.hubAt === undefined ? {} : {hubAt:left.hubAt > right.hubAt ? left.hubAt : right.hubAt})};
     }
     return {accepted:[],rejected:[...e.rejected,{id:rows[0].id,...e.failure}],existing:e.existing ?? []};
   }
 }
 
-async function pushAttempt(db, table, rows, upsertSql, stamping, history, probe, insertOnly, policy, audit, bases) {
+const schemaReads = (table, insertOnly) => [[SCHEMA, [], false], [RULES_EXIST, [], true], ...pushSchemaReads(table, insertOnly), ...(insertOnly ? [] : historySchemaReads(table))];
+
+function rowReads(table, names, rows, history, insertOnly) {
+  const ids = [...new Set(rows.map(row => row.id))];
+  return [...pushRowReads(table, names, ids), ...(names.has('catalog_rules') ? [[RULES, [table], false]] : []),
+    ...(insertOnly ? [] : [...historyRowReads(table, names, new Set(ids), history), ...(names.has('catalog_properties') ? pairedReads(table) : [])])];
+}
+
+async function pushAttempt(db, table, rows, upsertSql, stamping, history, probe, insertOnly, policy, audit, bases, schema) {
   if (!rows.length) return {accepted:[],rejected:[]};
-  const view=checkedReads(db);
+  const view=checkedReads(db, schema?.reads ?? new Map());
   if (policy) await policy(view,table,true,rows.map(row=>row.id));
   // Every D1 call is a network round trip: fetch what the steps below are
   // known to read in two batches. A read missing here still runs on its own.
-  const SCHEMA = "SELECT name, sql FROM sqlite_master WHERE type IN ('table','trigger') AND name NOT LIKE '_cf_%' AND name NOT GLOB '_life_write_*' ORDER BY name";
-  await view.prefetch([[SCHEMA, [], false], [RULES_EXIST, [], true], ...pushSchemaReads(table, insertOnly), ...(insertOnly ? [] : historySchemaReads(table))]);
+  await view.prefetch(schemaReads(table, insertOnly));
   const names = new Set((await view.prepare(SCHEMA).all()).results.map(object => object.name));
-  const ids = [...new Set(rows.map(row => row.id))];
-  await view.prefetch([...pushRowReads(table, names, ids), ...(names.has('catalog_rules') ? [[RULES, [table], false]] : []),
-    ...(insertOnly ? [] : historyRowReads(table, names, new Set(ids), history))]);
+  if (schema) lastNames.set(schema.db, names);
+  await view.prefetch(rowReads(table, names, rows, history, insertOnly));
   const merged = await reconcileEdits(view,table,rows,bases,history);
+  const properties = insertOnly ? [] : await propertiesFor(view,table,names.has('catalog_properties'));
   // rows/insert never changes a stored row, and a new row claims its cells in full.
   const claimed = insertOnly ? merged.rows
-    : await claimPaired(view,table,merged.rows,new Map(rows.filter(row=>bases.has(row.id)).map(row=>[row.id,row])),history);
+    : await claimPaired(view,table,merged.rows,new Map(rows.filter(row=>bases.has(row.id)).map(row=>[row.id,row])),history,
+      // Validation reads these next; a paired cell is decided first, so its targets are asked for then.
+      cols=>dependencyReads(properties,merged.rows.map(row=>Object.fromEntries(Object.entries(row).filter(([c])=>!cols.has(c))))));
   const {accepted,rejected,expected,props,transitions,existing}=await validatePush(view,table,claimed,db,insertOnly);
   rejected.push(...merged.rejected);
   if (!accepted.length) return {accepted,rejected,existing};
@@ -490,7 +517,10 @@ async function pushAttempt(db, table, rows, upsertSql, stamping, history, probe,
   try {
     const auditStatements=audit && !probe && insertOnly ? await audit.direct(db,table,transitions,rows,'insert') : [];
     const syncAudit=audit && !probe && !insertOnly ? await audit.sync(table,transitions,log?.unseen ?? []) : null;
-    const receipts = await commitChecked(db,view.reads,table,rules,[...statements,...auditStatements],new Date().toISOString(),log,expected,props,transitions,probe,syncAudit);
+    // The stored arrival stamp, read at the end of the committing batch rather than in a round trip after it.
+    const arrival = stamping && !insertOnly && !probe ? [db.prepare(`SELECT max(hub_at) AS t FROM ${qident(table)} WHERE id IN (SELECT value FROM json_each(?))`)
+      .bind(JSON.stringify(accepted.map(row=>row.id)))] : [];
+    const receipts = await commitChecked(db,view.reads,table,rules,[...statements,...auditStatements],new Date().toISOString(),log,expected,props,transitions,probe,syncAudit,arrival);
     if (insertOnly) {
       const inserted = new Set(receipts.slice(0,statements.length).flatMap(r=>(r.results ?? []).map(row=>row.id)));
       // A trigger can suppress an INSERT. Absence of a receipt is not proof
@@ -502,7 +532,8 @@ async function pushAttempt(db, table, rows, upsertSql, stamping, history, probe,
     const committed = new Set(accepted.map(row=>row.id));
     // The attached events the hub now holds, so a replica need not send them again as history rows.
     const stored = log && !probe ? [...new Set(history.filter(e=>committed.has(e.row_id)).map(e=>e.id))] : [];
-    return {accepted,rejected,issues:merged.issues.filter(issue=>committed.has(issue.id)),stored};
+    return {accepted,rejected,issues:merged.issues.filter(issue=>committed.has(issue.id)),stored,
+      ...(arrival.length ? {hubAt:receipts.tail[0].results?.[0]?.t ?? ''} : {})};
   } catch (e) {
     const outbox = /life_outbox_(capacity|event_size)/.exec(String(e));
     if (outbox) {
