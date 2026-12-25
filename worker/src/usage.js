@@ -67,6 +67,19 @@ export class Meter {
   rows_written = 0;
   sizes = {};
   principal = "anonymous";
+  // Each D1 round trip of the request: database, statement count, start and
+  // length in ms. Workers advance the clock only across I/O, which is what these are.
+  started = Date.now();
+  trips = [];
+  async time(name, statements, call) {
+    const at = Date.now();
+    try { return await call(); } finally { this.trips.push([name, statements, at - this.started, Date.now() - at]); }
+  }
+  // Server-Timing: the total, then each trip in order (at most 40).
+  get timing() {
+    return [`total;dur=${Date.now() - this.started}`, `d1;dur=${this.trips.reduce((sum, t) => sum + t[3], 0)};desc="${this.trips.length} trips"`,
+      ...this.trips.slice(0, 40).map(([name, n, at, ms], i) => `t${i};dur=${ms};desc="${name} x${n} @${at}"`)].join(", ");
+  }
   add(meta, name) {
     if (!meta) return;
     this.rows_read += meta.rows_read ?? 0;
@@ -91,17 +104,18 @@ export function meteredDb(raw, name = "DB") {
       als.getStore()?.add(r?.meta, name);
       return r;
     };
+    const timed = (n, call) => als.getStore()?.time(name, n, call) ?? call();
     const statement = (inner) => ({
       [RAW]: inner,
       bind: (...args) => statement(inner.bind(...args)),
-      all: async () => record(await inner.all()),
-      run: async () => record(await inner.run()),
+      all: async () => record(await timed(1, () => inner.all())),
+      run: async () => record(await timed(1, () => inner.run())),
       // D1 returns no meta from raw(); the hub's only raw() call reads zero rows.
       raw: (...args) => inner.raw(...args),
       // D1's own first() runs the whole statement and drops the meta, so all()
       // bills the same; this keeps first()'s return and error semantics.
       async first(col) {
-        const row = record(await inner.all()).results?.[0];
+        const row = record(await timed(1, () => inner.all())).results?.[0];
         if (!row) return null;
         if (col === undefined) return row;
         if (!(col in row)) throw new Error(`D1_COLUMN_NOTFOUND: Column not found (${col})`);
@@ -115,7 +129,7 @@ export function meteredDb(raw, name = "DB") {
           if (key === "prepare") return (sql) => statement(target.prepare(sql));
           if (key === "batch") {
             return async (stmts) => {
-              const out = await target.batch(stmts.map((s) => s[RAW] ?? s));
+              const out = await timed(stmts.length, () => target.batch(stmts.map((s) => s[RAW] ?? s)));
               out.forEach(record);
               return out;
             };
@@ -559,7 +573,12 @@ export function withUsage(hub, { authenticate, sweepCron, deliverNotifications =
         } catch (e) {
           return cors(request, env, json({ error: String(e) }, 500));
         }
-        return hub.fetch(request, menv, mctx);
+        const response = await hub.fetch(request, menv, mctx);
+        // On request, an authenticated caller sees where the time went.
+        if (!tenant || request.headers.get("X-Timing") !== "1" || response.status === 101) return response;
+        const out = new Response(response.body, response);
+        out.headers.set("Server-Timing", meter.timing);
+        return out;
       }, deliverNotifications);
     },
 

@@ -419,3 +419,24 @@ test("a push reports the arrival stamp its commit stored, without reading it bac
   expect(out.hub_at > first.hub_at).toBe(true);
   expect(env.DB.singles.filter((sql) => /max\(hub_at\)/.test(sql))).toEqual([]);
 });
+
+test("X-Timing asks for a Server-Timing header with one entry per D1 round trip", async () => {
+  const { env, call } = await hub();
+  for (const [p, b] of reads) await call(p, b);
+  const post = (headers) => worker.fetch(new Request("https://hub.test/v1/cursor", {
+    method: "POST", headers: { Authorization: "Bearer t-device", "Content-Type": "application/json", ...headers }, body: JSON.stringify({ tables: ["people"] }),
+  }), env, { waitUntil() {} });
+  expect((await post({})).headers.get("Server-Timing")).toBeNull();
+  env.DB.calls = env.AUTH_DB.calls = 0;
+  const timed = await post({ "X-Timing": "1" });
+  expect(timed.status).toBe(200);
+  const entries = timed.headers.get("Server-Timing").split(", ");
+  expect(entries[0]).toMatch(/^total;dur=\d+$/);
+  expect(entries[1]).toMatch(/^d1;dur=\d+;desc="\d+ trips"$/);
+  expect(entries.slice(2).every((e) => /^t\d+;dur=\d+;desc="(DB|AUTH_DB) x\d+ @\d+"$/.test(e))).toBe(true);
+  // The token lookup and the cursor read; the usage flush follows the response.
+  expect(entries.length - 2).toBe(2);
+  // Never without a valid token.
+  const anonymous = await worker.fetch(new Request("https://hub.test/v1/cursor", { method: "POST", headers: { "X-Timing": "1" }, body: "{}" }), env, { waitUntil() {} });
+  expect(anonymous.headers.get("Server-Timing")).toBeNull();
+});
