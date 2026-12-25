@@ -980,3 +980,74 @@ def test_one_rejected_row_does_not_requeue_accepted_rows(estate, clock, monkeypa
     assert not soma.sync(path, hub)["rejected"]
     assert {"good", "bad"} <= ids(hub)
     assert soma.execute_sql(path, "SELECT * FROM _sync_rejected") == []
+
+
+def test_changed_tables_are_pulled_in_one_request(tmp_path):
+    """A hub that batches pulls answers every changed table's first page at once."""
+    db = soma.init(tmp_path / "replica.db")
+    other = soma.init(tmp_path / "other.db")
+    hub = soma.LocalHub(tmp_path / "hub.db")
+    for name in ("items", "notes"):
+        soma.create_table(db, name, ["name:text"])
+    for path in (db, other, db, other):  # past each replica's first full pull
+        soma.sync(path, hub)
+    for name in ("items", "notes"):
+        soma.insert_rows(other, name, [{"id": name, "name": "new"}])
+    soma.sync(other, hub)
+    calls = []
+    pull = hub.rows_pull
+    hub.pull_batch = {"items": 8, "rows": 800}
+    hub.rows_pull = lambda table, *args: calls.append(table) or pull(table, *args)
+
+    def batch(pulls, since):
+        calls.append([t for t, _ in pulls])
+        return {t: pull(t, cols, since) for t, cols in pulls}
+
+    hub.rows_pull_batch = batch
+    assert soma.sync(db, hub)["pulled"] >= 2
+    assert [c for c in calls if isinstance(c, list)]
+    assert not [c for c in calls if c in ("items", "notes")]
+    assert soma.execute_sql(db, "SELECT id FROM items UNION ALL SELECT id FROM notes") == [
+        {"id": "items"},
+        {"id": "notes"},
+    ]
+    # A table the batch left out (too large for one page) is walked on its own.
+    soma.insert_rows(other, "items", [{"id": "later", "name": "new"}])
+    soma.insert_rows(other, "notes", [{"id": "later", "name": "new"}])
+    soma.sync(other, hub)
+    calls.clear()
+    hub.rows_pull_batch = lambda pulls, since: {
+        t: pull(t, cols, since) for t, cols in pulls if t != "items"
+    }
+    soma.sync(db, hub)
+    assert "items" in calls and "notes" not in calls
+    assert soma.execute_sql(db, "SELECT count(*) AS n FROM items WHERE id='later'") == [{"n": 1}]
+
+
+def test_http_batch_pull_keeps_only_complete_pages(monkeypatch):
+    client = soma.HttpHub("https://example.invalid")
+    client.pull_batch = {"items": 2, "rows": 400}
+    sent = []
+
+    def post(route, body):
+        sent.append((route, body))
+        return {"batch": [{"rows": [{"id": "a"}]}, {"rows": [{"id": "b"}], "next_cursor": "b"}]}
+
+    monkeypatch.setattr(client, "_post_idempotent", post)
+    out = client.rows_pull_batch([("one", ["id"]), ("two", ["id"]), ("three", ["id"])], "S")
+    # Two pulls fit a request; the cut page and the pull never asked are left to the caller.
+    assert out == {"one": [{"id": "a"}]}
+    assert sent == [
+        (
+            "/v1/rows/pull",
+            {
+                "batch": [
+                    {"table": "one", "columns": ["id"], "since": "S", "limit": 200},
+                    {"table": "two", "columns": ["id"], "since": "S", "limit": 200},
+                ]
+            },
+        )
+    ]
+    monkeypatch.setattr(client, "_post_idempotent", lambda route, body: {"batch": []})
+    with pytest.raises(RuntimeError):
+        client.rows_pull_batch([("one", ["id"]), ("two", ["id"])], "S")

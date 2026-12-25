@@ -422,7 +422,9 @@ reads never provision either store or rewrite saved definitions.
   then also takes `{batch:[pull, ...]}` (each pull paginated) and answers
   `{batch:[page, ...]}` from one D1 batch. Past the byte budget it stops after
   at least one row and answers a prefix; a cut page's `next_cursor` is the last
-  row sent. Core uses it; the Python client still pages one table at a time.
+  row sent. Core uses it; the Python client asks the first page of every table with
+  arrivals in one such request (`rows_pull_batch`) and walks alone any table that
+  page did not finish.
   Consumers without a replica read through the table-pull helper
   (`core/src/table-pull.js`, `src/soma/table_pull.py`; docs/consumer-access.md):
   one cursor request per quiet round, then batched incremental pulls.
@@ -509,7 +511,9 @@ reads never provision either store or rewrite saved definitions.
   DDL using SELECT CASE and SQLite integer overflow on mismatch. Read/approval
   JSON snapshots use bounded UTF-8 chunks; a guard's UNION ALL nests in groups
   of five, D1's compound SELECT limit, which the LimitedD1 test fixture also
-  enforces. Read guards retain whole-result
+  enforces. `readGuards` packs assertions into shared statements (a balanced
+  AND, within 99 bound parameters and 60,000 characters of SQL each), because D1
+  spends milliseconds on every statement of a batch. Read guards retain whole-result
   multiplicity and binary comparison; oversized encoded rows or exhausted JSON
   binding capacity use native cells and global counts within 99 parameters.
   A native row wider than the remaining bindings fails with the write budget.

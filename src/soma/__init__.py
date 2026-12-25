@@ -1186,6 +1186,29 @@ class HttpHub:
     def rows_pull(self, table: str, columns: list[str], since: str) -> list[dict]:
         return [row for rows, _ in self.rows_pull_pages(table, columns, since) for row in rows]
 
+    def rows_pull_batch(self, pulls: list[tuple], since: str) -> dict:
+        """One request for the first page of several tables' pulls: the tables
+        whose page was the whole answer. The caller walks the others itself."""
+        asked = pulls[: self.pull_batch["items"]]
+        limit = min(CHUNK, self.pull_batch["rows"] // len(asked))
+        pages = self._post_idempotent(
+            "/v1/rows/pull",
+            {
+                "batch": [
+                    {"table": t, "columns": cols, "since": since, "limit": limit}
+                    for t, cols in asked
+                ]
+            },
+        ).get("batch")
+        # Past its byte budget the hub answers a prefix of the pulls asked.
+        if not isinstance(pages, list) or not pages or len(pages) > len(asked):
+            raise RuntimeError("invalid pull response")
+        return {
+            t: page["rows"]
+            for (t, _), page in zip(asked, pages)
+            if page.get("next_cursor") is None
+        }
+
     def read_edit(self, table, columns, rid):
         out = self._post_idempotent(
             "/v1/rows/pull", {"table": table, "columns": columns, "where": {"id": rid}}
@@ -1275,6 +1298,7 @@ class HttpHub:
         entry and how many rows each table holds at its newest arrival (None for
         any of the last three from a hub too old to say)."""
         out = self._post("/v1/cursor", {"tables": tables})
+        self.pull_batch = out.get("pull_batch")  # None from a hub that pulls one table a request
         return out.get("max_hub_at") or "", out.get("tables"), out.get("schema"), out.get("at_mark")
 
     def changes(self, since: int | None, wait: int) -> int:
@@ -1902,13 +1926,26 @@ def _sync_locked(path: Path, hub) -> dict:
             after = cursor
         _set_state(path, f"recovery_done:{table}", "1")
 
+    # The first page of every table with arrivals, in one request: each request
+    # pays the hub's fixed cost, and a round after a push re-reads two tables.
+    ahead: dict = {}
+    wanted = [] if resumable or not last_pull else [t for t in tables if not quiet(t)]
+    if len(wanted) > 1 and getattr(hub, "pull_batch", None):
+        ahead = hub.rows_pull_batch([(t, columns[t]) for t in wanted], last_pull)
+
     for table in tables:
         cols, mine = columns[table], candidates[table]
         if resumable:
             if f"recovery_done:{table}" not in progress:
                 verify(table, {r["id"] for r in mine})
         else:
-            remote = [] if quiet(table) else hub.rows_pull(table, cols, last_pull)
+            remote = (
+                []
+                if quiet(table)
+                else ahead.pop(table)
+                if table in ahead
+                else hub.rows_pull(table, cols, last_pull)
+            )
             if remote := _uncovered(purged, table, remote):
                 apply(table, remote)
         if table == PURGES:

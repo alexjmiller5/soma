@@ -97,8 +97,10 @@ export function checkedReads(db, reads = new Map()) {
 }
 
 export function readGuards(db, reads) {
-  const guards=[];
-  const assertion=(equal,args)=>db.prepare(`SELECT CASE WHEN (${equal}) THEN 1 ELSE abs(-9223372036854775808) END AS life_write_conflict`).bind(...args);
+  // Assertions share a statement while its bound parameters and SQL text fit:
+  // D1 spends a few milliseconds on every statement of a batch, and a write guards dozens of reads.
+  const checks=[],guards={push:check=>checks.push(check)};
+  const assertion=(equal,args)=>({equal,args});
   for(const {sql,args,rows} of reads.values()){
     if(!rows.length){guards.push(assertion(`NOT EXISTS (${sql})`,args));continue;}
     const cols=Object.keys(rows[0]);
@@ -159,7 +161,17 @@ export function readGuards(db, reads) {
       [...args,...slice.flatMap(({row})=>cols.map(c=>row[c]))]));
     }
   }
-  return guards;
+  // A balanced AND keeps the expression shallow.
+  const all=list=>list.length===1 ? list[0].equal : `(${all(list.slice(0,list.length>>1))}) AND (${all(list.slice(list.length>>1))})`;
+  const statement=list=>db.prepare(`SELECT CASE WHEN (${all(list)}) THEN 1 ELSE abs(-9223372036854775808) END AS life_write_conflict`).bind(...list.flatMap(check=>check.args));
+  const packed=[];
+  let group=[],bound=0,size=0;
+  for(const check of checks){
+    if(group.length && (bound+check.args.length>99 || size+check.equal.length>60000 || group.length>=32)){packed.push(statement(group));group=[];bound=0;size=0;}
+    group.push(check);bound+=check.args.length;size+=check.equal.length;
+  }
+  if(group.length)packed.push(statement(group));
+  return packed;
 }
 
 const RULES_EXIST = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='catalog_rules'";
