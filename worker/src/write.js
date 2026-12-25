@@ -1,8 +1,8 @@
 import { reconcileEdits } from './replica-edits.js';
 // D1 has transactional batch(), not an interactive JavaScript transaction.
 // Keep preflight honest with read-set assertions inside the same batch.
-import { historyPlan, historyStatements } from './history.js';
-import { literal, liveRef, qident, validatePush } from './validate.js';
+import { historyPlan, historyRowReads, historySchemaReads, historyStatements } from './history.js';
+import { literal, liveRef, pushRowReads, pushSchemaReads, qident, TABLE_INFO, validatePush } from './validate.js';
 import {assertPublicSql} from './governance-isolation.js';
 import { markChanged } from './changes.js';
 import { supportedRuleSql } from '../../core/src/rule-sql.ts';
@@ -81,8 +81,10 @@ export function checkedReads(db, reads = new Map()) {
       const todo = new Map();
       for (const [sql, args, first] of list) {
         const query = first ? `SELECT * FROM (${sql}) LIMIT 1` : sql, key = JSON.stringify([query, args]);
-        todo.set(key, { sql: query, args });
+        // A read already answered keeps its answer: later steps relied on it.
+        if (!reads.has(key)) todo.set(key, { sql: query, args });
       }
+      if (!todo.size) return;
       let results;
       try { results = await db.batch([...todo.values()].map(({ sql, args }) => db.prepare(sql).bind(...args))); } catch { return; }
       [...todo].forEach(([key, read], i) => {
@@ -160,18 +162,20 @@ export function readGuards(db, reads) {
   return guards;
 }
 
+const RULES_EXIST = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='catalog_rules'";
+const RULES = "SELECT * FROM catalog_rules WHERE deleted_at IS NULL AND tbl=? AND kind='invariant' AND enforce=1 ORDER BY id";
 export async function enforcedRules(db, table) {
-  if (!await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='catalog_rules'").first()) return [];
-  const { results } = await db.prepare("SELECT * FROM catalog_rules WHERE deleted_at IS NULL AND tbl=? AND kind='invariant' AND enforce=1 ORDER BY id").bind(table).all();
+  if (!await db.prepare(RULES_EXIST).first()) return [];
+  const { results } = await db.prepare(RULES).bind(table).all();
   for(const rule of results ?? [])assertPublicSql(rule.sql);
   return results ?? [];
 }
 
 // Triggers exist only inside this batch transaction. No temp schema or user
 // context tables; OLD/NEW have SQLite's actual types, defaults and values.
-export async function prepareChecked(db, table, rules, statements, now, history = null, expected = [], props = [], transitions = [], probe = false, {finalState = false} = {}) {
+export async function prepareChecked(db, table, rules, statements, now, history = null, expected = [], props = [], transitions = [], probe = false, {finalState = false, schema = null} = {}) {
   const key = '_life_write_' + crypto.randomUUID().replaceAll('-', '');
-  const schema = (await db.prepare(`PRAGMA table_info(${qident(table)})`).all()).results;
+  schema ??= (await db.prepare(`PRAGMA table_info(${qident(table)})`).all()).results;
   const cols = schema.map(c => c.name);
   for (const p of props) if (p.options_sql && ['select','multi_select'].includes(p.type) && p.optionColumn == null) {
     // D1 supplies column names even for empty results. Schema/catalog read
@@ -326,8 +330,10 @@ function prepareHistoryAudit(db, records) {
 export async function commitChecked(db, reads, table, rules, statements, now, history = null, expected = [], props = [], transitions = [], probe = false, syncAudit = null) {
   // Mirrored reference pairs: planned before the guards so its reads are guarded too.
   const mirror=props.some(paired) ? await mirrorPlan(checkedReads(db,reads),db,table,props,transitions,jsonChunks) : null;
+  // Read through the guarded set: usually already answered, and guarded if not.
+  const schema=(await checkedReads(db,reads).prepare(TABLE_INFO).bind(table).all()).results;
   const guards=readGuards(db,reads);
-  const plan=await prepareChecked(db,table,rules,statements,now,history,expected,props,transitions,probe);
+  const plan=await prepareChecked(db,table,rules,statements,now,history,expected,props,transitions,probe,{schema});
   const capture=prepareSyncAudit(db,table,syncAudit?.rows ?? []);
   const importedReceipts=prepareHistoryAudit(db,syncAudit?.history ?? []);
   const offset=guards.length+plan.begin.length+capture.begin.length;
@@ -450,7 +456,14 @@ async function pushAttempt(db, table, rows, upsertSql, stamping, history, probe,
   if (!rows.length) return {accepted:[],rejected:[]};
   const view=checkedReads(db);
   if (policy) await policy(view,table,true,rows.map(row=>row.id));
-  await view.prepare("SELECT name, sql FROM sqlite_master WHERE type IN ('table','trigger') AND name NOT LIKE '_cf_%' AND name NOT GLOB '_life_write_*' ORDER BY name").all();
+  // Every D1 call is a network round trip: fetch what the steps below are
+  // known to read in two batches. A read missing here still runs on its own.
+  const SCHEMA = "SELECT name, sql FROM sqlite_master WHERE type IN ('table','trigger') AND name NOT LIKE '_cf_%' AND name NOT GLOB '_life_write_*' ORDER BY name";
+  await view.prefetch([[SCHEMA, [], false], [RULES_EXIST, [], true], ...pushSchemaReads(table, insertOnly), ...(insertOnly ? [] : historySchemaReads(table))]);
+  const names = new Set((await view.prepare(SCHEMA).all()).results.map(object => object.name));
+  const ids = [...new Set(rows.map(row => row.id))];
+  await view.prefetch([...pushRowReads(table, names, ids), ...(names.has('catalog_rules') ? [[RULES, [table], false]] : []),
+    ...(insertOnly ? [] : historyRowReads(table, names, new Set(ids), history))]);
   const merged = await reconcileEdits(view,table,rows,bases,history);
   // rows/insert never changes a stored row, and a new row claims its cells in full.
   const claimed = insertOnly ? merged.rows

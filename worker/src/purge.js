@@ -15,10 +15,10 @@ const exists = async (db, t) =>
 
 // (tbl, row_id) -> [[col, purged_at]] for every live marker.
 export async function purgeIndex(db) {
-  if (!(await exists(db, PURGES))) return new Map();
+  // One round trip: an estate that never purged has no table to read.
   const { results } = await db
     .prepare(`SELECT tbl, row_id, col, purged_at FROM ${PURGES} WHERE deleted_at IS NULL`)
-    .all();
+    .all().catch((e) => { if (/no such table/.test(String(e))) return {}; throw e; });
   const index = new Map();
   for (const m of results ?? []) {
     const key = JSON.stringify([m.tbl, m.row_id]);

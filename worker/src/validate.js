@@ -15,8 +15,32 @@ export async function sha256hex(text) {
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+const TABLE_EXISTS = "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?";
+const PUSH_TABLES = "SELECT name FROM sqlite_master WHERE type='table' AND name IN (?,'catalog_properties','catalog_tables')";
+const PROPERTIES = "SELECT * FROM catalog_properties WHERE deleted_at IS NULL AND tbl = ? ORDER BY sort, col";
+const CATALOG_TABLE = 'SELECT * FROM catalog_tables WHERE id=? AND deleted_at IS NULL';
+const storedRows = (table, chunk) => `SELECT * FROM ${qident(table)} WHERE id IN (${chunk.map(() => "?").join(", ")})`;
+// A guarded read, so one answer serves validation, history and the commit plan.
+export const TABLE_INFO = 'SELECT * FROM pragma_table_info(?) ORDER BY cid';
+
+// What validatePush will read, as checkedReads.prefetch items: schema reads
+// first (they cannot fail), then the rows and catalog of the tables `names` holds.
+// An update also asks propertiesFor on its own, before validation.
+export const pushSchemaReads = (table, insertOnly) => [
+  [PUSH_TABLES, [table], false], [TABLE_INFO, [table], false],
+  ...(insertOnly ? [] : [[TABLE_EXISTS, ['catalog_properties'], true]]),
+];
+export function pushRowReads(table, names, ids) {
+  const list = [];
+  if (names.has(table)) for (let i = 0; i < ids.length; i += 90) list.push([storedRows(table, ids.slice(i, i + 90)), ids.slice(i, i + 90), false]);
+  if (ENGINE_TABLES.has(table)) return list;
+  if (names.has('catalog_properties')) list.push([PROPERTIES, [table], false]);
+  if (names.has('catalog_tables')) list.push([CATALOG_TABLE, [table], true]);
+  return list;
+}
+
 async function tableExists(db, name) {
-  return !!(await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").bind(name).first());
+  return !!(await db.prepare(TABLE_EXISTS).bind(name).first());
 }
 
 // Is `x` a live row of a reference target: a table, or a view with an `id`
@@ -28,7 +52,7 @@ export const liveRef = (table, x) => `EXISTS (SELECT 1 FROM (SELECT NULL AS dele
 export async function propertiesFor(db, table, cataloged = null) {
   if (ENGINE_TABLES.has(table) || !(cataloged ?? await tableExists(db, "catalog_properties"))) return [];
   const { results } = await db
-    .prepare("SELECT * FROM catalog_properties WHERE deleted_at IS NULL AND tbl = ? ORDER BY sort, col")
+    .prepare(PROPERTIES)
     .bind(table).all();
   for(const p of results ?? [])for(const field of ['options_sql','ref_table','default_value'])assertPublicSql(p[field]);
   return (results ?? []).map((p) => ({
@@ -77,7 +101,7 @@ export async function proofHashes(db, typeOf, inputs, row, cols = []) {
 // Pre-resolve every lookup the pure validator needs (D1 is async), then validate.
 export async function validatePush(db, table, rows, storageDb = null, insertOnly = false) {
   // One schema read answers all three questions below.
-  const names = new Set((await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN (?,'catalog_properties','catalog_tables')")
+  const names = new Set((await db.prepare(PUSH_TABLES)
     .bind(table).all()).results?.map((r) => r.name));
   const exists = names.has(table);
   // One read for the whole push (D1 caps bind params at ~100), not one per row:
@@ -88,7 +112,7 @@ export async function validatePush(db, table, rows, storageDb = null, insertOnly
     for (let i = 0; i < ids.length; i += 90) {
       const chunk = ids.slice(i, i + 90);
       const { results } = await db
-        .prepare(`SELECT * FROM ${qident(table)} WHERE id IN (${chunk.map(() => "?").join(", ")})`)
+        .prepare(storedRows(table, chunk))
         .bind(...chunk).all();
       for (const r of results ?? []) stored.set(r.id, r);
     }
@@ -109,7 +133,7 @@ export async function validatePush(db, table, rows, storageDb = null, insertOnly
   const props = await propertiesFor(db, table, names.has("catalog_properties"));
   // Read as scopes.js reads it, so a scoped write shares the guarded read.
   const deleted = !ENGINE_TABLES.has(table) && names.has("catalog_tables")
-    && (await db.prepare('SELECT * FROM catalog_tables WHERE id=? AND deleted_at IS NULL').bind(table).first());
+    && (await db.prepare(CATALOG_TABLE).bind(table).first());
   const typeOf = Object.fromEntries(props.map((p) => [p.col, p.type]));
   const derivedCols = new Set(props.filter((p) => p.derived_by).map((p) => p.col));
 
@@ -136,7 +160,7 @@ export async function validatePush(db, table, rows, storageDb = null, insertOnly
   let schema = [];
   const defaults = new Map();
   if (storageDb) {
-    schema = (await storageDb.prepare(`PRAGMA table_info(${qident(table)})`).all()).results;
+    schema = (await db.prepare(TABLE_INFO).bind(table).all()).results;
     const fresh = [...new Set(rows.filter(r=>!stored.has(r.id)).map(r=>r.id))];
     if (fresh.length) {
       const fields = schema.filter(c=>c.dflt_value != null && !['id','updated_at','hub_at'].includes(c.name));

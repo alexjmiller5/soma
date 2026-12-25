@@ -824,6 +824,14 @@ lookup and its governance authority are one AUTH_DB batch; a token's last-use
 stamp is written at most once a minute. `worker/test/request-cost.test.js`
 holds the per-route budgets (a warm read is three round trips plus the usage
 flush after the response); a cold download is dozens of these requests.
+A push attempt (`pushAttempt` in `write.js`) fetches what its steps are known
+to read in two `checkedReads.prefetch` batches, schema first, then the rows,
+catalog and history of the tables that exist, so a warm push is about eight
+round trips before its response. The lists (`pushSchemaReads`, `pushRowReads`,
+`historySchemaReads`, `historyRowReads`, `continuityReads`) share their SQL
+constants with the code that reads: a read missing from a list still works and
+costs its own round trip, which the budget test catches. Table columns are the
+guarded `TABLE_INFO` read, shared by validation, history and the commit plan.
 
 **The hub owns a `hub_at` index per user table** (`<table>_hub_at`, unlogged
 like the engine indexes, ensured once per isolate on cursor/pull and again

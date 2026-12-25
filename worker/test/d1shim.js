@@ -10,6 +10,7 @@ export class D1Shim {
     const query = () => this.db.query(sql);
     let args = [];
     return {
+      sql, // lets a test pick out one batch by its statements
       bind(...a) { args = a; return this; },
       async all() { return { results: query().all(...args) }; },
       async first() { return query().get(...args) ?? null; },

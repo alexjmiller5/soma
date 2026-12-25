@@ -1,9 +1,9 @@
 // Original replica events keep their IDs. Value trails, not timestamp order,
 // decide whether those facts already explain the hub's cell transition.
-import { literal, qident, validEditTimestamp } from './validate.js';
+import { literal, qident, TABLE_INFO, validEditTimestamp } from './validate.js';
 import {timestampTrigger} from './scopes.js';
 import {trustedSubscriptionTrigger} from './subscription-triggers.js';
-import {hasContinuityGuards,trustedContinuityTrigger,storageChanged} from './governance-continuity.js';
+import {continuityReads,hasContinuityGuards,trustedContinuityTrigger,storageChanged} from './governance-continuity.js';
 import {trustedEvidenceTrigger} from './governance-evidence.js';
 import { EVIDENCE_TRIGGERS, evidenceHistorySql } from './governance-evidence.js';
 
@@ -65,18 +65,36 @@ function historySegments(events, transitions) {
   return false;
 }
 
+const HISTORY_EXISTS = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='history'";
+const EVIDENCE_EXISTS = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='_governance_history'";
+const STRICT = "SELECT strict FROM pragma_table_list WHERE schema='main' AND name=?";
+const STORED_EVENTS = 'SELECT * FROM history WHERE id IN (SELECT value FROM json_each(?))';
+const WRITE_TRIGGERS = "SELECT name,tbl_name,sql FROM sqlite_master WHERE type='trigger' AND tbl_name COLLATE NOCASE IN (?, 'history', 'provenance', '_change_events', '_change_subscriptions') ORDER BY name";
+// What historyPlan will read, as checkedReads.prefetch items (see pushSchemaReads).
+export const historySchemaReads = (table) => ENGINE.has(table) ? [] : [[HISTORY_EXISTS, [], true], [EVIDENCE_EXISTS, [], true]];
+export const historyRowReads = (table, names, ids, supplied) => {
+  if (ENGINE.has(table)) return [];
+  const events = supplied.filter(e=>ids.has(e.row_id));
+  return [
+    ...(names.has('history') ? [[TABLE_INFO, ['history'], false]] : []),
+    ...(names.has('history') && events.length ? [[STORED_EVENTS, [JSON.stringify(events.map(e=>e.id))], false]] : []),
+    ...(events.length ? [[STRICT, [table], true]] : []),
+    ...(names.has('_governance_history') && names.has('_governance_layouts') ? [[WRITE_TRIGGERS, [table], false], ...continuityReads(table)] : []),
+  ];
+};
+
 export async function historyPlan(view, db, table, rows, supplied = [], transitions = [], upsertSql = null) {
   if (ENGINE.has(table)) return null;
   const ids = new Set(rows.map(r=>r.id));
   const events = supplied.filter(e=>ids.has(e.row_id));
-  const exists = !!await view.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='history'").first();
+  const exists = !!await view.prepare(HISTORY_EXISTS).first();
   const stored = new Map();
   if (exists && events.length) {
-    const {results} = await view.prepare('SELECT * FROM history WHERE id IN (SELECT value FROM json_each(?))')
+    const {results} = await view.prepare(STORED_EVENTS)
       .bind(JSON.stringify(events.map(e=>e.id))).all();
     for (const e of results ?? []) stored.set(e.id,e);
   }
-  const schema = (await db.prepare(`PRAGMA table_info(${qident(table)})`).all()).results;
+  const schema = (await view.prepare(TABLE_INFO).bind(table).all()).results;
   const cols = schema.map(c=>c.name);
   const unseen = [];
   for (const e of events) {
@@ -92,7 +110,7 @@ export async function historyPlan(view, db, table, rows, supplied = [], transiti
   }
   const summaries = [], matched = new Map();
   const changes = unseen.length && transitions.length
-    ? await storedTransitions(db,table,schema,rows,upsertSql) : [];
+    ? await storedTransitions(view,db,table,schema,rows,upsertSql) : [];
   for (const change of changes) {
     const related = unseen.filter(e=>e.row_id===change.row_id && e.col===change.col);
     if (!related.length) continue;
@@ -102,11 +120,11 @@ export async function historyPlan(view, db, table, rows, supplied = [], transiti
     if (valid) matched.set(key,sequence);
     summaries.push({...change,valid});
   }
-  const histCols = exists ? (await db.prepare('PRAGMA table_info(history)').all()).results.map(c=>c.name) : [...FIELDS,'deleted_at','hub_at'];
-  let evidence=!!await view.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='_governance_history'").first();
+  const histCols = exists ? (await view.prepare(TABLE_INFO).bind('history').all()).results.map(c=>c.name) : [...FIELDS,'deleted_at','hub_at'];
+  let evidence=!!await view.prepare(EVIDENCE_EXISTS).first();
   if(evidence){
     evidence=await hasContinuityGuards(view,table);
-    const {results:triggers}=await view.prepare("SELECT name,tbl_name,sql FROM sqlite_master WHERE type='trigger' AND tbl_name COLLATE NOCASE IN (?, 'history', 'provenance', '_change_events', '_change_subscriptions') ORDER BY name").bind(table).all();
+    const {results:triggers}=await view.prepare(WRITE_TRIGGERS).bind(table).all();
     for(const trigger of triggers)if(!timestampTrigger(trigger) && !trustedEvidenceTrigger(trigger)
       && !trustedContinuityTrigger(trigger,cols) && !await trustedSubscriptionTrigger(view,trigger))evidence=false;
   }
@@ -117,9 +135,9 @@ export async function historyPlan(view, db, table, rows, supplied = [], transiti
 // as the real write. Copy stored cells directly: a JS round trip loses storage
 // types (and integer precision). Helpers are created/dropped in one batch;
 // existing read guards and final receipt comparisons still protect the commit.
-async function storedTransitions(db, table, schema, rows, upsertSql) {
+async function storedTransitions(view, db, table, schema, rows, upsertSql) {
   // STRICT changes ANY affinity; the existing schema read guard protects this metadata.
-  const {strict} = await db.prepare("SELECT strict FROM pragma_table_list WHERE schema='main' AND name=?").bind(table).first();
+  const {strict} = await view.prepare(STRICT).bind(table).first();
   const key = '_life_write_' + crypto.randomUUID().replaceAll('-', '');
   const copy = qident(key), changes = qident(key + '_changes');
   const cols = schema.map(c=>qident(c.name)).join(',');

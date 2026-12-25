@@ -11,12 +11,13 @@ class Counting extends D1Shim {
   calls = 0;
   batching = false;
   statements = []; // every statement's SQL, batched or not
+  singles = []; // the ones that travelled alone
   prepare(sql) {
     const stmt = super.prepare(sql);
     for (const name of ["all", "run", "first", "raw"]) {
       const inner = stmt[name].bind(stmt);
       // Statements inside a batch travel in the batch's one round trip.
-      stmt[name] = async (...args) => { if (!this.batching) this.calls++; this.statements.push(sql); return inner(...args); };
+      stmt[name] = async (...args) => { if (!this.batching) { this.calls++; this.singles.push(sql); } this.statements.push(sql); return inner(...args); };
     }
     return stmt;
   }
@@ -117,8 +118,35 @@ test("a warm write audits but skips governance setup while the schema is unchang
   expect(env.DB.statements.filter((sql) => sql === AUDIT).length).toBe(1);
   expect(setup(env)).toEqual([]);
   // Before: 42, of which 19 re-ran governance setup that a fingerprint of the
-  // audited schema proves unnecessary.
-  expect(trips).toBeLessThanOrEqual(25);
+  // audited schema proves unnecessary; then 25, with each schema, catalog and
+  // row read of the write path its own round trip. Now those travel in two
+  // batches ahead of the committing one.
+  expect(trips).toBeLessThanOrEqual(11);
+});
+
+test("a warm write on a full estate reads its schema, catalog and rows in two batches", async () => {
+  const { env, call } = await hub();
+  env.DB.db.exec(`CREATE TABLE catalog_tables (id TEXT PRIMARY KEY, kind TEXT, deprecated INTEGER, updated_at TEXT, deleted_at TEXT, hub_at TEXT);
+    CREATE TABLE catalog_rules (id TEXT PRIMARY KEY, tbl TEXT, col TEXT, kind TEXT, enforce INTEGER, sql TEXT, text TEXT, updated_at TEXT, deleted_at TEXT, hub_at TEXT);
+    CREATE TABLE purges (id TEXT PRIMARY KEY, tbl TEXT, row_id TEXT, col TEXT, purged_at TEXT, updated_at TEXT, deleted_at TEXT, hub_at TEXT);
+    INSERT INTO catalog_properties (id, tbl, col, type) VALUES ('people.name', 'people', 'name', 'text');
+    INSERT INTO catalog_rules (id, tbl, kind, enforce, sql, text) VALUES ('named', 'people', 'invariant', 1, 'SELECT id FROM changed WHERE name IS NULL', 'A person has a name');`);
+  for (const [p, b] of reads) await call(p, b);
+  // As a replica pushes: the row with the original history event of its edit.
+  const push = (old, name, at) => call("/v1/rows/push", { table: "people", columns: ["id", "name", "updated_at"], rows: [{ id: "a", name, updated_at: at }],
+    history: old == null ? [] : [{ id: `e-${name}`, tbl: "people", row_id: "a", col: "name", old, new: name, origin: "replica", created_at: at, updated_at: at }] });
+  await push(null, "A", "2026-01-01T00:00:00.000Z");
+  await push("A", "A2", "2026-01-01T00:00:00.500Z");
+  env.DB.calls = env.AUTH_DB.calls = 0;
+  env.DB.singles = [];
+  const trips = await push("A2", "B", "2026-01-01T00:00:01.000Z");
+  expect(env.DB.db.query("SELECT name FROM people").get().name).toBe("B");
+  expect(env.DB.db.query("SELECT id FROM history WHERE id = 'e-B'").all().length).toBe(1);
+  // The purge index and the stored arrival stamp are the route's own; the
+  // derivation that follows the response asks for the last two.
+  expect(env.DB.singles.length).toBe(4);
+  // Before: 25 reads travelled alone.
+  expect(trips).toBeLessThanOrEqual(11);
 });
 
 // A new isolate over an already set-up database: production spreads requests
@@ -285,4 +313,17 @@ test("a cancelled subscription poll stops waiting and answers 499", async () => 
   expect(response.status).toBe(499);
   expect(await response.json()).toEqual({ error: "request_cancelled" });
   expect(Date.now() - started).toBeLessThan(1000);
+});
+
+test("a prefetch never replaces a read the write already relied on", async () => {
+  const { checkedReads } = await import("../src/write.js");
+  const db = new D1Shim();
+  db.db.exec("CREATE TABLE t (id TEXT); INSERT INTO t VALUES ('a')");
+  const view = checkedReads(db);
+  expect((await view.prepare("SELECT id FROM t").all()).results).toEqual([{ id: "a" }]);
+  db.db.exec("INSERT INTO t VALUES ('b')");
+  await view.prefetch([["SELECT id FROM t", [], false], ["SELECT count(*) AS n FROM t", [], true]]);
+  expect((await view.prepare("SELECT id FROM t").all()).results).toEqual([{ id: "a" }]);
+  expect(await view.prepare("SELECT count(*) AS n FROM t").first()).toEqual({ n: 2 });
+  await view.prefetch([]); // nothing to ask is no round trip
 });

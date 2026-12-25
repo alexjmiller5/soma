@@ -177,7 +177,7 @@ test('concurrent edit between validation and write cannot approve a different me
   const batch = db.batch.bind(db);
   let once = true;
   db.batch = async (statements) => {
-    if (once) {
+    if (once && statements.some(s => s.sql.includes('life_write_conflict'))) {
       once = false;
       db.db.query("UPDATE items SET name=NULL, updated_at=? WHERE id='a'").run(T1);
     }
@@ -227,7 +227,7 @@ test('concurrent catalog and reference changes invalidate validation', async () 
     const db = await fresh();
     db.db.exec("ALTER TABLE catalog_properties ADD COLUMN ref_table TEXT; CREATE TABLE refs (id TEXT, deleted_at TEXT); INSERT INTO refs VALUES ('r',NULL); INSERT INTO catalog_properties (id,tbl,col,type,ref_table) VALUES ('qty','items','qty','ref','refs');");
     const batch = db.batch.bind(db);
-    db.batch = async statements => { db.db.exec(change); return batch(statements); };
+    db.batch = async statements => { if (statements.some(s => s.sql.includes('life_write_conflict'))) db.db.exec(change); return batch(statements); };
     const row = change.includes('refs SET') ? {id:'a', name:'A', qty:'r', updated_at:T0} : {id:'a', name:'A', updated_at:T0};
     const out = await push(db, [row]);
     expect(out.upserted).toBe(0);

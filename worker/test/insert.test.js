@@ -83,7 +83,7 @@ for (const deleted of [null,T0]) test('competing insert is preserved, then retry
   const batch = db.batch.bind(db);
   let raced = false;
   db.batch = async statements => {
-    if (!raced) {
+    if (!raced && statements.some(s => s.sql.includes('life_write_conflict'))) {
       raced = true;
       db.db.query('INSERT INTO items(id,name,status,updated_at,deleted_at,hub_at) VALUES (?,?,?,?,?,?)').run('race','saved','saved',T0,deleted,T0);
     }
@@ -177,7 +177,7 @@ test('a concurrent catalog change cannot admit an invalid new row', async () => 
   const batch = db.batch.bind(db);
   let changed = false;
   db.batch = async statements => {
-    if (!changed) {
+    if (!changed && statements.some(s => s.sql.includes('life_write_conflict'))) {
       changed = true;
       db.db.query("UPDATE catalog_properties SET options=? WHERE id='status'").run('[{"v":"saved"}]');
     }

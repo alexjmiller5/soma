@@ -64,11 +64,16 @@ export async function ensureContinuityGuards(db){
     ]);
   }
 }
+const LAYOUT="SELECT l.sql FROM _governance_layouts l JOIN sqlite_master m ON m.name=l.tbl AND m.type='table' AND m.sql=l.sql WHERE l.tbl=?";
+const XINFO='SELECT name FROM pragma_table_xinfo(?) ORDER BY cid';
+const GUARD_TRIGGERS="SELECT name,tbl_name,sql FROM sqlite_master WHERE type='trigger' AND tbl_name=? AND name GLOB '_governance_rows_*' ORDER BY name";
+// What hasContinuityGuards will read, as checkedReads.prefetch items.
+export const continuityReads=table=>[[LAYOUT,[table],true],[XINFO,[table],false],[GUARD_TRIGGERS,[table],false]];
 export async function hasContinuityGuards(view,table){
-  const layout=await view.prepare("SELECT l.sql FROM _governance_layouts l JOIN sqlite_master m ON m.name=l.tbl AND m.type='table' AND m.sql=l.sql WHERE l.tbl=?").bind(table).first();
+  const layout=await view.prepare(LAYOUT).bind(table).first();
   if(!layout)return false;
-  const {results:columns}=await view.prepare('SELECT name FROM pragma_table_xinfo(?) ORDER BY cid').bind(table).all();
+  const {results:columns}=await view.prepare(XINFO).bind(table).all();
   const expected=continuityTriggers(table,columns.map(c=>c.name));
-  const {results}=await view.prepare("SELECT name,tbl_name,sql FROM sqlite_master WHERE type='trigger' AND tbl_name=? AND name GLOB '_governance_rows_*' ORDER BY name").bind(table).all();
+  const {results}=await view.prepare(GUARD_TRIGGERS).bind(table).all();
   return expected.length===3 && results.length===3 && results.every(t=>trustedContinuityTrigger(t,columns.map(c=>c.name)));
 }
