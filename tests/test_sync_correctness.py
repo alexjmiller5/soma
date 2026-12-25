@@ -896,12 +896,31 @@ def test_field_merge_http_worker(tmp_path, monkeypatch):
 
     monkeypatch.setattr(client, "_post_idempotent", post)
     monkeypatch.setattr(hub, "rows_push", client.rows_push)
-    monkeypatch.setattr(hub, "read_edit", client.read_edit)
+    readbacks = []
+    monkeypatch.setattr(
+        hub, "read_edit", lambda *args: readbacks.append(args) or client.read_edit(*args)
+    )
     assert not soma.sync(db, hub)["rejected"]
     assert soma.execute_sql(db, "SELECT label,stage FROM jobs") == [
         {"label": "edited", "stage": "started"}
     ]
     assert not soma.execute_sql(db, "SELECT * FROM _sync_dirty")
+    # The push answer carried the merged row, so nothing was read back.
+    assert not readbacks
+
+
+def test_field_merge_without_merged_rows_reads_back(estate, monkeypatch):
+    """An older hub answers a merge without the stored rows."""
+    db, hub = estate
+    soma.insert_rows(db, "items", [{"id": "j", "name": "old"}])
+    soma.sync(db, hub)
+    soma.changes.enable_merge(db, "items")
+    soma.execute_sql(db, "UPDATE items SET name='first'")
+    readbacks = []
+    read = hub.read_edit
+    monkeypatch.setattr(hub, "read_edit", lambda *args: readbacks.append(args) or read(*args))
+    assert not soma.sync(db, hub)["rejected"]
+    assert len(readbacks) == 1
 
 
 def test_field_merge_late_local_edit_during_pull(estate, monkeypatch, clock):

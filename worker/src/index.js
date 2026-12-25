@@ -733,7 +733,7 @@ const ROUTES = {
         return (await writer).sync(target,transitions,events);
       },
     } : null;
-    const { accepted, rejected, issues, stored, hubAt: committed } = await pushChecked(db, table,
+    const { accepted, rejected, issues, stored, hubAt: committed, merged } = await pushChecked(db, table,
       rows.filter(row => validEditTimestamp(row.updated_at)), upsertSql, stamping,
       uncovered(purged, "history", body.history ?? []), false, policy, audit, bases, reads && { db, reads });
     // The hub logs its own event for an accepted edit; a marker that covers
@@ -764,7 +764,9 @@ const ROUTES = {
       : (await db.prepare(`SELECT max(hub_at) AS t FROM ${qident(table)} WHERE id IN (SELECT value FROM json_each(?))`)
         .bind(JSON.stringify(accepted.map(row => row.id))).first()).t ?? "";
     return { upserted: accepted.length, rejected, hub_at: hubAt, ...(issues?.length ? { issues } : {}),
-      ...(stored?.length ? { history_stored: stored } : {}) };
+      ...(stored?.length ? { history_stored: stored } : {}),
+      // Accepted merges as stored; absent when a purge marker applied after the commit. A replica reads back any row missing here.
+      ...(merged?.length && !markers.length ? { merged } : {}) };
   },
 
   "/v1/rows/patch": async (body, db, env, ctx, policy, tenant) => {

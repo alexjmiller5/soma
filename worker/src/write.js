@@ -444,7 +444,7 @@ async function pushAtomicHistory(rows, attempt) {
   const isolated=await isolate(rows);
   try {
     const out=await attempt(isolated.accepted);
-    return {accepted:out.accepted,rejected:[...isolated.rejected,...out.rejected],stored:out.stored,hubAt:out.hubAt};
+    return {accepted:out.accepted,rejected:[...isolated.rejected,...out.rejected],stored:out.stored,hubAt:out.hubAt,merged:out.merged};
   } catch (e) {
     if (e.failure) throw conflict();
     throw e;
@@ -520,7 +520,10 @@ async function pushAttempt(db, table, rows, upsertSql, stamping, history, probe,
     // The stored arrival stamp, read at the end of the committing batch rather than in a round trip after it.
     const arrival = stamping && !insertOnly && !probe ? [db.prepare(`SELECT max(hub_at) AS t FROM ${qident(table)} WHERE id IN (SELECT value FROM json_each(?))`)
       .bind(JSON.stringify(accepted.map(row=>row.id)))] : [];
-    const receipts = await commitChecked(db,view.reads,table,rules,[...statements,...auditStatements],new Date().toISOString(),log,expected,props,transitions,probe,syncAudit,arrival);
+    // A field merge's stored rows, read in the same batch after every write to them, so the replica needs no read-back.
+    const edited = insertOnly || probe ? [] : accepted.filter(row=>bases.has(row.id)).map(row=>row.id);
+    const reread = edited.length && edited.length <= 200 ? [db.prepare(`SELECT * FROM ${qident(table)} WHERE id IN (SELECT value FROM json_each(?))`).bind(JSON.stringify(edited))] : [];
+    const receipts = await commitChecked(db,view.reads,table,rules,[...statements,...auditStatements],new Date().toISOString(),log,expected,props,transitions,probe,syncAudit,[...arrival,...reread]);
     if (insertOnly) {
       const inserted = new Set(receipts.slice(0,statements.length).flatMap(r=>(r.results ?? []).map(row=>row.id)));
       // A trigger can suppress an INSERT. Absence of a receipt is not proof
@@ -533,7 +536,8 @@ async function pushAttempt(db, table, rows, upsertSql, stamping, history, probe,
     // The attached events the hub now holds, so a replica need not send them again as history rows.
     const stored = log && !probe ? [...new Set(history.filter(e=>committed.has(e.row_id)).map(e=>e.id))] : [];
     return {accepted,rejected,issues:merged.issues.filter(issue=>committed.has(issue.id)),stored,
-      ...(arrival.length ? {hubAt:receipts.tail[0].results?.[0]?.t ?? ''} : {})};
+      ...(arrival.length ? {hubAt:receipts.tail[0].results?.[0]?.t ?? ''} : {}),
+      ...(reread.length ? {merged:receipts.tail[arrival.length].results ?? []} : {})};
   } catch (e) {
     const outbox = /life_outbox_(capacity|event_size)/.exec(String(e));
     if (outbox) {

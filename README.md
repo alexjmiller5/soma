@@ -50,7 +50,7 @@ soma table create people name:text birthday:text \
   --description 'name=Display name.' --description 'birthday=Source birthday text.'
 soma sql "INSERT INTO people (name) VALUES ('Ada')"
 soma sql "SELECT * FROM people"            # results as JSON
-soma sql "ALTER TABLE people ADD COLUMN likes TEXT"
+soma column add people.likes --type text --description "Interests."
 soma table rename people humans            # the ONLY way to rename a table
 soma property rename humans.likes interests # the ONLY way to rename a column
 soma property pair tasks.project projects.tasks # store each link on both rows

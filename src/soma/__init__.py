@@ -119,10 +119,14 @@ READ_KEYWORDS = {"SELECT", "PRAGMA", "EXPLAIN", "VALUES"}
 
 
 def _first_word(sql: str) -> str:
-    return sql.lstrip().split(None, 1)[0].upper() if sql.strip() else ""
+    return match[0].upper() if (match := re.match(r"[A-Za-z]+", sql.lstrip())) else ""
 
 
-def execute_sql(path: Path, sql: str) -> list[dict]:
+def execute_sql(path: Path, sql: str, *, cli: bool = False) -> list[dict]:
+    if cli:
+        # SQLite skips comments and empty statements before the first keyword.
+        sql = re.sub(r"^(?:[\s;\ufeff]|--[^\n]*|/\*.*?\*/)+", "", sql, flags=re.DOTALL)
+
     if RENAME_TABLE.match(sql):
         raise ValueError(
             "renaming a table through SQL leaves the catalog, provenance and history "
@@ -146,6 +150,10 @@ def execute_sql(path: Path, sql: str) -> list[dict]:
         if keyword in DDL_KEYWORDS:
             conn.execute("INSERT INTO _schema_log (ddl) VALUES (?)", (sql,))
         if target and (remaining := catalog.physical_columns(conn, target)):
+            if cli and len(remaining) > len(columns):
+                raise ValueError(
+                    "add a cataloged column with soma column add TABLE.COLUMN --type TYPE --description TEXT"
+                )
             removed = columns - remaining
             if removed:
                 catalog.drop_view_filters(conn, target, removed)
@@ -1191,6 +1199,7 @@ class HttpHub:
         # the response also carries the hub_at the hub stamped; nothing reads it
         # - the pull cursor never advances on a push
         stored: list[str] = []  # attached events the hub says it now holds
+        merged: dict = {}  # accepted field merges as the hub stored them
 
         def push(part: list[dict]) -> tuple[int, list[dict]]:
             body = {"table": table, "columns": columns, "rows": part}
@@ -1202,6 +1211,7 @@ class HttpHub:
             out = self._post_idempotent("/v1/rows/push", body)
             upserted, rejected = out["upserted"], out.get("rejected", [])
             stored.extend(out.get("history_stored") or [])
+            merged.update((r["id"], r) for r in out.get("merged") or [])
             # The hub asks for a smaller batch when one request runs out of its
             # statement budget; halve those rows until a single row still fails.
             retry = {
@@ -1227,6 +1237,8 @@ class HttpHub:
             total += n
             rejected += bad
         out = {"upserted": total, "rejected": rejected}
+        if merged:
+            out["merged"] = merged
         return {**out, "history_stored": stored} if stored else out
 
     def rows_insert(
@@ -1823,7 +1835,10 @@ def _sync_locked(path: Path, hub) -> dict:
         ):
             raise RuntimeError("incomplete field merge receipt")
         for rid in edits.keys() - bad:
-            current = hub.read_edit(table, columns[table], rid)
+            # A hub that answers with the stored row saves the read-back.
+            current = (out.get("merged") or {}).get(rid) or hub.read_edit(
+                table, columns[table], rid
+            )
             if not current or current.get("id") != rid or not set(columns[table]) <= current.keys():
                 raise RuntimeError("missing field merge readback")
             with connect(path) as conn:
@@ -2265,7 +2280,7 @@ def main(argv: list[str] | None = None) -> int:
         t_set.add_argument(f"--{f.replace('_', '-')}", dest=f)
     p_prop = sub.add_parser("property", help="catalog properties (the per-column contract)")
     pr_sub = p_prop.add_subparsers(dest="property_command", required=True)
-    pr_set = pr_sub.add_parser("set", help="upsert a property: <table>.<column>")
+    pr_set = argparse.ArgumentParser(add_help=False)
     pr_set.add_argument("ref")
     pr_set.add_argument("--type", dest="type")
     pr_set.add_argument("--label")
@@ -2292,6 +2307,11 @@ def main(argv: list[str] | None = None) -> int:
     pr_set.add_argument("--description")
     pr_set.add_argument("--source")
     pr_set.add_argument("--source-ref", dest="source_ref")
+    pr_sub.add_parser("set", parents=[pr_set], help="upsert a property: <table>.<column>")
+    columns = sub.add_parser("column", help="manage table columns")
+    columns.add_subparsers(dest="property_command", required=True).add_parser(
+        "add", parents=[pr_set], help="add TABLE.COLUMN with --type and --description"
+    )
     pr_list = pr_sub.add_parser("list", help="list properties, optionally for one table")
     pr_list.add_argument("table", nargs="?")
     pr_rm = pr_sub.add_parser(
@@ -2428,7 +2448,7 @@ def _dispatch(args: argparse.Namespace, path: Path) -> int:
     elif args.command == "export":
         print(dump_sql(path))
     elif args.command == "sql":
-        print(json.dumps(execute_sql(path, args.statement), indent=2))
+        print(json.dumps(execute_sql(path, args.statement, cli=True), indent=2))
     elif args.command == "insert":
         n = insert_rows(path, args.table, json.load(sys.stdin))
         print(f"inserted {n} rows into {args.table}")
@@ -2599,8 +2619,8 @@ def _dispatch(args: argparse.Namespace, path: Path) -> int:
                     json.loads(raw) if raw.startswith("[") else [s.strip() for s in raw.split(",")]
                 )
             print(json.dumps(catalog.set_table(path, args.name, **fields), indent=2))
-    elif args.command == "property":
-        if args.property_command == "set":
+    elif args.command in ("column", "property"):
+        if args.property_command in ("add", "set"):
             tbl, col = args.ref.split(".", 1)
             skip = {"command", "property_command", "ref"}
             fields = {k: v for k, v in vars(args).items() if k not in skip and v is not None}
@@ -2613,7 +2633,12 @@ def _dispatch(args: argparse.Namespace, path: Path) -> int:
                 )
             if "inputs" in fields:
                 fields["inputs"] = [s.strip() for s in fields["inputs"].split(",")]
-            print(json.dumps(catalog.set_property(path, tbl, col, **fields), indent=2))
+            print(
+                json.dumps(
+                    catalog.set_property(path, tbl, col, add=args.command == "column", **fields),
+                    indent=2,
+                )
+            )
         elif args.property_command == "list":
             with connect(path) as conn:
                 print(json.dumps(catalog.properties(conn, args.table), indent=2))

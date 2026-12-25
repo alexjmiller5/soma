@@ -448,3 +448,17 @@ test("strict offline edits preserve concurrent fields and hold a conflicting row
   expect((await edit("current")).rejected).toEqual([]);
   expect(await db.prepare("SELECT name,status FROM places").first()).toEqual({name:"edited",status:"want"});
 });
+
+test("an accepted field merge answers with the stored rows, so the replica needs no read-back",async()=>{
+  const db=new D1Shim();
+  await seed(db);
+  const push=body=>ROUTES["/v1/rows/push"]({table:"places",columns:cols,...body},db);
+  await push({rows:[row({name:"current"}),row({id:"b",name:"other"})]});
+  const out=await push({rows:[{id:"a",name:"edited",updated_at:"2026-09-04T00:00:00.000Z"},{id:"b",name:"clash",updated_at:"2026-09-04T00:00:00.000Z"}],
+    edits:{a:{strict:true,updated_at:"2026-09-03T00:00:00.000Z",fields:{name:"current"}},b:{strict:true,updated_at:"2026-09-03T00:00:00.000Z",fields:{name:"stale"}}}});
+  expect(out.rejected.map(r=>r.id)).toEqual(["b"]);
+  expect(out.merged).toEqual((await db.prepare("SELECT * FROM places WHERE id='a'").all()).results);
+  expect(out.merged[0]).toMatchObject({id:"a",name:"edited",status:"want",updated_at:"2026-09-04T00:00:00.000Z"});
+  // An ordinary push carries no rows back.
+  expect("merged" in await push({rows:[row({id:"c"})]})).toBe(false);
+});

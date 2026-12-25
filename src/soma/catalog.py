@@ -428,7 +428,7 @@ def _option_colors(options: list) -> list:
     return out
 
 
-def set_property(path: Path, tbl: str, col: str, **fields) -> dict:
+def set_property(path: Path, tbl: str, col: str, *, add: bool = False, **fields) -> dict:
     if isinstance(fields.get("options"), list):
         fields["options"] = _option_colors(fields["options"])
     if "type" in fields and fields["type"] not in TYPES:
@@ -466,7 +466,28 @@ def set_property(path: Path, tbl: str, col: str, **fields) -> dict:
                 raise ValueError(
                     "derive_when needs a derived column and a separate cataloged bool column"
                 )
-    return _upsert(path, "catalog_properties", f"{tbl}.{col}", {"tbl": tbl, "col": col, **fields})
+    ref = f"{tbl}.{col}"
+    definition = {"tbl": tbl, "col": col, **fields}
+    if not add:
+        return _upsert(path, "catalog_properties", ref, definition)
+    if not fields.get("type") or not fields.get("description", "").strip():
+        raise ValueError("soma column add requires --type and a nonblank --description")
+    ddl = f"ALTER TABLE {qi(tbl)} ADD COLUMN {qi(col)} {STORAGE[fields['type']]}"
+    ensure_catalog(path)
+
+    def run(conn):
+        if not _table_exists(conn, tbl):
+            raise ValueError(f"unknown table: {tbl}")
+        if (
+            col.lower() in {name.lower() for name in physical_columns(conn, tbl)}
+            or conn.execute("SELECT 1 FROM catalog_properties WHERE id=?", (ref,)).fetchone()
+        ):
+            raise ValueError(f"{ref} already exists")
+        conn.execute(ddl)
+        conn.execute("INSERT INTO _schema_log (ddl) VALUES (?)", (ddl,))
+        return _upsert_in(conn, "catalog_properties", ref, definition)
+
+    return write(path, run, ddl=True, only={"catalog_properties"})
 
 
 def rm_property(path: Path, tbl: str, col: str) -> None:
@@ -1489,13 +1510,12 @@ def pair(
     for p, mate in ((a, other_col), (b or {}, col)):
         if p.get("inverse") and p["inverse"] != mate:
             raise ValueError(f"{p['tbl']}.{p['col']} is already paired with {p['inverse']}")
-    if not physical:
-        pkg.execute_sql(path, f"ALTER TABLE {qi(other_tbl)} ADD COLUMN {qi(other_col)} TEXT")
     if not b:
         set_property(
             path,
             other_tbl,
             other_col,
+            add=not physical,
             type=type or "multi_ref",
             ref_table=tbl,
             description=description

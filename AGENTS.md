@@ -645,6 +645,10 @@ reads never provision either store or rewrite saved definitions.
   and `**deleted**` on a column. `soma property rm` only soft-deletes the
   catalog entry. A fixture case in `tests/fixtures/validation-cases.json` may
   carry `messages` to pin the exact text in all three validators.
+- **`soma column add TABLE.COLUMN --type TYPE --description TEXT`** adds a
+  column using the property flags and catalog storage mapping. The ALTER,
+  schema log and validated definition share one transaction. The SQL CLI
+  rejects raw column additions. Internal migrations and replay use trusted DDL.
 - **`rename_table` is the only table rename** and **`rename_column`
   (`soma property rename`) the only column rename.** `execute_sql` refuses
   `ALTER TABLE … RENAME TO` (`RENAME_TABLE`) and `… RENAME [COLUMN]`
@@ -799,8 +803,10 @@ an ordinary table into `soma merge-fields TABLE`, the first local update
 retains its pre-edit row in the dirty receipt. Protect pending live edits
 during pull, including edits made after the snapshot. Send sparse strict
 `edits` with original changed cells through rows/push. The guarded Worker
-rejects overlapping changes as field-conflict. Re-read accepted rows through
-rows/pull before acknowledging that generation. An in-flight successor keeps
+rejects overlapping changes as field-conflict. The push answer lists accepted
+merges as stored (`merged`, read at the end of the committing batch, at most
+200 rows, absent after a purge marker applied); re-read any other accepted row
+through rows/pull before acknowledging that generation. An in-flight successor keeps
 its own values and uses the previous send as its baseline. Other tables,
 inserts, deletions and restores retain ordinary row-level semantics.
 Snapshots capture a sequence boundary under BEGIN IMMEDIATE. The successful
