@@ -1341,6 +1341,13 @@ class HttpHub:
         except urllib.error.URLError as e:
             raise RuntimeError(f"hub unreachable: {e.reason}") from e
 
+    def profile_references(self, table: str, column: str) -> list[str]:
+        """Enrollment profiles whose grants or config bindings name table.column."""
+        from urllib.parse import urlencode
+
+        query = urlencode({"table": table, "column": column})
+        return self._get(f"/v1/profiles/references?{query}")["profiles"]
+
     def token_create(self, name: str, scopes: str) -> dict:
         return self._post("/v1/tokens/create", {"name": name, "scopes": scopes})
 
@@ -1909,17 +1916,37 @@ def _sync_locked(path: Path, hub) -> dict:
         if resumable or not marks
         else {t: n for t, n in at_mark.items() if marks.get(t) == pull_cursor}
     )
-    if not rejected:
+    # An incremental round acknowledges what the hub accepted and carries only
+    # rejected rows (and their withheld history) forward as dirty receipts.
+    # Repairs and full scans keep the old checkpoint so the comparison reruns.
+    carry = bool(rejected) and not resumable and bool(last_push) and not announce_repair
+    if not rejected or carry:
         state.update(last_push=push_cursor, checkpoint_version="3")
         if isinstance(hub, HttpHub):
             state["hub_url"] = hub.base
+    keep = {(r["table"], str(r["id"])) for r in rejected} | {("history", str(e)) for e in withheld}
     with connect(path) as conn:
         # Rejected rows need the hub comparison again; a complete repair needs none.
         conn.execute("DELETE FROM _sync_state WHERE key LIKE 'recovery%'")
-        if not rejected:
+        if not rejected or carry:
             # Only acknowledge the frozen generation. Writes made while the
             # network was in flight have larger sequences, even with old stamps.
-            conn.execute("DELETE FROM _sync_dirty WHERE seq<=?", (dirty_cursor,))
+            conn.execute(
+                "DELETE FROM _sync_dirty WHERE seq<=? AND (tbl,row_id) NOT IN "
+                "(SELECT value->>0, value->>1 FROM json_each(?))",
+                (dirty_cursor, json.dumps(sorted(keep))),
+            )
+            conn.executemany(
+                "INSERT INTO _sync_dirty(tbl,row_id) VALUES (?,?) ON CONFLICT DO NOTHING", keep
+            )
+        conn.execute("DELETE FROM _sync_rejected")
+        conn.executemany(
+            "INSERT OR REPLACE INTO _sync_rejected(tbl,row_id,rule,col,message) VALUES (?,?,?,?,?)",
+            [
+                (r["table"], str(r["id"]), r.get("rule"), r.get("col"), r.get("message"))
+                for r in rejected
+            ],
+        )
         conn.executemany(
             "INSERT INTO _sync_state (key, value) VALUES (?, ?) "
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -2592,6 +2619,24 @@ def _dispatch(args: argparse.Namespace, path: Path) -> int:
                 print(json.dumps(catalog.properties(conn, args.table), indent=2))
         elif args.property_command == "rename":
             tbl, col = args.ref.split(".", 1)
+            cfg = load_config()
+            if cfg.get("token"):
+                # Profiles live on the hub, not here: a rename they name would
+                # silently cut every scoped consumer off until reenrollment.
+                try:
+                    hub = hub_from_config(cfg)
+                    ready = set(hub.profile_references(tbl, args.new))
+                    named = [p for p in hub.profile_references(tbl, col) if p not in ready]
+                except RuntimeError as e:
+                    if "HTTP 404" not in str(e):  # an older hub without the route
+                        raise SystemExit(f"cannot check enrollment profiles: {e}") from e
+                    named = []
+                if named:
+                    raise SystemExit(
+                        f"enrollment profiles name {args.ref}: {', '.join(named)}. "
+                        f"Add {tbl}.{args.new} grants and bindings to them, redeploy the hub "
+                        "and reenroll their consumers, rename, then retire the old names."
+                    )
             rename_column(path, tbl, col, args.new)
             print(f"renamed {args.ref} -> {tbl}.{args.new}")
         elif args.property_command == "pair":

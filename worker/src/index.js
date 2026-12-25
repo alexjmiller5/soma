@@ -411,6 +411,12 @@ async function ensureHubAtIndexes(db) {
       if ((infos[i].results ?? []).some((c) => c.name === "created_at"))
         statements.push(...index(`${n}_created_at`, `${qident(n)} (created_at IS NULL, created_at DESC)`));
     });
+    // A write reads one table's properties and rules, then guards each read in
+    // its commit: unindexed, every one of those scanned the whole catalog.
+    for (const n of ["catalog_properties", "catalog_rules"]) {
+      const at = names.indexOf(n);
+      if (at >= 0 && (infos[at].results ?? []).some((c) => c.name === "tbl")) statements.push(...index(`${n}_tbl`, `${n} (tbl)`));
+    }
     const provenance = names.indexOf("provenance");
     if (provenance >= 0) {
       const cols = new Set((infos[provenance].results ?? []).map(c => c.name));
@@ -1349,11 +1355,11 @@ async function handle(request, env, ctx, url) {
     }
   }
   if (url.pathname === '/v1/profiles/references' && request.method === 'GET') {
-    if (!tenant.scopes.includes('full') && !tenant.scopes.includes('admin')) return reply({error: 'insufficient scope'}, 403);
+    if (!tenant.scopes.includes('full') && !tenant.scopes.includes('admin')) return json({error: 'insufficient scope'}, 403);
     const table=url.searchParams.get('table'),column=url.searchParams.get('column');
-    if (!table || !column) return reply({error: 'table and column required'}, 400);
+    if (!table || !column) return json({error: 'table and column required'}, 400);
     const profiles=await profileReferences(env,table,column);
-    return profiles ? reply({profiles}, 200) : reply({error: 'profiles unreadable'}, 503);
+    return profiles ? json({profiles}, 200) : json({error: 'profiles unreadable'}, 503);
   }
   if (url.pathname === '/v1/consumer/config') return consumerConfig(request,tenant,env);
   if (url.pathname === '/v1/catalog/projection') return catalogProjection(request,tenant,restricted);

@@ -930,3 +930,34 @@ def test_field_merge_late_local_edit_during_pull(estate, monkeypatch, clock):
     soma.execute_sql(db, "UPDATE items SET name='remote'")
     assert not soma.sync(db, hub)["rejected"]
     assert not soma.execute_sql(db, "SELECT * FROM _sync_dirty")
+
+
+def test_one_rejected_row_does_not_requeue_accepted_rows(estate, clock, monkeypatch):
+    path, hub = estate
+    clock[0] = T1
+    soma.insert_rows(path, "items", [{"id": "good"}, {"id": "bad"}])
+    original, sent = hub.rows_push, []
+
+    def rejecting(table, cols, rows, **kwargs):
+        if table == "items":
+            sent.append(sorted(r["id"] for r in rows))
+            keep = [r for r in rows if r["id"] != "bad"]
+            out = original(table, cols, keep, **kwargs) if keep else {"upserted": 0, "rejected": []}
+            if len(keep) < len(rows):
+                out["rejected"] = [*out["rejected"], {"id": "bad", "rule": "conflict"}]
+            return out
+        return original(table, cols, rows, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(hub, "rows_push", rejecting)
+        clock[0] = T2
+        assert soma.sync(path, hub)["rejected"]
+        # The conflicting row is visible locally without reading daemon logs.
+        assert soma.execute_sql(path, "SELECT tbl,row_id,rule FROM _sync_rejected") == [
+            {"tbl": "items", "row_id": "bad", "rule": "conflict"}
+        ]
+        assert soma.sync(path, hub)["rejected"]
+    assert sent == [["bad", "good"], ["bad"]]
+    assert not soma.sync(path, hub)["rejected"]
+    assert {"good", "bad"} <= ids(hub)
+    assert soma.execute_sql(path, "SELECT * FROM _sync_rejected") == []

@@ -517,3 +517,12 @@ test("the write audit does not download every table's statement once per column"
   expect(env.DB.statements.filter((sql) => /SELECT m\.name AS tbl,m\.sql,p\.name AS col/.test(sql))).toEqual([]);
   expect(env.DB.statements.some((sql) => sql.includes("substr(m.sql,1,64) AS sql,p.name AS col"))).toBe(true);
 });
+
+test("the hub indexes the catalog by table, so a write's catalog reads seek instead of scanning", async () => {
+  const { env, call } = await hub();
+  env.DB.db.exec("CREATE TABLE catalog_rules (id TEXT PRIMARY KEY, tbl TEXT, col TEXT, kind TEXT, enforce INTEGER, sql TEXT, text TEXT, updated_at TEXT, deleted_at TEXT, hub_at TEXT)");
+  for (const [p, b] of reads) await call(p, b);
+  const plan = (sql) => env.DB.db.query(`EXPLAIN QUERY PLAN ${sql}`).all("people").map((r) => r.detail).join("; ");
+  expect(plan("SELECT * FROM catalog_properties WHERE deleted_at IS NULL AND tbl = ? ORDER BY sort, col")).toContain("USING INDEX catalog_properties_tbl");
+  expect(plan("SELECT * FROM catalog_rules WHERE deleted_at IS NULL AND tbl=? AND kind='invariant' AND enforce=1 ORDER BY id")).toContain("USING INDEX catalog_rules_tbl");
+});

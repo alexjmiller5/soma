@@ -255,3 +255,29 @@ def test_rename_column_back_to_former_name_revives_tombstones(db):
     rename_column(db, "people", "slug", "handle")
     rename_column(db, "people", "handle", "slug")
     assert _live(db, "provenance", id="people:a1:slug")[0]["field"] == "slug"
+
+
+def test_cli_property_rename_refuses_while_a_profile_names_only_the_old_column(
+    monkeypatch, tmp_path, capsys
+):
+    import soma
+
+    monkeypatch.setenv("SOMA_DATA_DIR", str(tmp_path))
+    assert main(["init"]) == 0
+    assert main(["table", "create", "pets", "name:text"]) == 0
+    refs = {"name": ["pets-app", "vet-app"], "label": ["vet-app"]}
+
+    class Hub:
+        def profile_references(self, table, column):
+            assert table == "pets"
+            return refs.get(column, [])
+
+    real = soma.load_config
+    monkeypatch.setattr(soma, "load_config", lambda *a, **k: {**real(*a, **k), "token": "t"})
+    monkeypatch.setattr(soma, "hub_from_config", lambda _cfg: Hub())
+    with pytest.raises(SystemExit, match="pets-app") as refused:
+        main(["property", "rename", "pets.name", "label"])
+    assert "vet-app" not in str(refused.value)
+    assert main(["sql", "SELECT name FROM pets"]) == 0
+    refs["label"].append("pets-app")
+    assert main(["property", "rename", "pets.name", "label"]) == 0

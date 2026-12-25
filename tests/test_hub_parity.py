@@ -162,7 +162,7 @@ def test_stale_payload_can_replicate_original_history_without_hub_edits(hub):
     assert execute_sql(hub.path, "SELECT id FROM history") == [{"id": "e1"}]
 
 
-def test_rejected_sync_preserves_push_cursor_and_attached_history(hub, tmp_path):
+def test_rejected_sync_requeues_row_and_attached_history(hub, tmp_path):
     replica = init(tmp_path / "replica.db")
     push(hub, [{"id": "a", "name": "A", "updated_at": T0}])
     sync(replica, hub)
@@ -177,7 +177,10 @@ def test_rejected_sync_preserves_push_cursor_and_attached_history(hub, tmp_path)
 
     hub.rows_push = reject
     assert sync(replica, hub)["rejected"]
-    assert execute_sql(replica, "SELECT value FROM _sync_state WHERE key='last_push'") == before
+    assert execute_sql(replica, "SELECT value FROM _sync_state WHERE key='last_push'") != before
+    assert {"tbl": "items", "row_id": "a"} in execute_sql(
+        replica, "SELECT tbl,row_id FROM _sync_dirty"
+    )
     assert execute_sql(hub.path, "SELECT * FROM history") == []
     hub.rows_push = original
     assert not sync(replica, hub)["rejected"]

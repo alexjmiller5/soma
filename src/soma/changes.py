@@ -15,6 +15,11 @@ def ensure(conn: sqlite3.Connection) -> None:
         "seq INTEGER PRIMARY KEY AUTOINCREMENT, tbl TEXT NOT NULL, "
         "row_id TEXT NOT NULL, UNIQUE(tbl,row_id))"
     )
+    # The last round's hub rejections, for agents to inspect (`soma sql`).
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS _sync_rejected (tbl TEXT NOT NULL, row_id TEXT NOT NULL, "
+        "rule TEXT, col TEXT, message TEXT, PRIMARY KEY(tbl,row_id))"
+    )
 
 
 def enabled(conn):

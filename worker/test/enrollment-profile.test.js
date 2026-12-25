@@ -197,7 +197,7 @@ test('a profile set past one secret travels as numbered gzip parts that resolve 
 test('profile references name every profile whose grants or bindings use a column',async()=>{
  const e={...env(),ENROLLMENT_PROFILES:JSON.stringify({...profiles,
   'bound-v1':{label:'Bound',scopes:['tables:read:media:id'],config:{version:1,namespace:'x',bindings:{date:'watched_at'}}},
-  'other-v1':{label:'Other',scopes:['tables:read:people:watched_at']}})}};
+  'other-v1':{label:'Other',scopes:['tables:read:people:watched_at']}})};
  const ask=async(q,t='root')=>{const r=await call(e,'/v1/profiles/references?'+q,'GET',undefined,t);return [r.status,await r.json()];};
  expect(await ask('table=contacts&column=name')).toEqual([200,{profiles:['contact-reader-v1']}]);
  expect(await ask('table=media&column=watched_at')).toEqual([200,{profiles:['bound-v1']}]);

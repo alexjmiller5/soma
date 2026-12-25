@@ -531,8 +531,9 @@ reads never provision either store or rewrite saved definitions.
   the remaining budget covers the costliest one so far, so an external call is
   never made for a commit that cannot fit; freshness is judged in bulk (two
   reads per 200 rows, one rendering per distinct input list). SQL text is bounded at D1's 100KB limit. Typed history uses bounded trigger bodies, keeping each cell's evidence sequence intact and all triggers in the same mutation transaction. Ordinary 500-row writes use bulk
-  upserts. Budget exhaustion is retryable per row; sync leaves its push cursor
-  unchanged whenever any row rejects. Core and Python sync re-push
+  upserts. Budget exhaustion is retryable per row; core sync leaves its push cursor
+  unchanged whenever any row rejects (Python incremental sync advances it and
+  carries only the rejected rows, see below). Core and Python sync re-push
   `write-budget` and `retryable` rows in halved batches within the round, so
   only a row that still fails alone rejects.
 - **Checks must be pure; producers may touch the world.** Invariant SQL is one
@@ -654,7 +655,13 @@ reads never provision either store or rewrite saved definitions.
   `history.col` and saved-view definitions of that table (columns, filters,
   groups, sort, widths, wrap, action values, layout, presentation), advancing
   each view revision like a table rename. SQL elsewhere naming the column fails
-  the recompile and rejects the rename. The verb runs one `catalog.write(ddl=True)`: the ALTER, a
+  the recompile and rejects the rename. With a hub token, `soma property
+  rename` first asks `GET /v1/profiles/references?table=&column=` (full/admin;
+  `profileReferences` in `enrollment-profile.js`: a grant naming
+  `<table>:<column>`, or a config binding string `<table>.<column>` or the bare
+  column beside a grant on its table) and refuses while a profile names the old
+  column but not the new one: add the new grants and bindings, redeploy,
+  reenroll, rename, then retire the old names. A 404 (older hub) skips the check. The verb runs one `catalog.write(ddl=True)`: the ALTER, a
   `DROP TRIGGER IF EXISTS` of the old-named trigger and a CREATE of the
   new-named one (all logged, so they replay), then `catalog.rename_refs`:
   id-keyed rows whose id embeds the table name (`catalog_properties`
@@ -741,7 +748,11 @@ mirrored in `core/src/sync.ts` and the hub's schema push) (idempotent-by-skip on
 "duplicate column", renamed-away objects, or an absent DROP VIEW target),
 snapshot push candidates BEFORE applying the pull (else
 pulled rows echo straight back), pull then push, then advance the
-per-direction cursors in `_sync_state`; any rejection keeps last_push unchanged.
+per-direction cursors in `_sync_state`. An incremental round with rejections
+still advances last_push and acknowledges accepted receipts; rejected rows and
+their withheld history stay in `_sync_dirty`, and `_sync_rejected` lists the
+last round's rejections (table, row id, rule, col, message) for agents to read
+with `soma sql`. Repairs and full scans keep last_push unchanged on rejection.
 A per-database file lock inside the shared sync entry point excludes overlapping
 manual, watch and background rounds, including endpoint-binding races. Final
 cursor/binding state commits together. Preference updates use a separate short
