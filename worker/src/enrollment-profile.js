@@ -75,3 +75,21 @@ export async function enrollmentProfile(env,id) {
   return {id,label,scopes,...(config === undefined ? {} : {config}),
     revision:await hashToken(JSON.stringify(config === undefined ? [id,label,scopes] : [id,label,scopes,config]))};
 }
+
+// Profile ids whose grants or config bindings name <table>.<column>, so a
+// column rename can refuse instead of silently cutting scoped consumers off.
+export async function profileReferences(env,table,column) {
+  let profiles;
+  try {profiles=JSON.parse(await profilesText(env) ?? '{}');} catch {return null;}
+  if (!profiles || typeof profiles !== 'object' || Array.isArray(profiles)) return null;
+  const names=(v,hit)=>typeof v==='string' ? hit(v)
+    : v && typeof v==='object' && Object.entries(v).some(([k,x])=>hit(k)||names(x,hit));
+  return Object.entries(profiles).filter(([,p])=>{
+    const scopes=Array.isArray(p?.scopes) ? p.scopes.filter(s=>typeof s==='string') : [];
+    const parts=scopes.map(s=>s.split(':'));
+    if (parts.some(s=>s.some((x,i)=>x===table && s[i+1]===column))) return true;
+    // Bindings are opaque: a bare column name counts only beside a grant on its table.
+    return names(p?.config,v=>v===`${table}.${column}`
+      || (v===column && parts.some(s=>s.includes(table))));
+  }).map(([id])=>id).sort();
+}

@@ -245,3 +245,13 @@ def test_cli_property_rename(monkeypatch, tmp_path, capsys):
     assert main(["sql", "ALTER TABLE pets RENAME COLUMN label TO x"]) == 1
     assert "soma property rename" in capsys.readouterr().err
     assert main(["sql", "SELECT label FROM pets"]) == 0
+
+
+def test_rename_column_back_to_former_name_revives_tombstones(db):
+    rename_column(db, "people", "name", "full_name")
+    rename_column(db, "people", "full_name", "name")
+    assert _live(db, "catalog_properties", id="people.full_name") == []
+    assert _live(db, "catalog_properties", id="people.name")[0]["label"] == "Name"
+    rename_column(db, "people", "slug", "handle")
+    rename_column(db, "people", "handle", "slug")
+    assert _live(db, "provenance", id="people:a1:slug")[0]["field"] == "slug"

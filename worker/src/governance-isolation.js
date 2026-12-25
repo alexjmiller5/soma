@@ -1,6 +1,6 @@
 // Generic data credentials may edit rows/schema, but cannot manufacture user
 // approval or erase original-operation exclusion keys through another route.
-import {CONTINUITY_COLUMNS,continuitySchemas,continuityTables,trustedContinuityTrigger} from './governance-continuity.js';
+import {CONTINUITY_COLUMN_NAMES,continuitySchemas,continuityTables,trustedContinuityTrigger} from './governance-continuity.js';
 import {ScopeDenied} from './scopes.js';
 import {trustedEvidenceTrigger,EVIDENCE_DDL} from './governance-evidence.js';
 import {PROPOSAL_DDL} from './governance-proposals.js';
@@ -53,7 +53,7 @@ export async function assertGenericState(view){
 // when this audit's own schema asks for exactly those statements.
 const lastCatalog=new WeakMap();
 export async function assertGenericStateBatched(db){
-  const head=[OBJECTS,CONTINUITY_COLUMNS,SCHEMA_STAMP];
+  const head=[OBJECTS,CONTINUITY_COLUMN_NAMES,SCHEMA_STAMP];
   let guess=lastCatalog.get(db) ?? [],out;
   try{out=await db.batch([...head,...guess].map(sql=>db.prepare(sql)));}
   catch(e){if(!guess.length)throw e;guess=[];out=await db.batch(head.map(sql=>db.prepare(sql)));} // a catalog table or column has gone

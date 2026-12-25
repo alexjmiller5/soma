@@ -487,3 +487,33 @@ test("a push's subscription trigger checks travel with its other reads, and the 
   expect(at("start", (sql) => sql.startsWith("SELECT name, sql, type FROM sqlite_master"))).toBeLessThan(at("end", (sql) => sql === AUDIT));
   expect(at("start", (sql) => sql.startsWith("SELECT name, sql, type FROM sqlite_master"))).toBeGreaterThan(-1);
 });
+
+test("a table's STRICT option is read from its stored statement", async () => {
+  const { strictTable } = await import("../src/history.js");
+  const db = new D1Shim().db;
+  const cases = [
+    "CREATE TABLE a (id TEXT PRIMARY KEY, n INTEGER) STRICT",
+    "CREATE TABLE b (id TEXT PRIMARY KEY, n INTEGER)",
+    "CREATE TABLE c (id TEXT PRIMARY KEY, n INTEGER) WITHOUT ROWID, strict",
+    "CREATE TABLE d (id TEXT PRIMARY KEY, n INTEGER) WITHOUT ROWID",
+    'CREATE TABLE e (id TEXT PRIMARY KEY, "strict" TEXT, [x) STRICT] TEXT DEFAULT \') STRICT\', y TEXT CHECK (y <> \'it\'\'s) STRICT\'))',
+    "CREATE TABLE f (id TEXT PRIMARY KEY -- ) STRICT\n, n INTEGER /* ) STRICT */) /* not STRICT */ -- STRICT",
+    "CREATE TABLE g (id TEXT PRIMARY KEY, n INT) /* ) */ STRICT -- (yes)",
+  ];
+  for (const sql of cases) db.exec(sql);
+  for (const { name, sql } of db.query("SELECT name, sql FROM sqlite_master WHERE type = 'table'").all())
+    expect([name, strictTable(sql)]).toEqual([name, !!db.query("SELECT strict FROM pragma_table_list(?) WHERE schema = 'main'").get(name).strict]);
+  expect(db.query("SELECT count(*) AS n FROM pragma_table_list WHERE schema = 'main' AND strict AND name <> 'sqlite_schema'").get().n).toBe(3);
+});
+
+test("the write audit does not download every table's statement once per column", async () => {
+  const { env, call } = await hub();
+  for (const [p, b] of reads) await call(p, b);
+  const push = (name, s) => call("/v1/rows/push", { table: "people", columns: ["id", "name", "updated_at"], rows: [{ id: "a", name, updated_at: `2026-01-01T00:00:0${s}.000Z` }] });
+  await push("A", 0); // creates the history table, which setup follows once
+  await push("B", 1);
+  env.DB.statements = [];
+  await push("C", 2);
+  expect(env.DB.statements.filter((sql) => /SELECT m\.name AS tbl,m\.sql,p\.name AS col/.test(sql))).toEqual([]);
+  expect(env.DB.statements.some((sql) => sql.includes("substr(m.sql,1,64) AS sql,p.name AS col"))).toBe(true);
+});

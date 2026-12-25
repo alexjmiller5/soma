@@ -26,6 +26,10 @@ export function continuityTriggers(table,columns){
 export const trustedContinuityTrigger=(trigger,columns)=>continuityTriggers(trigger.tbl_name,columns)
   .some(t=>t.name===trigger.name && normalized(t.sql)===normalized(trigger.sql));
 export const CONTINUITY_COLUMNS="SELECT m.name AS tbl,m.sql,p.name AS col FROM sqlite_master m JOIN pragma_table_xinfo(m.name) p WHERE m.type='table' AND m.name NOT GLOB '_*' ORDER BY m.name,p.cid";
+// For a read that is not a write guard: continuityTables looks only at how each
+// statement starts (SQLite stores it as "CREATE TABLE ..."), and the full DDL
+// once per column was about 1.5 MB on a 160-table estate, on every write.
+export const CONTINUITY_COLUMN_NAMES=CONTINUITY_COLUMNS.replace('m.sql,','substr(m.sql,1,64) AS sql,');
 export async function continuitySchemas(view){
   const {results}=await view.prepare(CONTINUITY_COLUMNS).all();
   return continuityTables(results);

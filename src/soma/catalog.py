@@ -1582,10 +1582,13 @@ def _rekey(conn, table: str, old_id: str, new_id: str, **changes) -> None:
     row = dict(conn.execute(f"SELECT * FROM {qi(table)} WHERE id = ?", (old_id,)).fetchone())
     row.update(changes, id=new_id, hub_at=None)
     row.pop("updated_at")  # fresh stamp: the copy must be newer than the push cursor
+    row["deleted_at"] = None
     cols = list(row)
+    # The target id may be a tombstone of an earlier rename (A->B->A): revive it in place.
     conn.execute(
         f"INSERT INTO {qi(table)} ({', '.join(qi(c) for c in cols)}) "
-        f"VALUES ({', '.join('?' for _ in cols)})",
+        f"VALUES ({', '.join('?' for _ in cols)}) ON CONFLICT(id) DO UPDATE SET "
+        + ", ".join(f"{qi(c)} = excluded.{qi(c)}" for c in cols if c != "id"),
         list(row.values()),
     )
     conn.execute(f"UPDATE {qi(table)} SET deleted_at = updated_at WHERE id = ?", (old_id,))

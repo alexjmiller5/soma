@@ -1,6 +1,6 @@
 // Original replica events keep their IDs. Value trails, not timestamp order,
 // decide whether those facts already explain the hub's cell transition.
-import { literal, qident, TABLE_INFO, validEditTimestamp } from './validate.js';
+import { literal, qident, SCHEMA, TABLE_INFO, validEditTimestamp } from './validate.js';
 import {timestampTrigger} from './scopes.js';
 import {subscriptionReads,trustedSubscriptionTrigger} from './subscription-triggers.js';
 import {continuityReads,hasContinuityGuards,trustedContinuityTrigger,storageChanged} from './governance-continuity.js';
@@ -67,8 +67,23 @@ function historySegments(events, transitions) {
 
 const HISTORY_EXISTS = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='history'";
 const EVIDENCE_EXISTS = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='_governance_history'";
-// The argument form examines one table; filtering the whole list by name cost about 25 ms on a large schema.
-const STRICT = "SELECT strict FROM pragma_table_list(?) WHERE schema='main'";
+// Is this CREATE TABLE statement STRICT? The option follows the column list,
+// so skip strings, quoted names and comments and look past the closing paren.
+// (pragma_table_list answers too, but compiles every view first: about 25 ms
+// on a large schema, twice with its guard.)
+export function strictTable(sql) {
+  let depth = 0, opened = false, tail = '';
+  for (let i = 0; i < sql.length; i++) {
+    const c = sql[i], close = {"'": "'", '"': '"', '`': '`', '[': ']'}[c];
+    if (close) { for (i++; i < sql.length && (sql[i] !== close || (close !== ']' && sql[i + 1] === close && ++i)); i++); continue; }
+    if (c === '-' && sql[i + 1] === '-') { while (i < sql.length && sql[i] !== '\n') i++; continue; }
+    if (c === '/' && sql[i + 1] === '*') { i = sql.indexOf('*/', i + 2); if (i < 0) break; i++; continue; }
+    if (c === '(') { depth++; opened = true; }
+    else if (c === ')') depth--;
+    else if (opened && depth === 0) tail += c;
+  }
+  return /\bSTRICT\b/i.test(tail);
+}
 export const STORED_EVENTS = 'SELECT * FROM history WHERE id IN (SELECT value FROM json_each(?))';
 const WRITE_TRIGGERS = "SELECT name,tbl_name,sql FROM sqlite_master WHERE type='trigger' AND tbl_name COLLATE NOCASE IN (?, 'history', 'provenance', '_change_events', '_change_subscriptions') ORDER BY name";
 // What historyPlan will read, as checkedReads.prefetch items (see pushSchemaReads).
@@ -79,8 +94,7 @@ export const historyRowReads = (table, names, ids, supplied) => {
   return [
     ...(names.has('history') ? [[TABLE_INFO, ['history'], false]] : []),
     ...(names.has('history') && events.length ? [[STORED_EVENTS, [JSON.stringify(events.map(e=>e.id))], false]] : []),
-    ...(events.length ? [[STRICT, [table], true]] : []),
-    ...(names.has('_governance_history') && names.has('_governance_layouts') ? [[WRITE_TRIGGERS, [table], false], ...continuityReads(table), ...subscriptionReads(names)] : []),
+        ...(names.has('_governance_history') && names.has('_governance_layouts') ? [[WRITE_TRIGGERS, [table], false], ...continuityReads(table), ...subscriptionReads(names)] : []),
   ];
 };
 
@@ -138,7 +152,7 @@ export async function historyPlan(view, db, table, rows, supplied = [], transiti
 // existing read guards and final receipt comparisons still protect the commit.
 async function storedTransitions(view, db, table, schema, rows, upsertSql) {
   // STRICT changes ANY affinity; the existing schema read guard protects this metadata.
-  const {strict} = await view.prepare(STRICT).bind(table).first();
+  const strict = strictTable((await view.prepare(SCHEMA).all()).results.find(object=>object.type==='table' && object.name===table).sql);
   const key = '_life_write_' + crypto.randomUUID().replaceAll('-', '');
   const copy = qident(key), changes = qident(key + '_changes');
   const cols = schema.map(c=>qident(c.name)).join(',');

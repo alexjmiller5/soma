@@ -19,6 +19,7 @@ import {intake,intakeCapability,intakeHealthy,intakeSubject} from './intake.js';
 import {rowsQuery} from './rows-query.js';
 import {restrictedTables,restrictedColumns,restrictedRead,withRestrictedViews,mentionsRestricted} from './restricted-tables.js';
 import {consumerConfig, catalogProjection} from './consumer-config.js';
+import {profileReferences} from './enrollment-profile.js';
 import { patchChecked } from "./patch.js";
 import { editAuditWriter } from "./edit-audit.js";
 import { PURGES, applyPurges, markersFor, purgeIndex, uncovered } from "./purge.js";
@@ -1346,6 +1347,13 @@ async function handle(request, env, ctx, url) {
     } catch {
       return reply({error: "online derivation unavailable"}, 503);
     }
+  }
+  if (url.pathname === '/v1/profiles/references' && request.method === 'GET') {
+    if (!tenant.scopes.includes('full') && !tenant.scopes.includes('admin')) return reply({error: 'insufficient scope'}, 403);
+    const table=url.searchParams.get('table'),column=url.searchParams.get('column');
+    if (!table || !column) return reply({error: 'table and column required'}, 400);
+    const profiles=await profileReferences(env,table,column);
+    return profiles ? reply({profiles}, 200) : reply({error: 'profiles unreadable'}, 503);
   }
   if (url.pathname === '/v1/consumer/config') return consumerConfig(request,tenant,env);
   if (url.pathname === '/v1/catalog/projection') return catalogProjection(request,tenant,restricted);

@@ -855,7 +855,10 @@ ends with the arrival stamp read, so the route reads it back only when a purge
 marker applied after the commit. The audit sends the catalog reads its last
 run needed with its schema reads and uses their answers only when this run's
 schema asks for exactly those statements. An edit-audit credential id never
-changes, so an isolate looks each one up once. The lists (`schemaReads`,
+changes, so an isolate looks each one up once. The audit reads column names
+through `CONTINUITY_COLUMN_NAMES` (the start of each statement, not the full
+DDL once per column), and history reads a table's STRICT option from its stored
+statement (`strictTable`): `pragma_table_list` compiles every view first. The lists (`schemaReads`,
 `rowReads`, `pushSchemaReads`, `pushRowReads`, `propertyReads`, `pairedReads`,
 `historySchemaReads`, `historyRowReads`, `continuityReads`,
 `subscriptionReads`, `dependencyReads`) share their SQL constants with the
