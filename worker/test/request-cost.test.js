@@ -375,6 +375,11 @@ test("a push names the attached history events the hub now holds", async () => {
   expect(out.rejected.map((r) => r.id)).toEqual(["b"]);
   expect(out.history_stored).toEqual(["e1"]);
   expect(env.DB.db.query("SELECT id FROM history WHERE id IN ('e1','e2')").all()).toEqual([{ id: "e1" }]);
+  // Text cells need no scratch copy to compare an event with the stored change: that was a write trip of its own.
+  env.DB.statements = [];
+  expect((await push([{ id: "a", name: "A3", updated_at: at(2) }], [event("e3", "a", "A2", "A3", at(2))])).history_stored).toEqual(["e3"]);
+  expect(env.DB.statements.filter((sql) => /_changes"? \(row_id/.test(sql))).toEqual([]);
+  expect(env.DB.db.query("SELECT origin, old, new FROM history WHERE row_id = 'a' AND new = 'A3'").all()).toEqual([{ origin: "replica", old: "A2", new: "A3" }]);
 });
 
 test("a warm write audits in one round trip and still reads the catalog's SQL", async () => {
@@ -560,4 +565,17 @@ test("read guards share statements: D1 spends milliseconds on each statement of 
   expect(Math.max(...bound)).toBeLessThanOrEqual(99);
   expect(Math.max(...bound)).toBeGreaterThan(50);
   await db.batch(packed);
+});
+
+test("a field merge reads its stored rows with the push's other reads, not on a trip of its own", async () => {
+  const { env, call } = await hub();
+  for (const [p, b] of reads) await call(p, b);
+  const push = async (body) => (await rawCall(env, "/v1/rows/push", { table: "people", columns: ["id", "name", "updated_at"], ...body })).json();
+  await push({ rows: [{ id: "a", name: "A", updated_at: "2026-01-01T00:00:01.000Z" }] });
+  await push({ rows: [{ id: "a", name: "A1", updated_at: "2026-01-01T00:00:02.000Z" }] });
+  env.DB.singles = [];
+  const out = await push({ rows: [{ id: "a", name: "B", updated_at: "2026-01-01T00:00:03.000Z" }],
+    edits: { a: { strict: true, updated_at: "2026-01-01T00:00:02.000Z", fields: { name: "A1" } } } });
+  expect(out).toMatchObject({ upserted: 1, rejected: [], merged: [{ id: "a", name: "B" }] });
+  expect(env.DB.singles.filter((sql) => /FROM "people"/.test(sql))).toEqual([]);
 });

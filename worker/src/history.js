@@ -1,6 +1,6 @@
 // Original replica events keep their IDs. Value trails, not timestamp order,
 // decide whether those facts already explain the hub's cell transition.
-import { literal, qident, SCHEMA, TABLE_INFO, validEditTimestamp } from './validate.js';
+import { literal, qident, SCHEMA, storedById, TABLE_INFO, validEditTimestamp } from './validate.js';
 import {timestampTrigger} from './scopes.js';
 import {subscriptionReads,trustedSubscriptionTrigger} from './subscription-triggers.js';
 import {continuityReads,hasContinuityGuards,trustedContinuityTrigger,storageChanged} from './governance-continuity.js';
@@ -124,8 +124,13 @@ export async function historyPlan(view, db, table, rows, supplied = [], transiti
     } else { unseen.push(e); stored.set(e.id,e); }
   }
   const summaries = [], matched = new Map();
-  const changes = unseen.length && transitions.length
-    ? await storedTransitions(view,db,table,schema,rows,upsertSql) : [];
+  let changes = [];
+  if (unseen.length && transitions.length) {
+    changes = predictedTransitions(schema,rows,await storedById(view,table,rows));
+    // STRICT changes ANY affinity; the existing schema read guard protects this metadata.
+    changes ??= await storedTransitions(db,table,schema,
+      strictTable((await view.prepare(SCHEMA).all()).results.find(object=>object.type==='table' && object.name===table).sql),rows,upsertSql);
+  }
   for (const change of changes) {
     const related = unseen.filter(e=>e.row_id===change.row_id && e.col===change.col);
     if (!related.length) continue;
@@ -146,13 +151,40 @@ export async function historyPlan(view, db, table, rows, supplied = [], transiti
   return {cols, unseen, summaries, exists, stamp:histCols.includes('hub_at'),evidence};
 }
 
+// The same transitions without the scratch copy (a write round trip of its own),
+// for the pushes whose outcome needs no SQLite: every written cell is a text
+// column holding text or NULL before and after. Text affinity (STRICT or not)
+// stores such a value as given, so OLD/NEW are the stored and pushed strings
+// and the upsert's revision test is a comparison of two well-formed stamps.
+// Anything else returns null and SQLite decides: another affinity, a non-string
+// value, text JSON cannot carry intact, a stored blob, two revisions of one row.
+// `stored` is validation's guarded read of these rows.
+const textColumn = type => /CHAR|CLOB|TEXT/i.test(type ?? '') && !/INT/i.test(type);
+const plainText = value => value === null || (typeof value === 'string' && !value.includes('\0') && value.isWellFormed());
+export function predictedTransitions(schema, rows, stored) {
+  if (new Set(rows.map(row=>row.id)).size !== rows.length) return null;
+  const tracked = schema.filter(c=>!['id','updated_at','hub_at'].includes(c.name));
+  const changes = [];
+  for (const row of rows) {
+    const before = stored.get(row.id);
+    if (!validEditTimestamp(row.updated_at)) return null;
+    if (!before) continue; // an insert updates nothing
+    if (before.updated_at !== null && !validEditTimestamp(before.updated_at)) return null;
+    if (!(row.updated_at > before.updated_at)) continue; // the upsert leaves the stored row (a NULL stamp too)
+    for (const c of tracked) {
+      if (!Object.hasOwn(row,c.name)) continue;
+      if (!textColumn(c.type) || !plainText(row[c.name]) || !plainText(before[c.name])) return null;
+      if (row[c.name] !== before[c.name]) changes.push({row_id:row.id,col:c.name,updated_at:row.updated_at,old:before[c.name],new:row[c.name]});
+    }
+  }
+  return changes;
+}
+
 // Let SQLite apply column affinity and render OLD/NEW, using the same upsert
 // as the real write. Copy stored cells directly: a JS round trip loses storage
 // types (and integer precision). Helpers are created/dropped in one batch;
 // existing read guards and final receipt comparisons still protect the commit.
-async function storedTransitions(view, db, table, schema, rows, upsertSql) {
-  // STRICT changes ANY affinity; the existing schema read guard protects this metadata.
-  const strict = strictTable((await view.prepare(SCHEMA).all()).results.find(object=>object.type==='table' && object.name===table).sql);
+export async function storedTransitions(db, table, schema, strict, rows, upsertSql) {
   const key = '_life_write_' + crypto.randomUUID().replaceAll('-', '');
   const copy = qident(key), changes = qident(key + '_changes');
   const cols = schema.map(c=>qident(c.name)).join(',');

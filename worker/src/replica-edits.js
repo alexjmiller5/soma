@@ -1,5 +1,5 @@
 import { asList, qident, same, validEditTimestamp } from '../../core/src/validate.ts';
-import { liveRef, propertiesFor } from './validate.js';
+import { liveRef, propertiesFor, storedById } from './validate.js';
 
 const managed = new Set(['id', 'created_at', 'updated_at', 'hub_at', 'deleted_at']);
 const cell = value => value === null || typeof value === 'string' ||
@@ -28,9 +28,8 @@ export function editBases(value, rows) {
 export async function reconcileEdits(view, table, rows, bases, history) {
   const ids = rows.filter(row => bases.has(row.id)).map(row => row.id);
   if (!ids.length) return {rows, rejected: [], issues: []};
-  const {results} = await view.prepare(`SELECT * FROM ${qident(table)}
-    WHERE id IN (SELECT value FROM json_each(?))`).bind(JSON.stringify(ids)).all();
-  const current = new Map(results.map(row => [row.id, row]));
+  // The stored rows exactly as validation reads them: one answered, guarded read for both.
+  const current = await storedById(view, table, rows);
   const properties = new Map((await propertiesFor(view, table)).map(property => [property.col, property]));
   const proposed = [], rejected = [], issues = [];
   async function alreadyReceived(row, col, value) {

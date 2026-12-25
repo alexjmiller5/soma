@@ -860,9 +860,13 @@ lookup and its governance authority are one AUTH_DB batch; a token's last-use
 stamp is written at most once a minute. `worker/test/request-cost.test.js`
 holds the per-route budgets (a warm read is three round trips plus the usage
 flush after the response); a cold download is dozens of these requests.
-A warm push waits on five round trips before its response: the token, the
-audit beside the known reads and the purge index, references and links, the
-history comparison (only with attached events), and the commit. On an isolate
+A warm push waits on four round trips before its response: the token, the
+audit beside the known reads and the purge index, references and links, and
+the commit. Attached history adds a fifth only when SQLite must decide the
+stored OLD/NEW cells (`storedTransitions`, a scratch copy): for text columns
+holding text or NULL, `predictedTransitions` derives them from validation's
+stored rows, and `test/history-transitions.test.js` holds the two equal.
+A field merge reads its stored rows through the same `storedById` read. On an isolate
 that has run setup, the dispatcher starts `pushAhead` before the audit
 answers: `pushReads` (`write.js`) sends the schema reads plus, for the table
 names this isolate last saw, the rows, catalog, rules, history, recording
