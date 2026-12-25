@@ -21,8 +21,13 @@ export class D1Shim {
       async run() { return { results: query().all(...args) }; },
     };
   }
-  // D1's batch: every statement in one transaction, in order.
-  async batch(stmts) {
+  // D1's batch: every statement in one transaction, in order. D1 runs one
+  // batch at a time, so batches sent together wait their turn here too.
+  batch(stmts) {
+    const run = () => this.transaction(stmts);
+    return (this.turn = (this.turn ?? Promise.resolve()).then(run, run));
+  }
+  async transaction(stmts) {
     this.db.exec("BEGIN");
     try {
       const out = [];

@@ -262,6 +262,30 @@ const TOKEN_ROUTES = {
   },
 };
 
+// The same sparse payload must reach validation and SQL: unlisted keys are
+// not writes, and an omitted listed key is not an explicit NULL.
+function pushInput(body) {
+  const table = ident(body.table); // before any SQL is built from it
+  const columns = body.columns.map(ident);
+  const incoming = (body.rows ?? []).map((row) => Object.fromEntries(
+    columns.filter((col) => Object.hasOwn(row, col)).map((col) => [col, row[col]])
+  ));
+  return { table, columns, incoming };
+}
+// Two independent reads, in flight together: the purge index and the push's known reads.
+function pushKnown(db, table, incoming, history) {
+  const timely = incoming.filter(row => validEditTimestamp(row.updated_at));
+  return Promise.all([purgeIndex(db), timely.length ? pushReads(db, table, timely, history ?? []) : null]);
+}
+// Started before the audit answers. A body the route will refuse reads nothing
+// here, and a failed read is simply taken again by the route.
+function pushAhead(body, db) {
+  try {
+    const { table, incoming } = pushInput(body);
+    return pushKnown(db, table, incoming, body.history).catch(() => null);
+  } catch { return null; }
+}
+
 // Background derivation reports nothing to a caller, so its per-row failures
 // and any thrown error are the only trace it leaves. Structured, one line.
 const logDerive = (p) =>
@@ -311,12 +335,13 @@ async function ready(db) {
   if (prepared.has(db)) {
     let state = null;
     try { state = await audit(db); } catch (e) { if (!(e instanceof ScopeDenied)) throw e; }
-    if (state && state.objects === prepared.get(db)) return;
+    if (state && state.objects === prepared.get(db)) return false;
     reason = state ? "schema changed" : "audit failed";
   }
   console.log(JSON.stringify({ governance_setup: reason }));
   await ensureReady(db);
   prepared.set(db, (await audit(db)).objects);
+  return true; // setup ran: reads taken before it may predate its DDL
 }
 
 // A replica read re-audits only when the schema stamp moved since this
@@ -365,35 +390,33 @@ async function arrivalColumns(db, tables) {
 const indexed = new WeakSet();
 async function ensureHubAtIndexes(db) {
   if (indexed.has(db)) return;
+  // With the tables, the indexes the database already has: every isolate asked
+  // for all of them again, a batch of hundreds of statements on its first read.
   const { results } = await db
-    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND name NOT LIKE '\\_%' ESCAPE '\\'")
+    .prepare("SELECT name, type FROM sqlite_master WHERE type = 'index' OR (type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND name NOT LIKE '\\_%' ESCAPE '\\')")
     .all();
-  const names = (results ?? []).map((r) => r.name);
+  const names = (results ?? []).filter((r) => r.type === "table").map((r) => r.name);
+  const have = new Set((results ?? []).filter((r) => r.type === "index").map((r) => r.name));
+  const index = (name, on) => have.has(name) ? [] : [db.prepare(`CREATE INDEX IF NOT EXISTS ${qident(name)} ON ${on}`)];
   // Batched: a fresh isolate runs this before its first cursor or pull, and
   // one round trip per table made that first request take ten seconds.
   if (names.length) {
     const infos = await db.batch(names.map((n) => db.prepare(`PRAGMA table_info(${qident(n)})`)));
     const stamped = names.filter((_, i) => (infos[i].results ?? []).some((c) => c.name === "hub_at"));
-    const statements = stamped.map((n) =>
-      db.prepare(`CREATE INDEX IF NOT EXISTS ${qident(`${n}_hub_at`)} ON ${qident(n)} (hub_at)`),
-    );
+    const statements = stamped.flatMap((n) => index(`${n}_hub_at`, `${qident(n)} (hub_at)`));
     // Newest-first windows (`/v1/rows/query` order created_at desc) seek this
     // instead of sorting the whole table; the expression matches its null-last order.
     names.forEach((n, i) => {
       if ((infos[i].results ?? []).some((c) => c.name === "created_at"))
-        statements.push(db.prepare(`CREATE INDEX IF NOT EXISTS ${qident(`${n}_created_at`)} ON ${qident(n)} (created_at IS NULL, created_at DESC)`));
+        statements.push(...index(`${n}_created_at`, `${qident(n)} (created_at IS NULL, created_at DESC)`));
     });
     const provenance = names.indexOf("provenance");
     if (provenance >= 0) {
       const cols = new Set((infos[provenance].results ?? []).map(c => c.name));
       if (["id", "to_kind", "rel"].every(c => cols.has(c))) {
-        statements.push(db.prepare("CREATE INDEX IF NOT EXISTS provenance_slice_id ON provenance(to_kind,rel,id)"));
-        if (["to_ref", "asserted_by"].every(c => cols.has(c))) statements.push(
-          db.prepare("CREATE INDEX IF NOT EXISTS provenance_target_id ON provenance(to_kind,to_ref,rel,asserted_by,id)"),
-        );
-        if (cols.has("hub_at")) statements.push(
-          db.prepare("CREATE INDEX IF NOT EXISTS provenance_slice_hub_at ON provenance(to_kind,rel,hub_at)"),
-        );
+        statements.push(...index("provenance_slice_id", "provenance(to_kind,rel,id)"));
+        if (["to_ref", "asserted_by"].every(c => cols.has(c))) statements.push(...index("provenance_target_id", "provenance(to_kind,to_ref,rel,asserted_by,id)"));
+        if (cols.has("hub_at")) statements.push(...index("provenance_slice_hub_at", "provenance(to_kind,rel,hub_at)"));
       }
     }
     if (statements.length) await db.batch(statements);
@@ -686,21 +709,12 @@ const ROUTES = {
     return pullPage(body, results ?? [], includeId);
   },
 
-  "/v1/rows/push": async (body, db, env, ctx, policy, tenant) => {
-    const table = ident(body.table); // before any SQL is built from it
-    const columns = body.columns.map(ident);
-    // The same sparse payload must reach validation and SQL: unlisted keys
-    // are not writes, and an omitted listed key is not an explicit NULL.
-    const incoming = (body.rows ?? []).map((row) => Object.fromEntries(
-      columns.filter((col) => Object.hasOwn(row, col)).map((col) => [col, row[col]])
-    ));
+  "/v1/rows/push": async (body, db, env, ctx, policy, tenant, _restricted, _policyReads, ahead = null) => {
+    const { table, columns, incoming } = pushInput(body);
     const bases = editBases(body.edits, incoming);
     if (!bases || (bases.size && (policy || /^(?:_|catalog_|history$|provenance$|purges$)/i.test(table))))
       return json({error: "invalid replica edit bases"}, 400);
-    // Two independent reads, in flight together.
-    const timely = incoming.filter(row => validEditTimestamp(row.updated_at));
-    const [purged, reads] = policy ? [new Map(), null]
-      : await Promise.all([purgeIndex(db), timely.length ? pushReads(db, table, timely, body.history ?? []) : null]);
+    const [purged, reads] = policy ? [new Map(), null] : (await ahead) ?? await pushKnown(db, table, incoming, body.history);
     const rows = uncovered(purged, table, incoming);
     const stamping = await hasHubAt(db, table);
     const ordinary=table!==PURGES && !/^(?:_|catalog_|history$|provenance$)/i.test(table);
@@ -1501,10 +1515,13 @@ async function handle(request, env, ctx, url) {
     }
     // Replica reads (each page of a cold download is one) skip the write path's
     // governance setup and the audit while the schema is unchanged.
-    await (REPLICA_READS.has(url.pathname) ? readReady(tenant.db) : ready(tenant.db));
     const body=direct ? directBody : await request.json();
     assertGenericBody(body);
-    const out = await ROUTES[url.pathname](body, tenant.db, env, ctx, null, tenant, restricted, policyView.reads);
+    // A push's known reads need nothing from the audit: on an isolate that is
+    // set up they are in flight while it runs, and dropped unless it passes.
+    const ahead = url.pathname === "/v1/rows/push" && prepared.has(tenant.db) ? pushAhead(body, tenant.db) : null;
+    const setup = await (REPLICA_READS.has(url.pathname) ? readReady(tenant.db) : ready(tenant.db));
+    const out = await ROUTES[url.pathname](body, tenant.db, env, ctx, null, tenant, restricted, policyView.reads, setup ? null : ahead);
     return out instanceof Response ? out : json(out);
   } catch (e) {
     if (e instanceof ScopeDenied) return json({error:"insufficient scope"},403);

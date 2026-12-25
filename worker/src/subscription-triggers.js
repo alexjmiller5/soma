@@ -63,11 +63,21 @@ export function subscriptionTriggers(id, sources) {
   }));
 }
 
+const RECORDING = /^_change_([0-9a-f]{32})_\d+_(insert|update|delete)$/;
+const SUBSCRIPTIONS = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='_change_subscriptions'";
+const SUBSCRIPTION = "SELECT id,trigger_sources_json FROM _change_subscriptions WHERE replace(id,'-','')=?";
+// What trustedSubscriptionTrigger reads for the recording triggers among these
+// schema object names, as checkedReads.prefetch items.
+export const subscriptionReads = (names) => {
+  const ids = new Set([...names].map((name) => RECORDING.exec(name)?.[1]).filter(Boolean));
+  return ids.size && names.has('_change_subscriptions') ? [[SUBSCRIPTIONS, [], true], ...[...ids].map((id) => [SUBSCRIPTION, [id], true])] : [];
+};
+
 export async function trustedSubscriptionTrigger(db, trigger) {
-  const match = /^_change_([0-9a-f]{32})_\d+_(insert|update|delete)$/.exec(trigger.name);
+  const match = RECORDING.exec(trigger.name);
   if (!match) return false;
-  if (!await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='_change_subscriptions'").first()) return false;
-  const row = await db.prepare("SELECT id,trigger_sources_json FROM _change_subscriptions WHERE replace(id,'-','')=?").bind(match[1]).first();
+  if (!await db.prepare(SUBSCRIPTIONS).first()) return false;
+  const row = await db.prepare(SUBSCRIPTION).bind(match[1]).first();
   if (!row) return false;
   const expected=subscriptionTriggers(row.id,JSON.parse(row.trigger_sources_json)).find(t=>t.name===trigger.name);
   return expected?.table===trigger.tbl_name && expected.sql===trigger.sql;

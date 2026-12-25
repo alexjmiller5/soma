@@ -2,7 +2,7 @@
 // decide whether those facts already explain the hub's cell transition.
 import { literal, qident, TABLE_INFO, validEditTimestamp } from './validate.js';
 import {timestampTrigger} from './scopes.js';
-import {trustedSubscriptionTrigger} from './subscription-triggers.js';
+import {subscriptionReads,trustedSubscriptionTrigger} from './subscription-triggers.js';
 import {continuityReads,hasContinuityGuards,trustedContinuityTrigger,storageChanged} from './governance-continuity.js';
 import {trustedEvidenceTrigger} from './governance-evidence.js';
 import { EVIDENCE_TRIGGERS, evidenceHistorySql } from './governance-evidence.js';
@@ -79,7 +79,7 @@ export const historyRowReads = (table, names, ids, supplied) => {
     ...(names.has('history') ? [[TABLE_INFO, ['history'], false]] : []),
     ...(names.has('history') && events.length ? [[STORED_EVENTS, [JSON.stringify(events.map(e=>e.id))], false]] : []),
     ...(events.length ? [[STRICT, [table], true]] : []),
-    ...(names.has('_governance_history') && names.has('_governance_layouts') ? [[WRITE_TRIGGERS, [table], false], ...continuityReads(table)] : []),
+    ...(names.has('_governance_history') && names.has('_governance_layouts') ? [[WRITE_TRIGGERS, [table], false], ...continuityReads(table), ...subscriptionReads(names)] : []),
   ];
 };
 

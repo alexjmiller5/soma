@@ -837,32 +837,45 @@ lookup and its governance authority are one AUTH_DB batch; a token's last-use
 stamp is written at most once a minute. `worker/test/request-cost.test.js`
 holds the per-route budgets (a warm read is three round trips plus the usage
 flush after the response); a cold download is dozens of these requests.
-A warm push waits on six round trips before its response: the token, the
-audit, the known reads (beside the purge index), references and links, the
-history comparison, and the commit. `pushReads` (`write.js`) starts the known
-reads while the route reads the purge index: the schema reads plus, for the
-table names this isolate last saw, the rows, catalog, rules, history and the
-catalogs of the table's mirrored partners, in one `checkedReads.prefetch`
-batch; an isolate that has not pushed yet takes the usual two batches. Only
-the first attempt of a push relies on reads taken ahead, since isolation
-commits rows between attempts. `claimPaired` reads the schema, stored rows and
-attached events exactly as the push already asked for them, and its one batch
-for linked ids also carries the reference targets and option lists
-`validatePush` reads next (`dependencyReads`). The commit batch ends with the
-arrival stamp read, so the route reads it back only when a purge marker
-applied after the commit. The audit sends the catalog reads its last run
-needed with its schema reads and uses their answers only when this run's
-schema asks for exactly those statements. The lists (`schemaReads`,
+A warm push waits on five round trips before its response: the token, the
+audit beside the known reads and the purge index, references and links, the
+history comparison (only with attached events), and the commit. On an isolate
+that has run setup, the dispatcher starts `pushAhead` before the audit
+answers: `pushReads` (`write.js`) sends the schema reads plus, for the table
+names this isolate last saw, the rows, catalog, rules, history, recording
+subscriptions and the catalogs of the table's mirrored partners, in one
+`checkedReads.prefetch` batch; an isolate that has not pushed yet takes the
+usual two batches. Those reads are dropped when the audit fails or setup ran
+(its DDL may postdate them), and only the first attempt of a push relies on
+them, since isolation commits rows between attempts. `claimPaired` reads the
+schema, stored rows and attached events exactly as the push already asked for
+them, and its one batch for linked ids also carries the reference targets and
+option lists `validatePush` reads next (`dependencyReads`). The commit batch
+ends with the arrival stamp read, so the route reads it back only when a purge
+marker applied after the commit. The audit sends the catalog reads its last
+run needed with its schema reads and uses their answers only when this run's
+schema asks for exactly those statements. An edit-audit credential id never
+changes, so an isolate looks each one up once. The lists (`schemaReads`,
 `rowReads`, `pushSchemaReads`, `pushRowReads`, `propertyReads`, `pairedReads`,
-`historySchemaReads`, `historyRowReads`, `continuityReads`, `dependencyReads`)
-share their SQL constants with the code that reads: a read missing from a list
-still works and costs its own round trip, which the budget test catches. Table
-columns are the guarded `TABLE_INFO` read, shared by validation, history and
-the commit plan.
+`historySchemaReads`, `historyRowReads`, `continuityReads`,
+`subscriptionReads`, `dependencyReads`) share their SQL constants with the
+code that reads: a read missing from a list still works and costs its own
+round trip, which the budget test catches. Table columns are the guarded
+`TABLE_INFO` read, shared by validation, history and the commit plan.
+
+A request with `X-Timing: 1` from a full or admin credential gets a
+`Server-Timing` header: `total`, `d1` (sum and count of round trips), then one
+entry per trip in order, `t<n>;dur=<ms>;desc="<DB|AUTH_DB> x<statements>
+@<start ms> <execution ms>:<SQL start>/..."`. Execution time is what D1
+reports per statement; the rest of a trip is transport and commit. Measure
+with it before optimizing: a single read is about 30 ms, and a push's
+committing batch is the largest part of the request (its read guards, helper
+triggers and the durable write).
 
 **The hub owns a `hub_at` index per user table** (`<table>_hub_at`, unlogged
 like the engine indexes, ensured once per isolate on cursor/pull and again
-after schema replay). D1 bills rows READ, and every sync round runs
+after schema replay). A new isolate reads the index names with the table
+names and creates only the missing ones. D1 bills rows READ, and every sync round runs
 `max(hub_at)` plus a pull on every table: unindexed, that is two full scans of
 the whole database per poll (a 416k-row provenance table every 30s cost ~$20 in
 overage in one billing period). The incremental paginated pull must range-scan

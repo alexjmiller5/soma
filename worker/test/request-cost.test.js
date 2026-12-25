@@ -9,7 +9,6 @@ import { ChangeSignal } from "../src/changes.js";
 // each time: a cold download is hundreds of them. A batch is one round trip.
 class Counting extends D1Shim {
   calls = 0;
-  batching = false;
   statements = []; // every statement's SQL, batched or not
   singles = []; // the ones that travelled alone
   prepare(sql) {
@@ -17,14 +16,15 @@ class Counting extends D1Shim {
     for (const name of ["all", "run", "first", "raw"]) {
       const inner = stmt[name].bind(stmt);
       // Statements inside a batch travel in the batch's one round trip.
-      stmt[name] = async (...args) => { if (!this.batching) { this.calls++; this.singles.push(sql); } this.statements.push(sql); return inner(...args); };
+      stmt[name] = async (...args) => { if (!stmt.batched) { this.calls++; this.singles.push(sql); } this.statements.push(sql); return inner(...args); };
     }
     return stmt;
   }
   async batch(stmts) {
     this.calls++;
-    this.batching = true;
-    try { return await super.batch(stmts); } finally { this.batching = false; }
+    // Marked per statement: a read sent beside a batch still travels alone.
+    for (const stmt of stmts) stmt.batched = true;
+    return super.batch(stmts);
   }
 }
 
@@ -445,4 +445,45 @@ test("X-Timing asks for a Server-Timing header with one entry per D1 round trip"
   // Never without a valid token.
   const anonymous = await worker.fetch(new Request("https://hub.test/v1/cursor", { method: "POST", headers: { "X-Timing": "1" }, body: "{}" }), env, { waitUntil() {} });
   expect(anonymous.headers.get("Server-Timing")).toBeNull();
+});
+
+test("a new isolate creates only the arrival indexes the database lacks", async () => {
+  const { env, call } = await hub();
+  for (const [p, b] of reads) await call(p, b);
+  expect(env.DB.db.query("SELECT name FROM sqlite_master WHERE name = 'people_hub_at'").all().length).toBe(1);
+  newIsolate(env);
+  await call("/v1/cursor", { tables: ["people"] });
+  expect(env.DB.statements.filter((sql) => /^CREATE INDEX/.test(sql))).toEqual([]);
+  // A table that arrived since still gets its index from the next new isolate.
+  env.DB.db.exec("CREATE TABLE notes (id TEXT PRIMARY KEY, updated_at TEXT, deleted_at TEXT, hub_at TEXT)");
+  newIsolate(env);
+  await call("/v1/cursor", { tables: ["people"] });
+  expect(env.DB.statements.filter((sql) => /^CREATE INDEX/.test(sql))).toEqual(['CREATE INDEX IF NOT EXISTS "notes_hub_at" ON "notes" (hub_at)']);
+});
+
+test("a push's subscription trigger checks travel with its other reads, and the audit overlaps them", async () => {
+  const { env, call } = await hub();
+  for (const [p, b] of reads) await call(p, b);
+  const push = (name, at) => call("/v1/rows/push", { table: "people", columns: ["id", "name", "updated_at"], rows: [{ id: "a", name, updated_at: at }] });
+  await push("A", "2026-01-01T00:00:00.000Z");
+  env.DB.db.exec("CREATE TABLE catalog_tables (id TEXT PRIMARY KEY, kind TEXT, deleted_at TEXT); INSERT INTO catalog_tables VALUES ('people', 'table', NULL)");
+  const created = await worker.fetch(new Request("https://hub.test/v1/subscriptions", {
+    method: "POST", headers: { Authorization: "Bearer root" },
+    body: JSON.stringify({ label: "Cost", start: "now", sources: [{ table: "people", columns: ["name"] }] }),
+  }), env, { waitUntil() {} });
+  expect(created.status).toBe(201);
+  await push("A2", "2026-01-01T00:00:01.000Z");
+  await push("A3", "2026-01-01T00:00:02.000Z");
+  env.DB.singles = [];
+  const order = [], batch = env.DB.batch.bind(env.DB);
+  env.DB.batch = async (stmts) => { const sqls = stmts.map((s) => s.sql); order.push(["start", sqls]); const out = await batch(stmts); order.push(["end", sqls]); return out; };
+  await push("B", "2026-01-01T00:00:03.000Z");
+  expect(env.DB.db.query("SELECT name FROM people WHERE id = 'a'").get().name).toBe("B");
+  expect(env.DB.db.query("SELECT count(*) AS n FROM _change_events").get().n).toBeGreaterThan(0);
+  // Only the purge index travels alone on the response path (the derivation's two follow it).
+  expect(env.DB.singles.filter((sql) => /_change_subscriptions/.test(sql))).toEqual([]);
+  // The known reads are in flight before the audit has answered.
+  const at = (kind, test) => order.findIndex(([k, sqls]) => k === kind && sqls.some(test));
+  expect(at("start", (sql) => sql.startsWith("SELECT name, sql, type FROM sqlite_master"))).toBeLessThan(at("end", (sql) => sql === AUDIT));
+  expect(at("start", (sql) => sql.startsWith("SELECT name, sql, type FROM sqlite_master"))).toBeGreaterThan(-1);
 });
