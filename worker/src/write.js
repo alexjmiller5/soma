@@ -113,8 +113,11 @@ export function readGuards(db, reads) {
       // column collation. Matching only DISTINCT rows can miss duplicate drift.
       const a=`SELECT ${keys},count(*) FROM ${actualName} GROUP BY ${keys}`;
       const e=`SELECT ${keys},count(*) FROM ${expectedName} GROUP BY ${keys}`;
-      return `WITH ${actualName} AS (${actual}),${expectedName} AS (${expected})
-        SELECT NOT EXISTS (${a} EXCEPT ${e}) AND NOT EXISTS (${e} EXCEPT ${a})`;
+      // One direction and the total: every actual group is expected with its count, and
+      // equal totals leave no room for an expected group the result lacks. Half the
+      // sorting of comparing both ways, on reads as large as the whole schema.
+      return `WITH ${actualName} AS MATERIALIZED (${actual}),${expectedName} AS (${expected})
+        SELECT (SELECT count(*) FROM ${actualName})=${rows.length} AND NOT EXISTS (${a} EXCEPT ${e})`;
     };
     const numbers=[...new Set(rows.flatMap(row=>Object.values(row).filter(v=>typeof v==='number' && !Number.isSafeInteger(v))))];
     if(numbers.length+args.length+1<=99){

@@ -516,7 +516,8 @@ reads never provision either store or rewrite saved definitions.
   because D1 spends milliseconds on every statement of a batch. SQLite counts
   every subquery of a statement against its nesting limit, so a snapshot past
   one JSON chunk or bound natively keeps its own statement. Read guards retain whole-result
-  multiplicity and binary comparison; oversized encoded rows or exhausted JSON
+  multiplicity and binary comparison (the result's row count plus every actual
+  group found among the expected ones, which is equality at half the sorting); oversized encoded rows or exhausted JSON
   binding capacity use native cells and global counts within 99 parameters.
   A native row wider than the remaining bindings fails with the write budget.
   Large stored approval text and non-integral/unsafe numeric values stay native;
@@ -882,7 +883,12 @@ ends with the arrival stamp read, so the route reads it back only when a purge
 marker applied after the commit. The audit sends the catalog reads its last
 run needed with its schema reads and uses their answers only when this run's
 schema asks for exactly those statements. An edit-audit credential id never
-changes, so an isolate looks each one up once. The audit reads column names
+changes, so an isolate looks each one up once. The audit's object-by-object check
+is a pure function of the schema it read, so an isolate repeats it only when that
+read differs from its last passing one (`lastChecked`); the read itself and the
+catalog contents check run every time. Workers freeze the clock while code
+runs, so CPU like this never shows in `Server-Timing`: compare the client's
+wall time with `total`, and profile with `bun` against a copy of the schema. The audit reads column names
 through `CONTINUITY_COLUMN_NAMES` (the start of each statement, not the full
 DDL once per column), and history reads a table's STRICT option from its stored
 statement (`strictTable`): `pragma_table_list` compiles every view first. The lists (`schemaReads`,

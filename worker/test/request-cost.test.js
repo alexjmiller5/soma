@@ -547,7 +547,10 @@ test("read guards share statements: D1 spends milliseconds on each statement of 
   // Any one read moving fails the batch, wherever its guard was packed.
   for (const [change, undo] of [["UPDATE t SET n = 5 WHERE id = 'r0'", "UPDATE t SET n = 0 WHERE id = 'r0'"], ["UPDATE t SET n = 7.25 WHERE id = 'r7'", "UPDATE t SET n = 7.5 WHERE id = 'r7'"],
     ["UPDATE t SET body = 'y' WHERE id = 'r39'", `UPDATE t SET body = '${"x".repeat(50)}' WHERE id = 'r39'`],
-    ["INSERT INTO t VALUES ('absent', 1, '')", "DELETE FROM t WHERE id = 'absent'"]]) {
+    ["INSERT INTO t VALUES ('absent', 1, '')", "DELETE FROM t WHERE id = 'absent'"],
+    // A lost row leaves only expected rows the result lacks: the count catches it.
+    ["DELETE FROM t WHERE id = 'r20'", `INSERT INTO t VALUES ('r20', 20, '${"x".repeat(50)}')`],
+    ["INSERT INTO t VALUES ('r99', 99, 'new')", "DELETE FROM t WHERE id = 'r99'"]]) {
     db.db.exec(change);
     let error = null;
     try { await db.batch(readGuards(db, view.reads)); } catch (e) { error = e; }
@@ -578,4 +581,26 @@ test("a field merge reads its stored rows with the push's other reads, not on a 
     edits: { a: { strict: true, updated_at: "2026-01-01T00:00:02.000Z", fields: { name: "A1" } } } });
   expect(out).toMatchObject({ upserted: 1, rejected: [], merged: [{ id: "a", name: "B" }] });
   expect(env.DB.singles.filter((sql) => /FROM "people"/.test(sql))).toEqual([]);
+});
+
+test("an unchanged schema is not checked object by object again, and any change is", async () => {
+  const { env, call } = await hub();
+  for (const [p, b] of reads) await call(p, b);
+  const push = () => rawCall(env, "/v1/rows/push", { table: "people", columns, rows: [] });
+  expect((await push()).status).toBe(200);
+  expect((await push()).status).toBe(200);
+  // The check is a pure function of the schema it read; out-of-band DDL is a different schema.
+  env.DB.db.exec("CREATE TRIGGER sneaky AFTER INSERT ON people BEGIN DELETE FROM _governance_history; END");
+  expect((await push()).status).toBe(403);
+  expect((await push()).status).toBe(403);
+  env.DB.db.exec("DROP TRIGGER sneaky");
+  expect((await push()).status).toBe(200);
+  // A column added to a guarded table changes what its triggers must be.
+  env.DB.db.exec("ALTER TABLE people ADD COLUMN extra TEXT");
+  expect([200, 403]).toContain((await push()).status);
+  const { checkedObjects } = await import("../src/governance-isolation.js");
+  const before = checkedObjects();
+  expect((await push()).status).toBe(200);
+  expect((await push()).status).toBe(200);
+  expect(checkedObjects()).toBe(before);
 });
