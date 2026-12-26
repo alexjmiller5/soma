@@ -30,6 +30,8 @@ CATALOG_TABLES = {
         "deprecated:integer",
         # a link table (kind link): JSON pair of its two `ref` end columns
         "ends:text",
+        # a view whose rows share this table's ids: clients show its columns beside them
+        "extends:text",
     ],
     "catalog_properties": [
         "tbl:text",
@@ -605,6 +607,21 @@ def link_table(path: Path, table: str, a: str = "", b: str = "", on: bool = True
         f"AND r.{qi(a)} = c.{qi(a)} AND r.{qi(b)} = c.{qi(b)})",
     )
     return set_table(path, table, kind="link", ends=json.dumps([a, b]))
+
+
+def extend_table(path: Path, view: str, table: str = "", on: bool = True) -> dict:
+    """Mark `view` as extending `table`: one view row per table row, joined by `id`, so
+    clients show the view's cataloged columns beside the table's own."""
+    if not on:
+        return set_table(path, view, extends=None)
+    with _pkg().connect(path) as conn:
+        if not _is_view(conn, view):
+            raise ValueError(f"{view} is not a view")
+        if not _table_exists(conn, table):
+            raise ValueError(f"no table {table!r}")
+        if "id" not in {r["name"] for r in conn.execute(f"PRAGMA table_info({qi(view)})")}:
+            raise ValueError(f"{view} has no id column to join {table} rows by")
+    return set_table(path, view, extends=table)
 
 
 def set_table(path: Path, table_id: str, **fields) -> dict:

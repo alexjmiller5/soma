@@ -2309,6 +2309,12 @@ def main(argv: list[str] | None = None) -> int:
     t_link.add_argument("name")
     t_link.add_argument("ends", nargs="*", metavar="END")
     t_link.add_argument("--off", action="store_true", help="make it a plain table again")
+    t_extend = t_sub.add_parser(
+        "extend", help="show a view's columns beside the rows of the table it shares ids with"
+    )
+    t_extend.add_argument("name", help="the view")
+    t_extend.add_argument("table", nargs="?", default="")
+    t_extend.add_argument("--off", action="store_true", help="stop extending")
     t_set = t_sub.add_parser("set", help="describe a table in the catalog")
     t_set.add_argument("name")
     for f in (
@@ -2635,6 +2641,14 @@ def _dispatch(args: argparse.Namespace, path: Path) -> int:
             print(
                 json.dumps(
                     catalog.link_table(path, args.name, *args.ends, on=not args.off), indent=2
+                )
+            )
+        elif args.table_command == "extend":
+            if not args.off and not args.table:
+                raise ValueError("name the table the view extends, or pass --off")
+            print(
+                json.dumps(
+                    catalog.extend_table(path, args.name, args.table, on=not args.off), indent=2
                 )
             )
         elif args.table_command in ("delete", "restore"):

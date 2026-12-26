@@ -4,8 +4,17 @@ import { qident, type Property } from './validate.ts';
 // of this same record can contribute a transition.
 export function historySource(table:string, props:Map<string,Property>, used: Set<string> | undefined, bind:(value:string)=>string) {
   const expressions:string[]=[];
+  // A column lent by a view that extends this table (readCatalog): one join per view, by id.
+  const lenders=new Map<string,string>();
   for (const p of props.values()) {
-    if ((used && !used.has(p.col)) || p.deprecated || !p.derived_by?.startsWith('history:')) continue;
+    if ((used && !used.has(p.col)) || p.deprecated) continue;
+    if (p.derived_by?.startsWith('view:')) {
+      const view=p.derived_by.slice(5);
+      if (!lenders.has(view)) lenders.set(view,qident(`_lender_${lenders.size}`));
+      expressions.push(`${lenders.get(view)}.${qident(p.col)} AS ${qident(p.col)}`);
+      continue;
+    }
+    if (!p.derived_by?.startsWith('history:')) continue;
     const match=/^history:(?:cached:)?(entered|left):(.+)$/.exec(p.derived_by);
     const source=p.inputs?.[0];
     const input=source && props.get(source);
@@ -31,5 +40,6 @@ export function historySource(table:string, props:Map<string,Property>, used: Se
       : `${inside('h.old')} AND h.new IS NOT NULL AND NOT ${inside('h.new')}`;
     expressions.push(`CASE WHEN ${active} THEN (SELECT MAX(h.created_at) FROM ${events} h WHERE ${scope} AND ${change}) END AS ${qident(p.col)}`);
   }
-  return expressions.length ? `(SELECT base.*, ${expressions.join(', ')} FROM main.${qident(table)} AS base)` : qident(table);
+  const joins=[...lenders].map(([view,alias])=>` LEFT JOIN main.${qident(view)} AS ${alias} ON ${alias}."id"=base."id"`).join('');
+  return expressions.length ? `(SELECT base.*, ${expressions.join(', ')} FROM main.${qident(table)} AS base${joins})` : qident(table);
 }

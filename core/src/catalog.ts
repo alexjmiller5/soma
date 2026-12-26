@@ -29,6 +29,24 @@ export async function readCatalog(db: SqlDriver, tables?: readonly string[]): Pr
         derived_by:`history:cached:${d.transition}:${d.match_values}`}));
     }
   }
+  // A cataloged view marked as extending a table lends it the view's own columns, joined by
+  // id at read time (historySource). The table's stored and cataloged columns win a name clash.
+  if(existing.has('catalog_tables') && (await db.all("SELECT 1 FROM pragma_table_info('catalog_tables') WHERE name='extends'")).length){
+    const names=async(table:string)=>new Set((await db.all(`PRAGMA main.table_info(${qident(table)})`)).map(c=>c.name));
+    const views=new Set((await db.all("SELECT name FROM sqlite_master WHERE type='view'")).map(r=>r.name));
+    const lenders=await db.all(`SELECT * FROM catalog_tables WHERE deleted_at IS NULL AND extends IS NOT NULL${scope.length?' AND extends IN (SELECT value FROM json_each(?))':''} ORDER BY id`,scope);
+    for(const lender of lenders){
+      const view=String(lender.id), table=String(lender.extends);
+      if(lender.deprecated || !views.has(view) || !existing.has(table))continue;
+      const taken=await names(table), offered=await names(view);
+      if(!offered.has('id'))continue;
+      const own=(await db.all('SELECT * FROM catalog_properties WHERE deleted_at IS NULL AND tbl=? ORDER BY id',[view])).map(decodeProperty);
+      for(const p of own){
+        if(p.deprecated || !offered.has(p.col) || taken.has(p.col) || properties.some(q=>q.tbl===table && q.col===p.col))continue;
+        properties.push({...p,id:`${table}.${p.col}`,tbl:table,immutable:1,derived_by:`view:${view}`});
+      }
+    }
+  }
   return {tables:await read('catalog_tables','id'), properties, rules:await read('catalog_rules','tbl')};
 }
 

@@ -1817,6 +1817,17 @@ column.
   referenced id. Narrow tokens (`inspectTable`) deny a write that carries a
   column whose target is not an ordinary table.
 
+## Views that extend a table
+
+`soma table extend <view> <table>` sets `catalog_tables.extends` on a cataloged
+SQL view whose rows share the table's ids (`--off` clears it). Core's
+`readCatalog` then lends the table each of the view's cataloged columns the
+table does not already hold: a property with `derived_by` = `view:<view>` and
+`immutable`, never a stored `catalog_properties` row. The view compiler joins
+the view by `id` only when a lent column is read, filtered or sorted
+(`historySource`). The view must return at most one row per id. The write path
+reads stored properties only, so a lent column is never writable.
+
 ## Link tables
 
 A link table is a relation that carries its own data (a role, an amount, a

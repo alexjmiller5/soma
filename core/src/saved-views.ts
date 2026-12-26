@@ -103,6 +103,7 @@ async function availableColumns(db: SqlDriver, catalog: Catalog, table: string):
   const columns = new Set((await db.all(`PRAGMA main.table_info(${qident(table)})`)).map(c => c.name));
   for (const p of catalog.properties) {
     if (p.tbl===table && p.derived_by?.startsWith('history:cached:') && p.inputs?.length===1 && columns.has(p.inputs[0])) columns.add(p.col);
+    if (p.tbl===table && p.derived_by?.startsWith('view:')) columns.add(p.col);
   }
   return columns;
 }
