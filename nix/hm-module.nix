@@ -106,6 +106,9 @@ in
         RunAtLoad = true;
         KeepAlive = true;
         ThrottleInterval = 30;
+        # It answers `soma sync` while someone waits: launchd's default class
+        # slows its network and disk work to about twice a shell's.
+        ProcessType = "Interactive";
         StandardOutPath = "${config.home.homeDirectory}/Library/Logs/soma-watch.log";
         StandardErrorPath = "${config.home.homeDirectory}/Library/Logs/soma-watch.log";
       };
