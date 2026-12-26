@@ -1204,9 +1204,7 @@ class HttpHub:
         if not isinstance(pages, list) or not pages or len(pages) > len(asked):
             raise RuntimeError("invalid pull response")
         return {
-            t: page["rows"]
-            for (t, _), page in zip(asked, pages)
-            if page.get("next_cursor") is None
+            t: page["rows"] for (t, _), page in zip(asked, pages) if page.get("next_cursor") is None
         }
 
     def read_edit(self, table, columns, rid):

@@ -1,8 +1,8 @@
 """A quiet `soma sync` costs one hub request and little else."""
 
 import json
-import threading
 import os
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
