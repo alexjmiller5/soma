@@ -2041,6 +2041,7 @@ class RemoteChanges(threading.Thread):
         self.hub, self.retry = hub, retry
         self.live = None  # unknown until the first answer
         self._changed, self._stopped = threading.Event(), threading.Event()
+        self._tick = threading.Event()  # ends a wait: a change, or a nudge
 
     def run(self) -> None:
         seq = None
@@ -2070,6 +2071,7 @@ class RemoteChanges(threading.Thread):
                 # round and this listener's first look must still start a round.
                 seq = current
                 self._changed.set()
+                self._tick.set()
 
     def take(self) -> bool:
         if not self._changed.is_set():
@@ -2079,7 +2081,14 @@ class RemoteChanges(threading.Thread):
 
     def wait(self, timeout: float) -> bool:
         """The loops' tick: sleeps up to `timeout`, ending early at a signal."""
-        return self._changed.wait(timeout)
+        if not self._changed.is_set():
+            self._tick.wait(timeout)
+            self._tick.clear()
+        return self._changed.is_set()
+
+    def nudge(self) -> None:
+        """End the current wait without reporting a change."""
+        self._tick.set()
 
     def stop(self) -> None:
         self._stopped.set()

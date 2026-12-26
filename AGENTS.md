@@ -62,7 +62,11 @@ reads never provision either store or rewrite saved definitions.
 - `src/soma/background.py` - persistent CLI toggle, status and supervised loop.
   `soma sync` delegates a fresh round to an enabled, active runner through
   private request/result files, with serialized callers and a 60-second timeout.
-  An idle runner notices the request file within a sixteenth of a second.
+  Two FIFOs in the data dir (`sync-wake.fifo`, `sync-result.fifo`) announce the
+  request and its reply (the runner relays a request to the change listener it
+  waits on, `RemoteChanges.nudge`), because short timers fire tens to hundreds of
+  milliseconds late under launchd; the files stay the contract and each side's
+  timer (a sixteenth of a second, 20 ms) is the fallback when a FIFO is missing.
   Explicit endpoint or token environment overrides retain direct sync.
   No credential crosses this local interface.
   Live stream tails and managed archive queries use the same serialized private

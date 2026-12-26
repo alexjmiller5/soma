@@ -2,6 +2,7 @@
 
 import json
 import threading
+import os
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -151,3 +152,58 @@ def test_history_the_hub_stored_from_an_attachment_is_not_pushed_again(tmp_path)
     assert sync(path, hub)["rejected"] == []
     assert ("items", ["a", "b"]) in sent and ("history", [second]) in sent
     assert len(execute_sql(hub.path, "SELECT id FROM history")) == 2
+
+
+def test_a_delegated_round_is_handed_over_without_waiting_on_a_timer(tmp_path, monkeypatch):
+    """Timers in a launchd job or an agent's shell fire tens to hundreds of
+    milliseconds late, so the request and its reply are announced through FIFOs."""
+    import select
+    import threading
+
+    data = tmp_path
+    background.write_json(data / "background.json", {"enabled": True})
+    monkeypatch.setattr(
+        background, "status", lambda _: {"enabled": True, "running": True, "state": "idle"}
+    )
+    background.write_json(data / "background-status.json", {"sync_requests": 1})
+    wake = background._listen(data / "sync-wake.fifo")
+    assert wake is not None
+    served = []
+
+    def runner():
+        # Blocks on the wake FIFO alone: no polling of the request file.
+        ready, _, _ = select.select([wake], [], [], 10)
+        served.append(bool(ready))
+        request_id = background._sync_request(data)
+        background._reply(data, request_id, {"stats": {"pushed": 0}})
+
+    thread = threading.Thread(target=runner)
+    thread.start()
+    real = select.select
+    # Every short timer fires late, as it does under launchd.
+    monkeypatch.setattr(
+        background.select, "select", lambda r, w, x, t: real(r, w, x, t if t >= 1 else 1.5)
+    )
+    start = time.monotonic()
+    assert background.request_sync(data, timeout=10) == {"pushed": 0}
+    assert time.monotonic() - start < 1
+    thread.join()
+    os.close(wake)
+    assert served == [True]
+    # Neither side leaves a request behind, and a missing listener is not an error.
+    assert not (data / "sync-request.json").exists()
+    background._wake(data / "absent.fifo")
+    (data / "plain").write_text("")
+    background._wake(data / "plain")
+    assert (data / "plain").read_text() == ""
+
+
+def test_a_nudge_ends_a_listener_wait_without_reporting_a_change():
+    listener = soma.RemoteChanges(object())
+    listener.nudge()
+    start = time.monotonic()
+    assert listener.wait(5) is False
+    assert time.monotonic() - start < 1
+    assert listener.take() is False
+    listener._changed.set()
+    assert listener.wait(5) is True

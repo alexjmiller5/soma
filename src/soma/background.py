@@ -5,10 +5,13 @@ import hashlib
 import json
 import os
 import re
+import select
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import uuid
@@ -185,6 +188,55 @@ def _validate_read(request: dict) -> None:
         raise ValueError("invalid background read request")
 
 
+# A request and its reply are files; these FIFOs only announce them. Timers in
+# a launchd job or an agent's shell fire tens to hundreds of milliseconds late,
+# which made a delegated round cost more than twice a direct one. Every waiter
+# keeps its timer as the fallback, so an older runner or caller still works.
+def _listen(path: Path) -> int | None:
+    """A descriptor that reads as ready once `_wake(path)` runs. Opened for
+    writing too, so it is never ready merely because no writer is left. None
+    where a FIFO cannot be made: the caller waits on its timer alone."""
+    try:
+        try:
+            os.mkfifo(path, 0o600)
+        except FileExistsError:
+            pass
+        fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
+    except OSError:
+        return None
+    if not stat.S_ISFIFO(os.fstat(fd).st_mode):
+        os.close(fd)
+        return None
+    return fd
+
+
+def _wake(path: Path) -> None:
+    """End a listener's wait at once. No listener, no FIFO: its timer covers it."""
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_NONBLOCK)
+    except OSError:
+        return
+    try:
+        if stat.S_ISFIFO(os.fstat(fd).st_mode):
+            os.write(fd, b"\n")
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def _wait(fd: int | None, timeout: float) -> None:
+    """Sleep up to `timeout`, ending early when woken."""
+    if fd is None:
+        time.sleep(timeout)
+        return
+    if select.select([fd], [], [], timeout)[0]:
+        try:
+            os.read(fd, 4096)
+        except OSError:
+            pass
+
+
 def _request(data: Path, payload: dict, capability: str, timeout: float) -> dict | None:
     if os.environ.get("SOMA_HUB_TOKEN") or os.environ.get("SOMA_HUB_URL"):
         return None
@@ -209,17 +261,21 @@ def _request(data: Path, payload: dict, capability: str, timeout: float) -> dict
                 if time.monotonic() >= deadline:
                     raise ValueError("timed out waiting for background sync") from None
                 time.sleep(0.1)
+        answered = _listen(data / "sync-result.fifo")
         try:
             write_json(request, {"id": request_id, **payload})
+            _wake(data / "sync-wake.fifo")
             while time.monotonic() < deadline:
                 reply = read_json(result)
                 if reply.get("id") == request_id:
                     if reply.get("error"):
                         raise ValueError("background sync failed: " + reply["error"])
                     return reply["stats"]
-                time.sleep(0.02)
+                _wait(answered, 0.02)
             raise ValueError("timed out waiting for background sync; the runner may still finish")
         finally:
+            if answered is not None:
+                os.close(answered)
             request.unlink(missing_ok=True)
             result.unlink(missing_ok=True)
 
@@ -238,6 +294,7 @@ def _reply(data: Path, request_id: str, value: dict) -> None:
         write_json(result, {"id": request_id, **value})
         if read_json(request).get("id") != request_id:
             result.unlink(missing_ok=True)
+        _wake(data / "sync-result.fifo")
 
 
 def command(args, data: Path) -> int:
@@ -394,6 +451,18 @@ def run(data: Path, poll_seconds: int) -> int:
         remote = listening = None
         previous_config = None
         fingerprint = db_version(path)
+        # A request ends the idle tick through the listener the loop waits on.
+        requested, relay = _listen(data / "sync-wake.fifo"), [None]
+
+        def announce() -> None:
+            while True:
+                _wait(requested, 60)
+                nudge = getattr(relay[0], "nudge", None)
+                if nudge:
+                    nudge()
+
+        if requested is not None:
+            threading.Thread(target=announce, daemon=True).start()
         next_sync = last_round = 0.0
         last_heartbeat = float("-inf")
         again = False  # a write landed while the last round ran
@@ -559,6 +628,7 @@ def run(data: Path, poll_seconds: int) -> int:
                 # Sixteenths are exact in binary: a tick stays one whole second.
                 tick = time.monotonic() + 1
                 while time.monotonic() < tick and not (data / "sync-request.json").exists():
+                    relay[0] = remote
                     if remote.wait(1 / 16):
                         break
             else:
