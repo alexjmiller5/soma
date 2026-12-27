@@ -34,7 +34,7 @@ export interface Hub {
   /** Optional: told as a sync round advances, for host status. */
   progress?(state: SyncProgress): void;
   /** Optional: the tables the reader needs now, most urgent first. Asked again after
-   * every table, so a round pulls these before the rest. An on-demand table is pulled
-   * only while listed. */
+   * every table, so a round pulls these before the rest. After its first pull, a
+   * table over the size rule is pulled only while listed, or while a listed view reads it. */
   focus?(): string[];
 }

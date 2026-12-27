@@ -10,7 +10,7 @@ import {pushRegistrationCapability,pushEnrollmentProfiles} from './push-registra
 
 /** Hosts own clocks, cancellation, cryptography, HTTP and credential storage. */
 export const ENROLLMENT_POLICY: Readonly<EnrollmentPolicy> = Object.freeze({
-  pollIntervalSeconds: 5, timeoutSeconds: 300, maxResponseBytes: 65_536,
+  pollIntervalSeconds: 2, timeoutSeconds: 300, maxResponseBytes: 65_536,
 });
 
 const record = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object'

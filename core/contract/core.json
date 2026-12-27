@@ -522,16 +522,10 @@
         },
         "windowRows": {
           "$ref": "#/$defs/Count"
-        },
-        "onDemand": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
         }
       },
       "required": [],
-      "description": "windowRows: optional window budget. A table over maxRows keeps its newest windowRows rows by created_at (plus opened, edited and fetched rows) instead of being skipped; absent or 0 keeps the skip rule. onDemand: tables a round leaves alone after their first pull unless the host's focus lists them; rules that read one are left to the hub to check."
+      "description": "windowRows: optional window budget. A table over maxRows keeps its newest windowRows rows by created_at (plus opened, edited and fetched rows) instead of being skipped; absent or 0 keeps the skip rule."
     },
     "SyncResult": {
       "type": "object",
@@ -1007,12 +1001,6 @@
         },
         "windowRows": {
           "$ref": "#/$defs/Count"
-        },
-        "onDemand": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
         }
       },
       "required": [

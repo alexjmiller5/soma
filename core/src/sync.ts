@@ -227,8 +227,15 @@ async function syncLocked(db: SqlDriver, hub: Hub, options: SyncOptions): Promis
   tables.sort((a,b)=>Number(a==='history')-Number(b==='history'));
   result.skipped=allTables.filter(t=>!tables.includes(t));
   const wasWindowed=new Set((await db.all('SELECT tbl FROM _core_window')).map(r=>String(r.tbl)));
-  const focused=()=>hub.focus?.() ?? [];
-  const onDemand=(options.onDemand ?? []).filter(t=>tables.includes(t) && !t.startsWith('catalog_'));
+  // A focused view stands for every table it reads.
+  const views=new Map((await db.all("SELECT name,sql FROM main.sqlite_master WHERE type='view'")).map(r=>[String(r.name),new Set(String(r.sql).match(/\w+/g))]));
+  const focused=()=>{
+    const found=new Set(hub.focus?.() ?? []);
+    for(const name of found) { const words=views.get(name); if(words) for(const t of [...views.keys(),...tables]) if(words.has(t)) found.add(t); }
+    return [...found].filter(t=>!views.has(t));
+  };
+  // A host that says what is open leaves every table over the size rule alone until then.
+  const onDemand=hub.focus ? tables.filter(t=>!t.startsWith('catalog_') && counts?.[t] > (options.maxRows ?? SIZE_RULE_ROWS)) : [];
   await db.transaction(async()=>{
     await db.run("INSERT OR REPLACE INTO _core_state(key,value) VALUES ('on_demand_tables',?)",[JSON.stringify(onDemand)]);
     for(const table of result.skipped) await db.run('DELETE FROM _core_coverage WHERE tbl=?',[table]);
@@ -279,7 +286,8 @@ async function syncLocked(db: SqlDriver, hub: Hub, options: SyncOptions): Promis
       }
     }
   });
-  const sending=new Set((await db.all("SELECT DISTINCT tbl FROM main._core_sync_snapshot WHERE kind='row' AND tbl!='history'")).map(row=>row.tbl));
+  const frozen=new Set((await db.all("SELECT DISTINCT tbl FROM main._core_sync_snapshot WHERE kind='row'")).map(row=>row.tbl));
+  const sending=new Set([...frozen].filter(t=>t!=='history'));
   const first=(table:string)=>table.startsWith('catalog_') || sending.has(table);
   // A first window fill is many sequential pages: ordinary tables pull before it
   // (history stays last), so a fresh replica shows them without waiting on it.
@@ -373,6 +381,12 @@ async function syncLocked(db: SqlDriver, hub: Hub, options: SyncOptions): Promis
     const cols=columns.get(table)!;
     const {since,quiet}=walks.get(table)!;
     let {mark,after}=walks.get(table)!;
+    // Nothing to receive or send, and its certificate stands: no local work either. A window
+    // still moves its push checkpoint, so rows fetched into it from the hub are not sent back.
+    if(quiet && !frozen.has(table) && !windowed.has(table) && proofs.get(table)?.schema===coverageSignature) {
+      if(catalogs.delete(table) && !catalogs.size) await certify();
+      continue;
+    }
     let received=0, refill=false;
     progress.table=table;
     if(!quiet) do {

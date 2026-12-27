@@ -13,7 +13,7 @@
         "approvalCode": "aaaaaaaa",
         "deviceName": "device:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "policy": {
-          "pollIntervalSeconds": 5,
+          "pollIntervalSeconds": 2,
           "timeoutSeconds": 300,
           "maxResponseBytes": 65536
         }
@@ -546,7 +546,7 @@
       "want": {
         "state": "pending",
         "session": null,
-        "retryAfterSeconds": 5
+        "retryAfterSeconds": 2
       }
     },
     {
@@ -562,7 +562,7 @@
       "want": {
         "state": "pending",
         "session": null,
-        "retryAfterSeconds": 5
+        "retryAfterSeconds": 2
       }
     },
     {
@@ -578,7 +578,7 @@
       "want": {
         "state": "pending",
         "session": null,
-        "retryAfterSeconds": 5
+        "retryAfterSeconds": 2
       }
     },
     {
@@ -594,7 +594,7 @@
       "want": {
         "state": "pending",
         "session": null,
-        "retryAfterSeconds": 5
+        "retryAfterSeconds": 2
       }
     },
     {
@@ -610,7 +610,7 @@
       "want": {
         "state": "pending",
         "session": null,
-        "retryAfterSeconds": 5
+        "retryAfterSeconds": 2
       }
     },
     {
@@ -626,7 +626,7 @@
       "want": {
         "state": "pending",
         "session": null,
-        "retryAfterSeconds": 5
+        "retryAfterSeconds": 2
       }
     },
     {
@@ -677,7 +677,7 @@
       "want": {
         "state": "pending",
         "session": null,
-        "retryAfterSeconds": 5
+        "retryAfterSeconds": 2
       }
     },
     {
@@ -694,7 +694,7 @@
       "want": {
         "state": "pending",
         "session": null,
-        "retryAfterSeconds": 5
+        "retryAfterSeconds": 2
       }
     },
     {

@@ -209,9 +209,10 @@ source imports no platform modules. Inject a `SqlDriver` and a `Hub`.
   `Hub.focus()` lists the tables the reader needs now, most urgent first. A round
   pulls those next, each followed by the tables its edits check, then the pinned
   tables; it asks again after every table.
-- The `onDemand` sync setting names tables a round leaves alone after their first
-  pull unless `focus()` lists them. A windowed one that fell further behind than
-  its window refills with its newest rows instead of pulling every change.
+- With a `focus()` host, a round leaves every table over the size rule (`maxRows`)
+  alone after its first pull unless `focus()` lists it or a view that reads it. A
+  windowed one that fell further behind than its window refills with its newest
+  rows instead of pulling every change.
 - `ServiceHub` extends `Hub` with `get(route)`. `createHttpHub` implements both;
   native hosts provide the same HTTPS/loopback, no-redirect, no-cookie behavior.
   `readUsage` returns the deployment's `UsageSummary`, preserving unmeasured
@@ -389,7 +390,7 @@ A table's pull cursor is the round's `max_hub_at` (read before any pull), and a
 table whose own newest arrival is older than its cursor is not asked at all; one
 whose newest arrival is its cursor is asked only when the hub's `at_mark` count
 for that stamp differs from what the replica pulled (`_core_pull_marks`), so a
-quiet round is one request: `/v1/cursor`. Its `schema` id and the local log id
+quiet round is one request, `/v1/cursor`, and no per-table local writes. Its `schema` id and the local log id
 decide whether `schema/pull` runs (`_core_state.schema_exchange`), and the
 `/v1/stats` counts behind the size rule are kept for a day or until a table
 they never saw appears (`_core_state.hub_stats`). When the cursor reply carries `pull_batch`,
@@ -722,7 +723,7 @@ the original input. Encoding replaces unpaired surrogates like URLSearchParams,
 without needing that global in JSC. Hosts validate/canonicalize and capture the
 endpoint before appending this path. Never supply a bearer token as the key.
 
-`policy` carries `pollIntervalSeconds: 5`, `timeoutSeconds: 300`, and
+`policy` carries `pollIntervalSeconds: 2`, `timeoutSeconds: 300`, and
 `maxResponseBytes: 65536`; the same frozen values are exported as
 `ENROLLMENT_POLICY`. Host crypto generates a dedicated `lt_` token from 24 random
 bytes encoded as hex and hashes the entire UTF-8 token. Native persistence is

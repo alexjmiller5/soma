@@ -377,7 +377,7 @@ reads never provision either store or rewrite saved definitions.
   finished round evicts rows outside the window except pinned (opened/edited),
   cached (`fetchWindowRows`/`fetchWindowRow`, newest 500 per table), pending and
   rejected rows. Windowed tables are writable. A ref to a row the window lacks,
-  and any rule on another table that reads a windowed or `onDemand` table, is left to
+  and any rule on another table that reads a windowed table or one waiting for `focus()`, is left to
   the hub, which validates the push. `syncStatus.windowedTables` gives local and last-known hub counts. A
   window that fits the size rule again pulls in full. `_core_window*` is
   plumbing. The hub owns an unlogged `<table>_created_at` index

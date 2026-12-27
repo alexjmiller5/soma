@@ -100,29 +100,30 @@ test('a table over the size rule is refused as not synced while the first round 
   expect((await core.writeability(db, { table: 'items' })).reason?.rule).toBe('not_synced');
 });
 
-test('an on-demand table waits at its cursor until it is focused', async () => {
+test('a table over the size rule waits at its cursor until it is focused', async () => {
   const { db, hub, evidence, row, requests } = estate();
-  const options = { onDemand: ['provenance'] };
-  await core.sync(db, hub, options);
+  const options = { maxRows: 4, tables: { catalog_properties: true, provenance: true } };
+  const waiting = { ...hub, focus: () => ['items'] };
+  await core.sync(db, waiting, options);
   expect(await db.all('SELECT count(*) AS n FROM provenance')).toEqual([{ n: 5 }]);
   evidence.run('v6', 'x6', day(6), day(6), T2);
   row('items', 'items-2', T2);
   requests.length = 0;
-  await core.sync(db, hub, options);
+  await core.sync(db, waiting, options);
   expect(pulled(requests)).toEqual(['items']);
   expect(await coverageProblem(db)).toBeNull();
   await core.sync(db, { ...hub, focus: () => ['provenance'] }, options);
   expect(await db.all("SELECT id FROM provenance WHERE id='v6'")).toEqual([{ id: 'v6' }]);
-  // Without the option the table is an ordinary one again.
+  // A host that never says what is open gets every table, whatever its size.
   evidence.run('v7', 'x7', day(7), day(7), new Date().toISOString());
-  await core.sync(db, hub);
+  await core.sync(db, hub, options);
   expect(await db.all("SELECT id FROM provenance WHERE id='v7'")).toEqual([{ id: 'v7' }]);
 });
 
-test('an on-demand window far behind refills with its newest rows instead of every change', async () => {
+test('a waiting window far behind refills with its newest rows instead of every change', async () => {
   const { db, hub, evidence, requests } = estate({ log: 260 });
-  const options = { onDemand: ['provenance'], maxRows: 250, windowRows: 200 };
-  await core.sync(db, hub, options);
+  const options = { maxRows: 250, windowRows: 200 };
+  await core.sync(db, { ...hub, focus: () => [] }, options);
   for (let i = 0; i < 1000; i++) evidence.run(`w${String(i).padStart(4, '0')}`, 'x', new Date(Date.UTC(2026, 5, 1) + i * 1000).toISOString(), T0, T2);
   requests.length = 0;
   await core.sync(db, { ...hub, focus: () => ['provenance'] }, options);
@@ -136,9 +137,10 @@ test('an on-demand window far behind refills with its newest rows instead of eve
 
 test.each([
   ['a recent-row window', { maxRows: 3, windowRows: 2 }],
-  ['an on-demand table', { onDemand: ['provenance'] }],
+  ['a waiting table', { maxRows: 3, tables: { provenance: true } }],
 ])('a rule that reads %s is left to the hub, which still enforces it', async (_name, options) => {
-  const { db, hub, remote, row, evidence } = estate();
+  const { db, remote, row, evidence, ...fixture } = estate();
+  const hub = { ...fixture.hub, focus: () => ['places'] };
   reporting(db);
   await core.sync(db, hub, options);
   // The place has evidence on the hub; this device may not hold it.
@@ -156,4 +158,41 @@ test('a rule over complete tables is still checked before the write', async () =
   await core.sync(db, hub);
   await core.writeRow(db, 'places', { id: 'places-1', name: 'Edited' });
   await expect(core.writeRow(db, 'places', { name: 'No evidence anywhere' })).rejects.toBeInstanceOf(core.ValidationError);
+});
+
+test('opening a view brings the waiting tables it reads up to date, through other views', async () => {
+  const { db, hub, evidence } = estate();
+  const options = { maxRows: 4, tables: { catalog_properties: true, provenance: true } };
+  await core.sync(db, { ...hub, focus: () => [] }, options);
+  await db.run('CREATE VIEW feed AS SELECT id,to_ref FROM provenance');
+  await db.run('CREATE VIEW recent_feed AS SELECT * FROM feed');
+  evidence.run('v6', 'x6', day(6), day(6), T2);
+  await core.sync(db, { ...hub, focus: () => ['items'] }, options);
+  expect(await db.all("SELECT id FROM provenance WHERE id='v6'")).toEqual([]);
+  await core.sync(db, { ...hub, focus: () => ['recent_feed'] }, options);
+  expect(await db.all("SELECT id FROM provenance WHERE id='v6'")).toEqual([{ id: 'v6' }]);
+});
+
+test('a round with no updates asks one question and leaves every table alone', async () => {
+  const { db, hub, row, requests } = estate();
+  await core.sync(db, hub);
+  await core.sync(db, hub);
+  const run = db.run.bind(db), touched: string[] = [];
+  db.run = async (sql, params) => {
+    if (/_core_(sync|coverage|pull_progress|pull_marks)\b/.test(sql) && params?.length) touched.push(String(params[0]));
+    return run(sql, params);
+  };
+  requests.length = 0;
+  expect(await core.sync(db, hub)).toMatchObject({ pulled: 0, pushed: 0 });
+  expect(requests.map(r => r.route)).toEqual(['/v1/cursor']);
+  expect(touched.filter(t => !/^\d{4}-/.test(t))).toEqual([]);
+  expect(await coverageProblem(db)).toBeNull();
+  // A later change on either side still travels, once.
+  row('items', 'items-2', new Date().toISOString());
+  await core.writeRow(db, 'zebras', { id: 'zebras-1', name: 'Local edit' });
+  expect(await core.sync(db, hub)).toMatchObject({ pulled: 1, rejected: [] });
+  requests.length = 0;
+  await core.sync(db, hub);
+  await core.sync(db, hub);
+  expect(requests.filter(r => r.route === '/v1/rows/push')).toEqual([]);
 });
