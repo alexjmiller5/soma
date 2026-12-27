@@ -61,6 +61,7 @@ function presentationColumns(value: unknown, catalog: Catalog, table: string): s
   const keys: Record<string,string[]> = {
     table: ['kind'], calendar: ['kind','dateColumn','endDateColumn'],
     gallery: ['kind','coverColumn'], board: ['kind','groupColumn'],
+    chart: ['kind','xColumn','bucket','measure','valueColumn','seriesColumn','chartKind'],
   };
   if (typeof value.kind !== 'string' || !Object.hasOwn(keys,value.kind)) throw new Error('Invalid view presentation kind.');
   object(value,keys[value.kind]);
@@ -79,6 +80,17 @@ function presentationColumns(value: unknown, catalog: Catalog, table: string): s
   }
   if (value.kind === 'gallery') property('coverColumn',['text','url','json'],false);
   if (value.kind === 'board') property('groupColumn',['select'],true);
+  if (value.kind === 'chart') {
+    const dates = ['date','datetime','date_or_datetime'], labels = ['select','text','bool'];
+    property('xColumn',[...dates,...labels],true);
+    const dated = dates.includes(catalog.properties.find(p => p.tbl === table && p.col === value.xColumn)?.type ?? '');
+    const counting = value.measure === 'count';
+    if (!['count','sum','average'].includes(value.measure as string) || !['bar','line'].includes(value.chartKind as string)
+      || dated !== ['day','week','month'].includes(value.bucket as string) || (!dated && value.bucket !== undefined)
+      || counting !== (value.valueColumn === undefined)) throw new Error('Invalid chart presentation.');
+    property('valueColumn',['number','int'],!counting);
+    property('seriesColumn',labels,false);
+  }
   return columns;
 }
 

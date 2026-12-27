@@ -3791,7 +3791,40 @@
             "table",
             "calendar",
             "gallery",
-            "board"
+            "board",
+            "chart"
+          ]
+        },
+        "xColumn": {
+          "type": "string"
+        },
+        "bucket": {
+          "type": "string",
+          "enum": [
+            "day",
+            "week",
+            "month"
+          ]
+        },
+        "measure": {
+          "type": "string",
+          "enum": [
+            "count",
+            "sum",
+            "average"
+          ]
+        },
+        "valueColumn": {
+          "type": "string"
+        },
+        "seriesColumn": {
+          "type": "string"
+        },
+        "chartKind": {
+          "type": "string",
+          "enum": [
+            "bar",
+            "line"
           ]
         },
         "dateColumn": {
@@ -3810,7 +3843,7 @@
       "required": [
         "kind"
       ],
-      "description": "Version 2 display settings, independent of SQL projection. Calendar uses a start date and optional inclusive end-date column. Board groups by a select property. Gallery uses an optional cover property."
+      "description": "Version 2 display settings, independent of SQL projection. Calendar uses a start date and optional inclusive end-date column. Board groups by a select property. Gallery uses an optional cover property. Chart plots a count, sum or average of a numeric value per x value (a date bucketed by day, week or month, or a select, text or bool), optionally split into series."
     },
     "CalendarRowsArgs": {
       "type": "object",

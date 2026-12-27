@@ -430,8 +430,10 @@ test('presentation settings round-trip independently of SQL projections', async 
     {kind:'calendar',dateColumn:'start',endDateColumn:'end'},
     {kind:'gallery',coverColumn:'cover'},
     {kind:'board',groupColumn:'status'},
+    {kind:'chart',xColumn:'start',bucket:'month',measure:'sum',valueColumn:'qty',seriesColumn:'status',chartKind:'bar'},
+    {kind:'chart',xColumn:'status',measure:'count',chartKind:'line'},
   ] satisfies core.ViewPresentation[]) {
-    const saved = await save(db,{table:'items',name:presentation.kind,definition:{version:2,presentation}});
+    const saved = await save(db,{table:'items',name:presentation.kind+(presentation.chartKind??''),definition:{version:2,presentation}});
     expect(saved.definition).toEqual({version:2,presentation});
     expect(saved.view).toEqual({table:'items'});
     expect((await list(db)).views.find(v=>v.id===saved.id)?.definition).toEqual(saved.definition);
@@ -440,11 +442,22 @@ test('presentation settings round-trip independently of SQL projections', async 
 
 test('presentation validates catalog types, version and exact allowed keys without writes', async () => {
   const db = await local();
+  for (const [col,type] of [['start','date'],['status','select']]) {
+    await db.run(`ALTER TABLE items ADD COLUMN ${col} TEXT`);
+    await db.run('INSERT INTO catalog_properties(id,tbl,col,type) VALUES (?,?,?,?)',[`items.${col}`,'items',col,type]);
+  }
   for (const presentation of [null,[],{kind:'future'},{kind:'calendar'},
     {kind:'calendar',dateColumn:'qty'}, {kind:'calendar',dateColumn:'missing'},
     {kind:'board',groupColumn:'name'},{kind:'board'},
     {kind:'gallery',coverColumn:'qty'}, {kind:'table',groupColumn:'qty'},
-    {kind:'gallery',coverColumn:'name',privateSetting:true}]) {
+    {kind:'gallery',coverColumn:'name',privateSetting:true},
+    // a chart needs an axis, a known measure, a numeric value unless counting, and a bucket only on dates
+    {kind:'chart',measure:'count',chartKind:'bar'}, {kind:'chart',xColumn:'status',measure:'median',chartKind:'bar'},
+    {kind:'chart',xColumn:'status',measure:'sum',chartKind:'bar'}, {kind:'chart',xColumn:'status',measure:'sum',valueColumn:'name',chartKind:'bar'},
+    {kind:'chart',xColumn:'status',measure:'count',valueColumn:'qty',chartKind:'bar'},
+    {kind:'chart',xColumn:'status',measure:'count',bucket:'month',chartKind:'bar'}, {kind:'chart',xColumn:'start',measure:'count',chartKind:'bar'},
+    {kind:'chart',xColumn:'start',bucket:'year',measure:'count',chartKind:'bar'}, {kind:'chart',xColumn:'status',measure:'count',chartKind:'pie'},
+    {kind:'chart',xColumn:'status',measure:'count',chartKind:'bar',seriesColumn:'qty'}]) {
     await expect(save(db,{table:'items',name:'Invalid',definition:{version:2,presentation}})).rejects.toThrow();
   }
   await expect(save(db,{table:'items',name:'Legacy',definition:{version:1,presentation:{kind:'table'}}})).rejects.toThrow();
