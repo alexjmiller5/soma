@@ -1,5 +1,7 @@
 import type { SqlDriver } from './driver.ts';
 import type { Row } from './validate.ts';
+import { skippedTableNames } from './status.ts';
+import { windowedTableNames } from './window.ts';
 
 // Local certificates, never sync rows or an inference from a legacy cursor.
 // v1 certifies a complete unfiltered pull followed by successful incremental
@@ -39,6 +41,35 @@ export function incrementalProof(proof: Row | undefined, endpoint: string, signa
   };
   const own = definition(proof.schema);
   return own !== null && own === definition(signature);
+}
+
+/** Carries a table's certificate across a replayed column change. Only a certificate for
+ * exactly the old definition moves; the schema log in the signature still marks it stale
+ * for validation until this round walks the table. */
+export async function redefineCoverage(db: SqlDriver, table: string, before: string, after: string): Promise<void> {
+  const proof = (await db.all('SELECT schema FROM _core_coverage WHERE tbl=?', [table]))[0];
+  if (!proof) return;
+  try {
+    const schema = JSON.parse(String(proof.schema));
+    const own = schema[0].find((o: unknown[]) => o[0] === 'table' && o[1] === table);
+    if (own[3] !== before) throw new Error('stale certificate');
+    own[3] = after;
+    await db.run('UPDATE _core_coverage SET schema=? WHERE tbl=?', [JSON.stringify(schema), table]);
+  } catch { await db.run('DELETE FROM _core_coverage WHERE tbl=?', [table]); }
+}
+
+/** Tables that may lack rows the hub holds: recent-row windows and tables pulled on demand. */
+export async function partialTableNames(db: SqlDriver): Promise<string[]> {
+  let onDemand: unknown = [];
+  try { onDemand = JSON.parse(String((await db.all("SELECT value FROM main._core_state WHERE key='on_demand_tables'"))[0]?.value ?? '[]')); } catch {}
+  return [...new Set([...await windowedTableNames(db), ...(Array.isArray(onDemand) ? onDemand.map(String) : [])])];
+}
+
+/** Tables a bound replica has not finished downloading, and did not exclude. */
+export async function awaitedTableNames(db: SqlDriver): Promise<string[]> {
+  const { tables } = await coverageSchema(db);
+  const arrived = new Set([...(await db.all('SELECT tbl FROM main._core_coverage')).map(r => String(r.tbl)), ...await skippedTableNames(db)]);
+  return tables.filter(t => !arrived.has(t));
 }
 
 /** Read-only, transaction-scoped check. Missing metadata never grants trust. */

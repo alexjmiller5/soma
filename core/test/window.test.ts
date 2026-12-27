@@ -95,3 +95,13 @@ test('a first window fill waits until the ordinary tables have pulled', async ()
   expect(await ids(db)).toEqual(['r4', 'r5']);
   expect(await db.all('SELECT id FROM notes')).toEqual([{ id: 'n1' }]);
 });
+
+test('a windowed table with older rows at its newest mark is quiet the next round', async () => {
+  const { db, hub, requests } = await replica();
+  const options = { maxRows: 3, windowRows: 2 };
+  // All five rows share one arrival mark; the window keeps two of them.
+  await core.sync(db, hub, options);
+  requests.length = 0;
+  await core.sync(db, hub, options);
+  expect(requests.map(r => r.route)).toEqual(['/v1/cursor']);
+});

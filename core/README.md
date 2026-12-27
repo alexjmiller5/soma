@@ -205,7 +205,13 @@ source imports no platform modules. Inject a `SqlDriver` and a `Hub`.
   An optional `Hub.progress(SyncProgress)` is told as a round advances:
   tables done of the round's tables, rows received of the rows its full pulls
   expect (from the hub's cached counts; null for a changes-only round) and the
-  table being pulled. Hosts derive status and estimates from it.
+  table being pulled. Hosts derive status and estimates from it. An optional
+  `Hub.focus()` lists the tables the reader needs now, most urgent first. A round
+  pulls those next, each followed by the tables its edits check, then the pinned
+  tables; it asks again after every table.
+- The `onDemand` sync setting names tables a round leaves alone after their first
+  pull unless `focus()` lists them. A windowed one that fell further behind than
+  its window refills with its newest rows instead of pulling every change.
 - `ServiceHub` extends `Hub` with `get(route)`. `createHttpHub` implements both;
   native hosts provide the same HTTPS/loopback, no-redirect, no-cookie behavior.
   `readUsage` returns the deployment's `UsageSummary`, preserving unmeasured
@@ -360,15 +366,20 @@ walks for one endpoint, public schema/log identity, checkpoint and version.
 Ordinary cursors, row counts and Python daemon acknowledgements never grant
 proof. A table's pull continues from its cursor while its proof matches the
 endpoint, checkpoint and that table's own definition; a schema change in
-another table keeps it. Replay revokes the proof of every table an entry
-creates, drops, renames or alters, so only that table backfills in full.
+another table keeps it. An entry that only adds, renames or drops a column changes
+local rows as it changed the hub's, so the proof moves to the new definition and
+the table keeps its cursor (a new `hub_at` column excepted). Replay revokes the
+proof of every table an entry creates, drops, renames or otherwise alters, so
+only that table backfills in full.
 Skipped tables invalidate their proof before transport yields. Unchanged incremental refreshes retain
 prior certified trust across interruption and restart. Applicable schema or
 catalog changes revoke metadata trust before application; partial metadata
 blocks bound-replica writes even when no invariant is yet present. Recovery
-restores trust only after complete certification. Each table's cursors and
-proof commit as soon as its pull and push finish; readiness, skipped tables
-and the completion time commit after the last table. `_core_pull_progress`
+restores trust once every catalog table is current. Each table's cursors and
+proof commit as soon as its pull and push finish, so a table opens for edits
+when it and the tables its checks read have arrived, while others still
+download; skipped tables and the completion time commit after the last table.
+A reference into a table still downloading is the hub's to check. `_core_pull_progress`
 keeps an unfinished table's first-attempt `since`/mark and last applied page,
 so the next round resumes there (a deferral or replay discards it). A failed
 request or host deadline never repeats finished work. None of this local
@@ -405,6 +416,8 @@ writer appends history. Standalone unbound tables without enforced invariants
 keep their existing behavior; references alone do not activate this coverage gate.
 Adapters without `readDependencies` conservatively require coverage of
 **every table in the global schema, including history/provenance**.
+A rule that reads a recent-row window or an on-demand table is left to the hub:
+the rows this device lacks would fail a valid edit.
 Unbound or externally imported files are not assumed complete. Coverage is
 not freshness, a simultaneous remote snapshot, or a guarantee of hub acceptance.
 The hub rechecks its own state; rejection retains the local pending edit and

@@ -2,9 +2,9 @@ import type { SqlDriver, SqlReadStatement, Value } from './driver.ts';
 import { READ_DEPENDENCY_LIMITS } from './driver.ts';
 import { decodeProperty } from './catalog.ts';
 import { initCore } from './sync.ts';
-import { coverageProblem } from './coverage.ts';
+import { awaitedTableNames, coverageProblem, partialTableNames } from './coverage.ts';
 import { skippedTableNames } from './status.ts';
-import { pinWindowRow, windowedTableNames } from './window.ts';
+import { pinWindowRow } from './window.ts';
 import { supportedRuleSql } from './rule-sql.ts';
 import { isSearchTrigger } from './search.ts';
 import { asList, empty, qident, same, tableDeleted, validEditTimestamp, validateRow, type Property, type Row, type Violation } from './validate.ts';
@@ -44,8 +44,8 @@ async function unusedWriteContext(db: SqlDriver, fail: Fail): Promise<void> {
   }
 }
 
-async function prepareInvariants(db: SqlDriver, table: string, props: Property[], rules: Row[], fail: Fail): Promise<void> {
-  if (!rules.length) return;
+async function prepareInvariants(db: SqlDriver, table: string, props: Property[], rules: Row[], fail: Fail): Promise<Row[]> {
+  if (!rules.length) return rules;
   // Own this name only after a successful CREATE. Never drop/adopt an object
   // supplied by the caller, an imported TEMP schema, or a concurrent operation.
   await db.run(`CREATE TEMP TABLE temp._core_write_before AS SELECT * FROM main.${qident(table)} WHERE 0`);
@@ -77,6 +77,16 @@ async function prepareInvariants(db: SqlDriver, table: string, props: Property[]
       if (!plain(result) || Object.keys(result).length !== 1 || !Array.isArray(result.tables)
         || result.tables.length > READ_DEPENDENCY_LIMITS.tables || result.tables.some(t => typeof t !== 'string' || !/^[A-Za-z][A-Za-z0-9_]*$/.test(t))) unavailable();
       required = [table, ...(result as { tables: string[] }).tables];
+      const partial = await partialTableNames(db);
+      if (required.some(t => t !== table && partial.includes(t))) {
+        // Rows missing here would fail a valid edit: a rule that reads such a table is the hub's to check.
+        const kept: Row[] = [];
+        for (const [index, rule] of rules.entries()) {
+          const reads = await db.readDependencies([statements[index]!], { ownedTempTables: [beforeTable] });
+          if (reads && !reads.tables.some(t => t !== table && partial.includes(t))) kept.push(rule);
+        }
+        rules = kept;
+      }
       for (const p of props) {
         if (['ref','multi_ref'].includes(p.type ?? '')) {
           if (typeof p.ref_table !== 'string' || !p.ref_table) fail(p.col, 'catalog', 'Reference property has no ref_table; repair the catalog.');
@@ -84,8 +94,10 @@ async function prepareInvariants(db: SqlDriver, table: string, props: Property[]
         }
       }
     }
-    const problem = await coverageProblem(db, required);
+    const partial = await partialTableNames(db);
+    const problem = await coverageProblem(db, required?.filter(t => t === table || !partial.includes(t)));
     if (problem) fail('', 'coverage', problem);
+    return rules;
   } finally {
     await db.run('DROP TABLE temp._core_write_before');
   }
@@ -173,13 +185,13 @@ async function prepareWrite(db: SqlDriver, table: string, fail: Fail) {
   }
   // A partial catalog can omit rules entirely. Enforce its trust before authorizing a write, including for tables with no current invariant. Standalone
   // local workspaces remain editable without replication certificates.
-  await assertCatalogCoverage(db, fail);
+  const awaited = await assertCatalogCoverage(db, fail) ? await awaitedTableNames(db) : [];
+  if (awaited.includes(table)) fail('', 'coverage', 'This table is still downloading. Edit it once its rows arrive.');
   await unusedWriteContext(db, fail);
-  await prepareInvariants(db, table, props, rules, fail);
-  return { cols, props, rules };
+  return { cols, props, rules: await prepareInvariants(db, table, props, rules, fail), awaited };
 }
 
-export async function assertCatalogCoverage(db: SqlDriver, fail: Fail): Promise<void> {
+export async function assertCatalogCoverage(db: SqlDriver, fail: Fail): Promise<boolean> {
   const exists = async (name: string) => (await db.all("SELECT 1 FROM main.sqlite_master WHERE type='table' AND name=?", [name])).length > 0;
   const bound=await exists('_core_state') && (await db.all("SELECT value FROM main._core_state WHERE key='hub'"))[0]?.value
     || await exists('_sync_state') && (await db.all("SELECT value FROM main._sync_state WHERE key='hub_url'"))[0]?.value;
@@ -187,6 +199,7 @@ export async function assertCatalogCoverage(db: SqlDriver, fail: Fail): Promise<
     const problem=await coverageProblem(db,[]);
     if(problem) fail('', 'coverage', problem);
   }
+  return !!bound;
 }
 
 /** Mirrored reference pairs: carry this row's changed links onto the rows they
@@ -306,7 +319,7 @@ export async function commitWrite(
       rowId = patch.id as string;
     }
     return await db.transaction(async () => {
-      const { cols, props, rules } = await prepareWrite(db, table, fail);
+      const { cols, props, rules, awaited } = await prepareWrite(db, table, fail);
       const shape = capture || expected
         ? String((await db.all("SELECT sql FROM main.sqlite_master WHERE type='table' AND name=?", [table]))[0]?.sql)
         : '';
@@ -411,7 +424,7 @@ export async function commitWrite(
       }
       if (!after.deleted_at) {
         const references = new Map<string, Set<unknown>>();
-        const windowed = await windowedTableNames(db);
+        const partial = [...await partialTableNames(db), ...awaited];
         const extra = new Map<Property, string[]>();
         for (const p of props) {
           if (empty(after[p.col])) continue;
@@ -431,8 +444,8 @@ export async function commitWrite(
           for (const value of p.type === 'multi_ref' ? asList(after[p.col]) ?? [] : [after[p.col]]) {
             if (typeof value !== 'string' && typeof value !== 'number') continue;
             if ((await db.all(`SELECT 1 FROM main.${refTable} WHERE id=?${live}`, [value])).length) found.add(value);
-            // A windowed target holds only recent rows: an id it lacks entirely is the hub's to check.
-            else if (windowed.includes(p.ref_table!) && !(await db.all(`SELECT 1 FROM main.${refTable} WHERE id=?`, [value])).length) found.add(value);
+            // A partial or still downloading target: an id it lacks entirely is the hub's to check.
+            else if (partial.includes(p.ref_table!) && !(await db.all(`SELECT 1 FROM main.${refTable} WHERE id=?`, [value])).length) found.add(value);
           }
           references.set(p.ref_table!, found);
         }

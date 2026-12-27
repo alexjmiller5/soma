@@ -1,7 +1,7 @@
 import { syncDateEvents } from './history-sync.ts';
 import type { SqlDriver, Hub } from './driver.ts';
 import { qident, validEditTimestamp, type Row } from './validate.ts';
-import { COVERAGE_VERSION, coverageProblem, coverageSchema, incrementalProof, initCoverage } from './coverage.ts';
+import { COVERAGE_VERSION, coverageProblem, coverageSchema, incrementalProof, initCoverage, redefineCoverage } from './coverage.ts';
 import type { SyncSettings, SyncResult } from './contract.generated.ts';
 import { evictWindow, initWindow, windowFloor } from './window.ts';
 // Mirrors _schema_key (Python) and schemaKey (hub): entries before the cutoff are
@@ -72,6 +72,20 @@ async function refOrder(db: SqlDriver, tables: string[]): Promise<string[]> {
   return ordered;
 }
 
+/** Tables an edit of `table` checks against: its reference targets and every table its
+ * enforced rules name. Only pull order depends on this, so a word match is enough. */
+async function editReads(db: SqlDriver, table: string, tables: string[]): Promise<string[]> {
+  const words=new Set((await db.all(`SELECT ref_table AS text FROM main.catalog_properties WHERE tbl=? AND deleted_at IS NULL AND ref_table IS NOT NULL
+    UNION ALL SELECT sql FROM main.catalog_rules WHERE tbl=? AND kind='invariant' AND enforce!=0 AND deleted_at IS NULL`,[table,table]))
+    .flatMap(r=>String(r.text ?? '').match(/\w+/g) ?? []));
+  return tables.filter(t=>words.has(t));
+}
+
+/** One statement that adds, renames or drops a column of a table that keeps its name. Replaying it changes local rows
+ * exactly as it changed the hub's; values filled in later arrive as ordinary row changes.
+ * A new arrival column is the exception: the pull cursor itself reads it. */
+const columnChange=(ddl: string)=>/^\s*ALTER\s+TABLE\s+(?:"[^"]+"|\w+)\s+(?:ADD\b|DROP\b|RENAME\b)[^;]*;?\s*$/i.test(ddl) && !/\bhub_at\b/i.test(ddl);
+
 function rowJSON(columns: string[]): string {
   // Stay below SQLite's argument limit, including wide user tables. json_set
   // preserves null-valued keys, unlike JSON merge-patch semantics.
@@ -135,7 +149,9 @@ async function syncLocked(db: SqlDriver, hub: Hub, options: SyncOptions): Promis
   let allTables=await userTables();
   // A replica without tables yet has nothing to ask the cursor about before
   // the schema exchange; its one cursor read comes after it.
-  let marks=allTables.length ? await readCursor(allTables) : null;
+  // The hub refuses a cursor that names a table it renamed since our last round:
+  // replay its schema first then. Any other failure repeats on the second read.
+  let marks=allTables.length ? await readCursor(allTables).catch(()=>null) : null;
   const logMax=async()=>Number((await db.all('SELECT coalesce(max(id),0) AS m FROM _schema_log'))[0]?.m ?? 0);
   const exchanged=String(await stateValue('schema_exchange') ?? '');
   const localMax=await logMax();
@@ -161,10 +177,12 @@ async function syncLocked(db: SqlDriver, hub: Hub, options: SyncOptions): Promis
       }
       await db.run('INSERT INTO _schema_log(applied_at,ddl) VALUES (?,?)',[entry.applied_at,entry.ddl]);
       // A table this entry created, dropped, renamed or altered needs its next
-      // pull in full (a rebuild can keep identical SQL); every other cursor stays.
+      // pull in full (a rebuild can keep identical SQL), except for a column change;
+      // every other cursor stays. A half-finished walk always restarts.
       const after=await tableDefinitions();
       for(const name of new Set([...before.keys(),...after.keys()])) if(before.get(name)!==after.get(name)) {
-        await db.run('DELETE FROM _core_coverage WHERE tbl=?',[name]);
+        if(columnChange(entry.ddl) && before.has(name) && after.has(name)) await redefineCoverage(db,name,before.get(name)!,after.get(name)!);
+        else await db.run('DELETE FROM _core_coverage WHERE tbl=?',[name]);
         await db.run('DELETE FROM _core_pull_progress WHERE tbl=?',[name]);
       }
     });
@@ -209,7 +227,10 @@ async function syncLocked(db: SqlDriver, hub: Hub, options: SyncOptions): Promis
   tables.sort((a,b)=>Number(a==='history')-Number(b==='history'));
   result.skipped=allTables.filter(t=>!tables.includes(t));
   const wasWindowed=new Set((await db.all('SELECT tbl FROM _core_window')).map(r=>String(r.tbl)));
+  const focused=()=>hub.focus?.() ?? [];
+  const onDemand=(options.onDemand ?? []).filter(t=>tables.includes(t) && !t.startsWith('catalog_'));
   await db.transaction(async()=>{
+    await db.run("INSERT OR REPLACE INTO _core_state(key,value) VALUES ('on_demand_tables',?)",[JSON.stringify(onDemand)]);
     for(const table of result.skipped) await db.run('DELETE FROM _core_coverage WHERE tbl=?',[table]);
     // A window that became a full table pulls in full again; a skipped one forgets its window.
     for(const table of wasWindowed) if(!windowed.has(table)) {
@@ -262,8 +283,23 @@ async function syncLocked(db: SqlDriver, hub: Hub, options: SyncOptions): Promis
   const first=(table:string)=>table.startsWith('catalog_') || sending.has(table);
   // A first window fill is many sequential pages: ordinary tables pull before it
   // (history stays last), so a fresh replica shows them without waiting on it.
-  const rank=(t:string)=>first(t) ? 0 : t==='history' ? 3 : windowed.has(t) && pullSince.get(t)==='' ? 2 : 1;
-  tables.sort((a,b)=>rank(a)-rank(b));
+  const rank=(t:string)=>first(t) ? 0 : t==='history' ? 4 : windowed.has(t) && pullSince.get(t)==='' ? 3 : 2;
+  const catalogs=new Set(tables.filter(t=>t.startsWith('catalog_')));
+  // Within the ordinary tables, what the reader is looking at comes first, then the
+  // sidebar's pinned tables, each followed by the tables its edits check against.
+  let arranged='';
+  const arrange=async(from:number)=>{
+    const focus=focused(), key=JSON.stringify([focus,!catalogs.size,!tables.includes('sidebar_pins',from)]);
+    if(key===arranged) return;
+    arranged=key;
+    const known=['catalog_properties','catalog_rules'].every(t=>allTables.includes(t));
+    const pins=allTables.includes('sidebar_pins') ? (await db.all('SELECT tbl FROM main.sidebar_pins WHERE deleted_at IS NULL ORDER BY position,id')).map(r=>String(r.tbl)) : [];
+    const order:string[]=[];
+    for(const table of [...focus,...(focus.length ? ['sidebar_pins',...pins] : [])]) order.push(table,...(known ? await editReads(db,table,tables) : []));
+    const place=(t:string)=>rank(t)===2 || (rank(t)===3 && focus.includes(t)) ? (order.includes(t) ? 1+order.indexOf(t)/order.length/2 : 2) : rank(t);
+    tables.splice(from,tables.length,...tables.slice(from).sort((a,b)=>place(a)-place(b)));
+  };
+  await arrange(0);
   const withheld=new Set<unknown>();
   const deferred=new Set<string>();
   // Each table's walk: its first page (after a resumed one's last applied page)
@@ -280,8 +316,10 @@ async function syncLocked(db: SqlDriver, hub: Hub, options: SyncOptions): Promis
     // written since then are asked again. A table whose newest arrival IS our
     // cursor is quiet too while the hub holds as many rows at that mark as we
     // pulled; a commit stamped in that millisecond after the cursor read adds one.
+    // An on-demand table with a finished first pull waits at its cursor until it is focused.
     const mark=String(marks.tables[table]);
-    const quiet=since!=='' && (mark<since || (mark===since && !resume && Number.isSafeInteger(marks.at_mark?.[table]) && held.get(table)===marks.at_mark[table]));
+    const waits=onDemand.includes(table) && !resume && !focused().includes(table);
+    const quiet=since!=='' && (waits || mark<since || (mark===since && !resume && Number.isSafeInteger(marks.at_mark?.[table]) && held.get(table)===marks.at_mark[table]));
     return [table,{since,mark:resume ? String(progress.mark) : quiet ? since : String(marks.max_hub_at),after:resume ? String(progress.after) : undefined,quiet}];
   }));
   const fullRows=tables.filter(t=>walks.get(t)!.since===''&&!walks.get(t)!.quiet);
@@ -322,11 +360,20 @@ async function syncLocked(db: SqlDriver, hub: Hub, options: SyncOptions): Promis
     return reply.batch[0];
   };
   report();
-  for (const table of tables) {
+  // Writes trust the replica once every catalog table is current; each table's own
+  // certificate then decides whether it, and what its rules read, can be edited.
+  const certify=async()=>{
+    if((await coverageSchema(db)).signature!==coverageSignature) throw new Error('schema changed during sync; retry before certifying coverage');
+    await db.run("INSERT OR REPLACE INTO _core_state(key,value) VALUES ('coverage_phase','ready')");
+    // A first round has no completed one to report yet, and writes must already refuse its exclusions.
+    await db.run("INSERT OR IGNORE INTO _core_state(key,value) VALUES ('skipped_tables',?)",[JSON.stringify(result.skipped)]);
+  };
+  for (let index=0; index<tables.length; index++) {
+    const table=tables[index];
     const cols=columns.get(table)!;
     const {since,quiet}=walks.get(table)!;
     let {mark,after}=walks.get(table)!;
-    let received=0;
+    let received=0, refill=false;
     progress.table=table;
     if(!quiet) do {
       const page=await fetchPage(table,after,received);
@@ -352,7 +399,7 @@ async function syncLocked(db: SqlDriver, hub: Hub, options: SyncOptions): Promis
         // the remote spelling for the JS filter (NOCASE/RTRIM IDs need not match).
         const pending=new Set((await db.all(`SELECT json_extract(r.value,'$.id') AS id FROM json_each(?) r JOIN ${qident(table)} t ON t.id=json_extract(r.value,'$.id') JOIN _core_pending p ON p.tbl=? AND t.id=p.row_id WHERE json_extract(r.value,'$.updated_at')>t.updated_at`,[JSON.stringify(page.rows),table])).map(r=>r.id));
         // An incremental window takes new rows that reach its floor, and changes to rows it holds.
-        const floor=windowed.has(table) && since!=='' ? await windowFloor(db,table,budget) : '';
+        const floor=windowed.has(table) && walks.get(table)!.since!=='' ? await windowFloor(db,table,budget) : '';
         const held=floor ? new Set((await db.all(`SELECT id FROM ${qident(table)} WHERE id IN (SELECT value FROM json_each(?))`,[JSON.stringify(page.rows.map((r:Row)=>r.id))])).map(r=>r.id)) : null;
         const applicable=page.rows.filter((row:Row)=>{
           if(pending.has(row.id)) { deferred.add(table); return false; }
@@ -367,7 +414,14 @@ async function syncLocked(db: SqlDriver, hub: Hub, options: SyncOptions): Promis
       progress.rowsReceived+=page.rows.length;
       report();
       after=page.next_cursor;
-    } while (after);
+      if(after && windowed.has(table) && onDemand.includes(table) && walks.get(table)!.since!=='' && received>=budget) {
+        // So far behind that fetching the newest rows afresh is cheaper than every change since.
+        walks.get(table)!.since='';
+        received=0;
+        after=undefined;
+        refill=true;
+      } else refill=false;
+    } while (after || refill);
     const held=table==='history' ? new Set((await db.all('SELECT tbl,row_id FROM _core_rejected UNION SELECT tbl,row_id FROM _core_history_hold')).map(r=>JSON.stringify([r.tbl,r.row_id]))) : new Set();
     const bad: Row[]=[];
     let sequence=0;
@@ -462,23 +516,25 @@ async function syncLocked(db: SqlDriver, hub: Hub, options: SyncOptions): Promis
       if(!deferred.has(table)) await db.run('INSERT OR REPLACE INTO _core_coverage(tbl,endpoint,schema,pull,version) VALUES (?,?,?,?,?)',[table,hub.endpoint,coverageSignature,pull,COVERAGE_VERSION]);
       await db.run('DELETE FROM _core_pull_progress WHERE tbl=?',[table]);
       if(windowed.has(table)) await evictWindow(db,table,budget);
+      if(catalogs.delete(table) && !catalogs.size) await certify();
       // Only a table whose newest arrival is the cursor it just took can be
       // asked again by the inclusive pull; remember how much of that mark it holds.
       if(!quiet) {
-        if(!deferred.has(table) && pull!=='' && String(marks.tables[table])===pull) await db.run('INSERT OR REPLACE INTO _core_pull_marks(tbl,n) VALUES (?,?)',[table,Number((await db.all(`SELECT count(*) AS n FROM ${qident(table)} WHERE hub_at=?`,[pull]))[0]?.n ?? 0)]);
+        // A window leaves out rows it was sent, so it remembers the hub's own count instead.
+        if(!deferred.has(table) && pull!=='' && String(marks.tables[table])===pull) await db.run('INSERT OR REPLACE INTO _core_pull_marks(tbl,n) VALUES (?,?)',[table,windowed.has(table) && Number.isSafeInteger(marks.at_mark?.[table]) ? marks.at_mark[table] : Number((await db.all(`SELECT count(*) AS n FROM ${qident(table)} WHERE hub_at=?`,[pull]))[0]?.n ?? 0)]);
         else await db.run('DELETE FROM _core_pull_marks WHERE tbl=?',[table]);
       }
     });
     if(!quiet) { progress.tablesDone++; report(); }
+    await arrange(index+1);
   }
   if(tables.includes('catalog_history_dates') && allTables.includes('history'))
     await syncDateEvents(db,post,tables,String(marks.max_hub_at),String(marks.tables.history),marks.at_mark?.history);
-  // Certification and completion commit only after every request succeeds.
+  // Completion commits only after every request succeeds.
   // Rejected rows wait in the inbox; they do not make a finished round unsuccessful.
   await db.transaction(async()=>{
-    if((await coverageSchema(db)).signature!==coverageSignature) throw new Error('schema changed during sync; retry before certifying coverage');
+    await certify();
     await db.run("INSERT OR REPLACE INTO _core_state(key,value) VALUES ('hub',?)",[hub.endpoint]);
-    await db.run("INSERT OR REPLACE INTO _core_state(key,value) VALUES ('coverage_phase','ready')");
     await db.run("INSERT OR REPLACE INTO _core_state(key,value) VALUES ('skipped_tables',?)",[JSON.stringify(result.skipped)]);
     await db.run("INSERT OR REPLACE INTO _core_state(key,value) VALUES ('last_sync',?)",[checkpoint]);
   });

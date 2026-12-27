@@ -178,7 +178,9 @@ test.each(['bootstrap', 'catalog'])('failed %s metadata never authorizes writes 
     if (route === '/v1/rows/pull' && body.table === 'items') throw new Error('metadata interrupted');
     return hub.post(route, body);
   } })).rejects.toThrow('metadata interrupted');
-  await blocked(db, 'coverage', { name: 'Cannot bypass missing rules' });
+  // Every catalog table is current, so only a table whose own rows never finished arriving stays blocked.
+  if (mode === 'bootstrap') await blocked(db, 'coverage', { name: 'Cannot bypass missing rules' });
+  else expect((await core.writeability(db, { table: 'items' })).writable).toBe(true);
   await core.sync(db, hub);
   expect((await core.writeability(db, { table: 'items' })).writable).toBe(true);
 });

@@ -33,4 +33,8 @@ export interface Hub {
   post(route: string, body: Row): Promise<{ data: unknown; date?: string }>;
   /** Optional: told as a sync round advances, for host status. */
   progress?(state: SyncProgress): void;
+  /** Optional: the tables the reader needs now, most urgent first. Asked again after
+   * every table, so a round pulls these before the rest. An on-demand table is pulled
+   * only while listed. */
+  focus?(): string[];
 }

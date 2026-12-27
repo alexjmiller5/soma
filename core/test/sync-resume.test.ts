@@ -16,24 +16,63 @@ function hubDDL(remote: any, ddl: string) {
   remote.db.query('INSERT INTO _schema_log(applied_at,ddl) VALUES (?,?)').run(T2, ddl);
 }
 
-test('a schema change in another table keeps incremental pulls; only the changed table re-pulls in full', async () => {
+test('a replayed column change keeps every cursor and pulls only rows that changed', async () => {
   const { db, remote, hub, requests } = setup();
-  remote.db.query('INSERT INTO items(id,name,updated_at,hub_at) VALUES (?,?,?,?)').run('a', 'A', T0, T1);
+  remote.db.query('INSERT INTO items(id,name,qty,updated_at,hub_at) VALUES (?,?,?,?,?)').run('a', 'A', 1, T0, T1);
+  remote.db.query('INSERT INTO items(id,name,qty,updated_at,hub_at) VALUES (?,?,?,?,?)').run('b', 'B', 2, T0, T1);
   remote.db.query('INSERT INTO history(id,tbl,row_id,col,updated_at,hub_at) VALUES (?,?,?,?,?,?)').run('h', 'items', 'a', 'name', T0, T1);
   await sync(db, hub);
-  hubDDL(remote, 'ALTER TABLE history ADD COLUMN note TEXT');
+  hubDDL(remote, "ALTER TABLE items ADD COLUMN color TEXT DEFAULT 'plain'");
+  hubDDL(remote, 'ALTER TABLE items RENAME COLUMN qty TO amount');
+  hubDDL(remote, 'ALTER TABLE history DROP COLUMN note'.replace('note', 'origin'));
+  // Values filled in after the change arrive like any other edit.
+  remote.db.query("UPDATE items SET color='red',updated_at=?,hub_at=? WHERE id='a'").run(T1, T2);
   requests.length = 0;
   await sync(db, hub);
-  expect(pulls(requests, 'items').map(b => b.since)).toEqual([]);
-  expect(pulls(requests, 'history').map(b => b.since)).toEqual(['']);
-  // A column the hub filled before this replica's cursor needs that table's full pull.
+  expect(pulls(requests, 'items').map(b => b.since)).toEqual([T1]);
+  expect(pulls(requests, 'history')).toEqual([]);
+  expect(await db.all('SELECT id,amount,color FROM items ORDER BY id')).toEqual([{ id: 'a', amount: 1, color: 'red' }, { id: 'b', amount: 2, color: 'plain' }]);
+  expect(await coverageProblem(db)).toBeNull();
+  requests.length = 0;
+  await sync(db, hub);
+  expect(requests.map(r => r.route)).toEqual(['/v1/cursor']);
+});
+
+test('a table rename still pulls the table in full', async () => {
+  const { db, remote, hub, requests } = setup();
+  remote.db.query('INSERT INTO items(id,name,updated_at,hub_at) VALUES (?,?,?,?)').run('a', 'A', T0, T1);
+  await sync(db, hub);
+  hubDDL(remote, 'ALTER TABLE items RENAME TO things');
+  requests.length = 0;
+  await sync(db, hub);
+  expect(pulls(requests, 'things').map(b => b.since)).toEqual(['']);
+  expect(await db.all('SELECT id FROM things')).toEqual([{ id: 'a' }]);
+});
+
+test('a new arrival column still pulls its table in full', async () => {
+  const { db, remote, hub, requests } = setup();
+  hubDDL(remote, 'CREATE TABLE legacy (id TEXT PRIMARY KEY, name TEXT, created_at TEXT, updated_at TEXT, deleted_at TEXT)');
+  remote.db.query('INSERT INTO legacy(id,name,updated_at) VALUES (?,?,?)').run('a', 'A', T0);
+  remote.db.query('INSERT INTO items(id,name,updated_at,hub_at) VALUES (?,?,?,?)').run('a', 'A', T0, T1);
+  await sync(db, hub);
+  hubDDL(remote, `ALTER TABLE legacy ADD COLUMN hub_at TEXT DEFAULT '${T2}'`);
+  requests.length = 0;
+  await sync(db, hub);
+  expect(pulls(requests, 'legacy').map(b => b.since)).toEqual(['']);
+});
+
+test('a column change never revives a certificate that was already stale', async () => {
+  const { db, remote, hub, requests } = setup();
+  remote.db.query('INSERT INTO items(id,name,updated_at,hub_at) VALUES (?,?,?,?)').run('a', 'A', T0, T1);
+  await sync(db, hub);
+  await db.run('ALTER TABLE items ADD COLUMN stray TEXT');
+  await db.run('ALTER TABLE items DROP COLUMN name');
+  hubDDL(remote, 'ALTER TABLE items DROP COLUMN name');
+  hubDDL(remote, 'ALTER TABLE items ADD COLUMN stray TEXT');
   hubDDL(remote, 'ALTER TABLE items ADD COLUMN color TEXT');
-  remote.db.query("UPDATE items SET color='red',updated_at=?,hub_at=? WHERE id='a'").run(T1, T0_5);
   requests.length = 0;
   await sync(db, hub);
   expect(pulls(requests, 'items').map(b => b.since)).toEqual(['']);
-  expect(pulls(requests, 'history').map(b => b.since)).toEqual([]);
-  expect(await db.all("SELECT color FROM items WHERE id='a'")).toEqual([{ color: 'red' }]);
 });
 
 test('a replayed index keeps its table\'s incremental pull and renews coverage in the same round', async () => {
