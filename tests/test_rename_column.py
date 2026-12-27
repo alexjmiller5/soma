@@ -86,7 +86,20 @@ EVERY_PLACE = {
     "version": 2,
     "columns": ["name", "status"],
     "filters": [{"column": "name", "op": "contains", "value": "A"}],
-    "groups": [{"match": "any", "filters": [{"column": "name", "op": "empty"}]}],
+    "groups": [
+        {
+            "match": "any",
+            "filters": [{"column": "name", "op": "empty"}],
+            "groups": [{"match": "all", "filters": [{"column": "name", "op": "not_empty"}]}],
+        }
+    ],
+    "presentation": {
+        "kind": "chart",
+        "xColumn": "name",
+        "seriesColumn": "name",
+        "measure": "count",
+        "chartKind": "bar",
+    },
     "sort": [{"column": "name", "direction": "asc"}],
     "widths": {"status": 120, "name": 200},
     "wrap": ["name"],

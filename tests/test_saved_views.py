@@ -278,12 +278,23 @@ def test_drop_column_prunes_saved_filters_and_syncs_the_revised_view(db, tmp_pat
         "groups": [
             {"match": "any", "filters": [removed, kept]},
             {"match": "all", "filters": [removed]},
+            {
+                "match": "any",
+                "filters": [removed],
+                "groups": [
+                    {"match": "all", "filters": [kept, removed]},
+                    {"match": "all", "filters": [removed]},
+                ],
+            },
         ],
     }
     revised = {
         "version": 2,
         "filters": [kept],
-        "groups": [{"match": "any", "filters": [kept]}],
+        "groups": [
+            {"match": "any", "filters": [kept]},
+            {"match": "any", "filters": [], "groups": [{"match": "all", "filters": [kept]}]},
+        ],
     }
     with connect(db) as conn:
         conn.execute("UPDATE views SET definition=? WHERE id='shared'", (json.dumps(definition),))

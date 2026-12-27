@@ -1796,7 +1796,16 @@ def rename_refs(conn, old: str, new: str) -> None:
 
 # Saved-view definition places that name a column (core/src/saved-views.ts).
 _VIEW_LISTS = ("columns", "wrap")
-_VIEW_PRESENTATION = ("dateColumn", "endDateColumn", "coverColumn", "groupColumn")
+_VIEW_PRESENTATION = (
+    "dateColumn",
+    "endDateColumn",
+    "coverColumn",
+    "groupColumn",
+    "xColumn",
+    "valueColumn",
+    "seriesColumn",
+    "endColumn",
+)
 
 
 def _rename_view_column(definition: dict, old: str, new: str) -> dict:
@@ -1806,6 +1815,18 @@ def _rename_view_column(definition: dict, old: str, new: str) -> dict:
     def filters(items):
         return [{**f, "column": col(f.get("column"))} if isinstance(f, dict) else f for f in items]
 
+    def grouped(items):
+        return [
+            {
+                **g,
+                "filters": filters(g["filters"]),
+                **({"groups": grouped(g["groups"])} if isinstance(g.get("groups"), list) else {}),
+            }
+            if isinstance(g, dict) and isinstance(g.get("filters"), list)
+            else g
+            for g in items
+        ]
+
     d = dict(definition)
     for key in _VIEW_LISTS:
         if isinstance(d.get(key), list):
@@ -1813,12 +1834,7 @@ def _rename_view_column(definition: dict, old: str, new: str) -> dict:
     if isinstance(d.get("filters"), list):
         d["filters"] = filters(d["filters"])
     if isinstance(d.get("groups"), list):
-        d["groups"] = [
-            {**g, "filters": filters(g["filters"])}
-            if isinstance(g, dict) and isinstance(g.get("filters"), list)
-            else g
-            for g in d["groups"]
-        ]
+        d["groups"] = grouped(d["groups"])
     if isinstance(d.get("sort"), list):
         d["sort"] = [
             {**s, "column": col(s.get("column"))} if isinstance(s, dict) else s for s in d["sort"]
@@ -1944,20 +1960,27 @@ def drop_view_filters(conn, table: str, removed: set[str]) -> None:
             )
         ]
 
+    def prune_groups(groups):
+        kept = []
+        for group in groups:
+            if isinstance(group, dict) and isinstance(filters := group.get("filters"), list):
+                filtered = prune(filters)
+                inner = group.get("groups")
+                nested = prune_groups(inner) if isinstance(inner, list) else inner
+                if (filters or inner) and not filtered and not nested:
+                    continue
+                group = {**group, "filters": filtered}
+                if isinstance(nested, list):
+                    group["groups"] = nested
+            kept.append(group)
+        return kept
+
     def rewrite(definition):
         revised = dict(definition)
         if isinstance(filters := revised.get("filters"), list):
             revised["filters"] = prune(filters)
         if isinstance(groups := revised.get("groups"), list):
-            kept = []
-            for group in groups:
-                if isinstance(group, dict) and isinstance(filters := group.get("filters"), list):
-                    filtered = prune(filters)
-                    if filters and not filtered:
-                        continue
-                    group = {**group, "filters": filtered}
-                kept.append(group)
-            revised["groups"] = kept
+            revised["groups"] = prune_groups(groups)
         return revised
 
     _rewrite_view_definitions(conn, table, rewrite)

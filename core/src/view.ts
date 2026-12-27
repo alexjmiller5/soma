@@ -2,8 +2,8 @@ import { historySource } from './history-date.ts';
 import { qident, validEditTimestamp, validLocalTime, type Property, type Row } from "./validate.ts";
 import { compileSearch } from './search.ts';
 
-import type { View, Filter, CalendarContext, CalendarSlot, ReadPlanKind, ReadPlanParameter } from './contract.generated.ts';
-export type { Filter, View } from './contract.generated.ts';
+import type { View, Filter, FilterGroup, CalendarContext, CalendarSlot, ReadPlanKind, ReadPlanParameter } from './contract.generated.ts';
+export type { Filter, FilterGroup, View } from './contract.generated.ts';
 
 const SYSTEM_COLUMNS = new Set(["id", "created_at", "updated_at", "deleted_at", "hub_at"]);
 
@@ -205,11 +205,15 @@ function compile(view: View, properties: Property[], requireCalendar: boolean | 
     return conditions[0]!;
   };
   for (const filter of view.filters ?? []) where.push(filterSQL(filter));
-  for (const group of view.groups ?? []) {
-    checkObject(group,['match','filters'],'filter group');
-    if (!['all','any'].includes(group.match) || !Array.isArray(group.filters) || !group.filters.length || group.filters.length>64) throw new Error('Invalid filter group');
-    where.push(`(${group.filters.map(filterSQL).join(group.match==='all'?' AND ':' OR ')})`);
-  }
+  let groupCount=0;
+  const groupSQL = (group: FilterGroup, depth: number): string => {
+    if (++groupCount>64 || depth>3) throw new Error('View exceeds filter group limit');
+    checkObject(group,['match','filters','groups'],'filter group');
+    if (!['all','any'].includes(group.match) || !Array.isArray(group.filters) || group.filters.length>64
+      || (group.groups!==undefined && !Array.isArray(group.groups)) || !(group.filters.length+(group.groups?.length ?? 0))) throw new Error('Invalid filter group');
+    return `(${[...group.filters.map(filterSQL),...(group.groups ?? []).map(inner=>groupSQL(inner,depth+1))].join(group.match==='all'?' AND ':' OR ')})`;
+  };
+  for (const group of view.groups ?? []) where.push(groupSQL(group,1));
 
   if (view.search) {
     const query = compileSearch(view.search);

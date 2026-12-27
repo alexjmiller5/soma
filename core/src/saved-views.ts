@@ -1,4 +1,4 @@
-import type { CalendarPolicy, Catalog, ResolveViewDefinitionArgs, ResolvedViewDefinition, DeleteViewArgs, ListViewsArgs, SaveViewArgs, SavedViewDefinition, SavedViewList, SavedViewRecord, View } from './contract.generated.ts';
+import type { CalendarPolicy, Catalog, ResolveViewDefinitionArgs, ResolvedViewDefinition, DeleteViewArgs, ListViewsArgs, FilterGroup, SaveViewArgs, SavedViewDefinition, SavedViewList, SavedViewRecord, View } from './contract.generated.ts';
 import type { SqlDriver } from './driver.ts';
 import { readCatalog } from './catalog.ts';
 import { qident, type Row } from './validate.ts';
@@ -62,7 +62,7 @@ function presentationColumns(value: unknown, catalog: Catalog, table: string): s
     table: ['kind'], calendar: ['kind','dateColumn','endDateColumn'],
     gallery: ['kind','coverColumn'], board: ['kind','groupColumn'],
     chart: ['kind','xColumn','bucket','measure','valueColumn','seriesColumn','chartKind',
-      'range','rangeStart','rangeEnd','percent','runningTotal','trailingAverage','hideAmounts','hiddenSeries'],
+      'endColumn','range','rangeStart','rangeEnd','percent','runningTotal','runningFromFirst','trailingAverage','hideAmounts','hiddenSeries','markerTopics'],
   };
   if (typeof value.kind !== 'string' || !Object.hasOwn(keys,value.kind)) throw new Error('Invalid view presentation kind.');
   object(value,keys[value.kind]);
@@ -85,28 +85,32 @@ function presentationColumns(value: unknown, catalog: Catalog, table: string): s
     const dates = ['date','datetime','date_or_datetime'], labels = ['select','text','bool'];
     property('xColumn',[...dates,...labels],true);
     const dated = dates.includes(catalog.properties.find(p => p.tbl === table && p.col === value.xColumn)?.type ?? '');
-    const counting = value.measure === 'count';
-    if (!['count','sum','average','closing'].includes(value.measure as string) || !['bar','area','line'].includes(value.chartKind as string)
+    const counting = value.measure === 'count' || value.measure === 'open';
+    if (!['count','sum','average','closing','open'].includes(value.measure as string) || !['bar','area','line'].includes(value.chartKind as string)
       || dated !== ['day','week','month','year'].includes(value.bucket as string) || (!dated && value.bucket !== undefined)
       || counting !== (value.valueColumn === undefined)) throw new Error('Invalid chart presentation.');
     property('valueColumn',['number','int'],!counting);
     property('seriesColumn',labels,false);
+    property('endColumn',dates,value.measure === 'open');
+    if (value.measure !== 'open' && value.endColumn !== undefined) throw new Error('Invalid chart presentation.');
     const day = (v: unknown) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v)
       && new Date(v+'T00:00:00Z').toJSON()?.slice(0,10) === v;
-    const { range, rangeStart, rangeEnd, hiddenSeries } = value;
-    const flags = ['percent','runningTotal','trailingAverage','hideAmounts'];
+    const { range, rangeStart, rangeEnd, hiddenSeries, markerTopics } = value;
+    const flags = ['percent','runningTotal','runningFromFirst','trailingAverage','hideAmounts'];
     if (flags.some(k => value[k] !== undefined && typeof value[k] !== 'boolean')) throw new Error('Invalid chart options.');
     // Only a date axis has a range, a running total, a trailing average or a last day.
-    if (!dated && (value.measure === 'closing' || [range,rangeStart,rangeEnd,value.runningTotal,value.trailingAverage].some(v => v !== undefined)))
+    if (!dated && (value.measure === 'closing' || value.measure === 'open' || [range,rangeStart,rangeEnd,value.runningTotal,value.trailingAverage,markerTopics].some(v => v !== undefined)))
       throw new Error('This chart option needs a date axis.');
     // An average or a closing level cannot be added up over time.
     if (value.runningTotal && !['count','sum'].includes(value.measure as string)) throw new Error('A running total needs a count or a sum.');
+    if (value.runningFromFirst && !value.runningTotal) throw new Error('Counting from the first record needs a running total.');
     if (range !== undefined && (rangeStart !== undefined || rangeEnd !== undefined
       || !['last_7_days','last_30_days','last_90_days','last_year','month_to_date','year_to_date'].includes(range as string))) throw new Error('Invalid chart range.');
     if ((rangeStart === undefined) !== (rangeEnd === undefined)
       || (rangeStart !== undefined && (!day(rangeStart) || !day(rangeEnd) || (rangeStart as string) > (rangeEnd as string)))) throw new Error('Invalid chart range.');
-    if (hiddenSeries !== undefined && (value.seriesColumn === undefined || !Array.isArray(hiddenSeries)
-      || hiddenSeries.some(v => typeof v !== 'string') || new Set(hiddenSeries).size !== hiddenSeries.length)) throw new Error('Invalid hidden chart series.');
+    const names = (v: unknown) => Array.isArray(v) && v.every(n => typeof n === 'string') && new Set(v).size === v.length;
+    if (hiddenSeries !== undefined && (value.seriesColumn === undefined || !names(hiddenSeries))) throw new Error('Invalid hidden chart series.');
+    if (markerTopics !== undefined && !names(markerTopics)) throw new Error('Invalid chart marker topics.');
   }
   return columns;
 }
@@ -116,17 +120,23 @@ class UnavailableView extends Error {}
 function withoutFilters<T extends Pick<View, 'filters' | 'groups'>>(definition: T, remove: (column: string) => boolean): T {
   const keep = (filter: NonNullable<View['filters']>[number]) =>
     typeof filter?.column !== 'string' || !remove(filter.column);
+  const prune = (groups: FilterGroup[]): FilterGroup[] => groups.flatMap(group => {
+    if (!Array.isArray(group?.filters)) return [group];
+    const inner = Array.isArray(group.groups) ? prune(group.groups) : group.groups;
+    if (!group.filters.length && !group.groups?.length) return [group];
+    const remaining = group.filters.filter(keep);
+    return remaining.length || inner?.length ? [{ ...group, filters: remaining, ...(inner ? { groups: inner } : {}) }] : [];
+  });
   const { filters, groups } = definition;
   return {
     ...definition,
     ...(Array.isArray(filters) ? { filters: filters.filter(keep) } : {}),
-    ...(Array.isArray(groups) ? { groups: groups.flatMap(group => {
-      if (!Array.isArray(group?.filters) || !group.filters.length) return [group];
-      const remaining = group.filters.filter(keep);
-      return remaining.length ? [{ ...group, filters: remaining }] : [];
-    }) } : {}),
+    ...(Array.isArray(groups) ? { groups: prune(groups) } : {}),
   };
 }
+/** Every condition of a view, however deeply grouped. */
+const allFilters = ({ filters, groups }: { filters?: View['filters']; groups?: FilterGroup[] }): NonNullable<View['filters']> =>
+  [...(filters ?? []), ...(groups ?? []).flatMap(allFilters)];
 
 async function availableColumns(db: SqlDriver, catalog: Catalog, table: string): Promise<Set<unknown>> {
   const columns = new Set((await db.all(`PRAGMA main.table_info(${qident(table)})`)).map(c => c.name));
@@ -148,7 +158,7 @@ async function definitionView(db: SqlDriver, catalog: Catalog, table: string, va
     const { version, widths, wrap, timeZone, dayStartMinutes, actions: _actions, layout: _layout, presentation, ...query } = value;
     view = { table, ...query } as View;
     validateView(view, catalog.properties);
-    const filters=[...(view.filters ?? []),...(view.groups ?? []).flatMap(g=>g.filters)];
+    const filters=allFilters(view);
     if (version===1 && (filters.some(f=>f.relative!==undefined) || view.sort?.some(s=>s.mode!==undefined))) throw new Error('View extensions require version 2.');
     if (timeZone!==undefined && (typeof timeZone!=='string' || timeZone.length>100 || !/^[A-Za-z_]+(?:\/[A-Za-z0-9_+.-]+)*$/.test(timeZone))) throw new Error('Invalid saved-view timezone.');
     if (dayStartMinutes!==undefined && (typeof dayStartMinutes!=='number' || !Number.isInteger(dayStartMinutes)
@@ -232,7 +242,7 @@ export async function resolveViewDefinition(db: SqlDriver, args: ResolveViewDefi
 /** Internal action lookup; the caller holds the writer transaction. */
 /** The host calendar a saved view needs: its pinned zone, or the reading device's zone when it has none. */
 export function calendarPolicy(definition: SavedViewDefinition): CalendarPolicy | null {
-  const relative=[...(definition.filters ?? []),...(definition.groups ?? []).flatMap(g=>g.filters)].some(f=>f.relative!==undefined);
+  const relative=allFilters(definition).some(f=>f.relative!==undefined);
   if (definition.version!==2 || (!definition.timeZone && !relative)) return null;
   return {...(definition.timeZone ? {timeZone:definition.timeZone} : {}),dayStartMinutes:definition.dayStartMinutes ?? 0};
 }

@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { compileView, displayName, type Filter, type View } from "../src/view.ts";
+import { compileView, displayName, type Filter, type FilterGroup, type View } from "../src/view.ts";
 import type { Property, Row } from "../src/validate.ts";
 
 const properties: Property[] = [
@@ -51,6 +51,20 @@ describe("compileView against SQLite", () => {
   function ids(view: Partial<View> = {}, catalog = properties) {
     return rows(view, catalog).map((row) => row.id);
   }
+
+  test("groups nest three deep and no deeper", () => {
+    const score = (value: number): Filter => ({ column: "score", op: "eq", value });
+    const enabled: Filter = { column: "enabled", op: "eq", value: 0 };
+    // enabled is 0 and (score is 20 or (score is 10 and (caption contains alpha or notes is empty)))
+    const inner: FilterGroup = { match: "any", filters: [{ column: "caption", op: "contains", value: "alpha" }, { column: "notes", op: "empty" }] };
+    const middle: FilterGroup = { match: "all", filters: [score(10)], groups: [inner] };
+    expect(ids({ filters: [enabled], groups: [{ match: "any", filters: [score(20)], groups: [middle] }] })).toEqual(["a", "c"]);
+    expect(ids({ groups: [{ match: "any", filters: [], groups: [middle] }] })).toEqual(["a"]);
+    for (const groups of [
+      [{ match: "any", filters: [], groups: [] }],
+      [{ match: "any", filters: [], groups: [{ match: "any", filters: [], groups: [{ match: "any", filters: [], groups: [inner] }] }] }],
+    ] as FilterGroup[][]) expect(() => ids({ groups })).toThrow();
+  });
 
   test("defaults to live rows in id order and trash selects only tombstones", () => {
     expect(ids()).toEqual(["a", "b", "c", "d", "e"]);

@@ -434,8 +434,10 @@ test('presentation settings round-trip independently of SQL projections', async 
     {kind:'chart',xColumn:'status',measure:'count',chartKind:'line'},
     {kind:'chart',xColumn:'start',bucket:'year',measure:'closing',valueColumn:'qty',seriesColumn:'status',chartKind:'area',
       range:'last_90_days',percent:true,trailingAverage:true,hideAmounts:true,hiddenSeries:['A','']},
+    {kind:'chart',xColumn:'start',endColumn:'end',bucket:'week',measure:'open',chartKind:'area',markerTopics:['Money']},
+    {kind:'chart',xColumn:'start',bucket:'month',measure:'count',chartKind:'bar',runningTotal:true,runningFromFirst:true},
   ] satisfies core.ViewPresentation[]) {
-    const saved = await save(db,{table:'items',name:presentation.kind+(presentation.chartKind??''),definition:{version:2,presentation}});
+    const saved = await save(db,{table:'items',name:presentation.kind+(presentation.chartKind??'')+(presentation.measure??''),definition:{version:2,presentation}});
     expect(saved.definition).toEqual({version:2,presentation});
     expect(saved.view).toEqual({table:'items'});
     expect((await list(db)).views.find(v=>v.id===saved.id)?.definition).toEqual(saved.definition);
@@ -461,10 +463,12 @@ test('presentation validates catalog types, version and exact allowed keys witho
     {kind:'chart',xColumn:'start',bucket:'decade',measure:'count',chartKind:'bar'}, {kind:'chart',xColumn:'status',measure:'count',chartKind:'pie'},
     {kind:'chart',xColumn:'status',measure:'count',chartKind:'bar',seriesColumn:'qty'},
     ...[{range:'forever'},{rangeStart:'2026-01-01'},{rangeStart:'2026-02-30',rangeEnd:'2026-03-01'},{rangeStart:'2026-02-01',rangeEnd:'2026-01-01'},
-      {range:'last_year',rangeStart:'2026-01-01',rangeEnd:'2026-02-01'},{percent:'yes'},{hiddenSeries:['A']},{hiddenSeries:['A','A'],seriesColumn:'status'}]
+      {range:'last_year',rangeStart:'2026-01-01',rangeEnd:'2026-02-01'},{percent:'yes'},{hiddenSeries:['A']},{hiddenSeries:['A','A'],seriesColumn:'status'},
+      {measure:'open'},{measure:'open',endColumn:'status'},{endColumn:'start'},{runningFromFirst:true},{markerTopics:['A','A']},{markerTopics:'A'}]
       .map(extra => ({kind:'chart',xColumn:'start',bucket:'month',measure:'count',chartKind:'bar',...extra})),
     {kind:'chart',xColumn:'start',bucket:'month',measure:'average',valueColumn:'qty',chartKind:'bar',runningTotal:true},
     {kind:'chart',xColumn:'status',measure:'count',chartKind:'bar',runningTotal:true},
+    {kind:'chart',xColumn:'status',measure:'count',chartKind:'bar',markerTopics:['A']},
     {kind:'chart',xColumn:'status',measure:'closing',valueColumn:'qty',chartKind:'bar'}]) {
     await expect(save(db,{table:'items',name:'Invalid',definition:{version:2,presentation}})).rejects.toThrow();
   }
@@ -551,17 +555,20 @@ test('old missing filters are removed from the read definition and deprecated fi
   const original = {
     version: 2,
     filters: [removed, deprecated, active],
-    groups: [{ match: 'any', filters: [removed, deprecated, active] }, { match: 'all', filters: [removed] }],
+    groups: [{ match: 'any', filters: [removed, deprecated, active] }, { match: 'all', filters: [removed] },
+      { match: 'any', filters: [removed], groups: [{ match: 'all', filters: [active, removed] }, { match: 'all', filters: [removed] }] }],
   };
   await insert(db, 'old', original);
   await db.run('ALTER TABLE items DROP COLUMN qty');
   const opened = (await list(db)).views[0];
   expect(opened.unavailable).toBeNull();
   expect(opened.definition).toEqual({
-    version: 2, filters: [deprecated, active], groups: [{ match: 'any', filters: [deprecated, active] }],
+    version: 2, filters: [deprecated, active], groups: [{ match: 'any', filters: [deprecated, active] },
+      { match: 'any', filters: [], groups: [{ match: 'all', filters: [active] }] }],
   });
   expect(opened.view).toEqual({
-    table: 'items', filters: [active], groups: [{ match: 'any', filters: [active] }],
+    table: 'items', filters: [active], groups: [{ match: 'any', filters: [active] },
+      { match: 'any', filters: [], groups: [{ match: 'all', filters: [active] }] }],
   });
   expect(JSON.parse(String((await db.all('SELECT definition FROM views'))[0].definition))).toEqual(original);
   await save(db, { id: 'old', name: 'Renamed', table: 'items', expectedUpdatedAt: opened.updated_at, definition: opened.definition });
