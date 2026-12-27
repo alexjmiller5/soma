@@ -19,9 +19,12 @@ CLI.
 
 Saved-view v2 presentation metadata selects table, Calendar, Gallery, select-grouped
 Board or Chart rendering. A chart names an x column (a date with a `bucket` of day,
-week or month, or a select, text or bool), a `measure` (count, or sum or average of a
-numeric `valueColumn`), an optional `seriesColumn` and a `chartKind` (bar or line);
-hosts aggregate the rows they loaded. The canonical validator checks referenced live catalog properties.
+week, month or year, or a select, text or bool), a `measure` (count, or sum, average or
+`closing` of a numeric `valueColumn`; closing sums each bucket's last recorded day), an
+optional `seriesColumn` with its `hiddenSeries`, a `chartKind` (bar, area or line), and
+optionally a relative `range` or a `rangeStart` and `rangeEnd`, `percent`,
+`runningTotal`, `trailingAverage` and `hideAmounts`; hosts aggregate the rows they
+loaded, and may pass `compileView` or `readRows` a maximum above the 200-row page. The canonical validator checks referenced live catalog properties.
 `calendarRows` and `boardRows` are pure shared presentation operations over loaded
 rows; they do not bypass query pagination or write records. Calendar hosts provide
 civil-day bounds through the existing timezone/day-boundary contract. Date-only

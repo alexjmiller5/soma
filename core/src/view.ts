@@ -19,10 +19,12 @@ function checkObject(value: unknown, keys: string[], label: string): asserts val
  * (ASCII case-insensitive text, exact JSON array membership). Empty includes
  * NULL, empty strings and, for multi-value properties, empty JSON arrays.
  * Nonempty search requires the prepared local FTS index. Prefer readRows(),
- * which drains its queue and queries in the same transaction.
+ * which drains its queue and queries in the same transaction. A page holds at
+ * most 200 rows; a local caller that needs a whole view at once, such as a
+ * chart, passes a larger maximum.
  */
-export function compileView(view: View, properties: Property[]): { sql: string; params: (string | number | null)[] } {
-  const result = compile(view, properties, true);
+export function compileView(view: View, properties: Property[], maximum = 200): { sql: string; params: (string | number | null)[] } {
+  const result = compile(view, properties, true, maximum);
   return {sql: result.sql, params: result.parameters.map(p => {
     if (p.kind !== 'literal') throw new Error('Unbound calendar parameter');
     return p.value;

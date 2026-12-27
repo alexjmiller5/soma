@@ -29,12 +29,12 @@ import { readUsage, readNotifications, markNotificationsRead, notificationPresen
 import { validateBackup, previewRestore, exportReplica, restoreReplica, listHubBackups, createHubBackup, type BackupFiles } from './backup.ts';
 
 /** Shared queries; hosts own serialization, read-only SQL enforcement and locks. */
-export async function readRows(db: SqlDriver, view: View): Promise<WorkspaceRow[]> {
+export async function readRows(db: SqlDriver, view: View, maximum?: number): Promise<WorkspaceRow[]> {
   const read = async () => {
     const catalog = await readCatalog(db, view.search ? undefined : [view.table]);
     const table = catalog.tables.find(t => t.id === view.table);
     if (!table) throw new Error('Table is not in the catalog');
-    const query = compileView(view, catalog.properties);
+    const query = compileView(view, catalog.properties, maximum);
     if (view.search) await openSearchIndex(db);
     const rows = await db.all(query.sql, query.params);
     return rows.map(record => ({ record, label: displayName(record, typeof table.display === 'string' ? table.display : undefined) }));

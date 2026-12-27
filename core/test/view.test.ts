@@ -79,6 +79,7 @@ describe("compileView against SQLite", () => {
     for (let i = 0; i < 205; i++) insert.run(String(i).padStart(3, "0"));
     expect(rows()).toHaveLength(50);
     expect(rows({ limit: 1000 })).toHaveLength(200);
+    expect(compileView({ table: "group", limit: 1000 }, properties, 5000).params).toEqual([1000, 0]);
     expect(ids({ limit: 200, offset: 200 })).toEqual(["200", "201", "202", "203", "204"]);
     expect(compileView({ table: "group", limit: 7, offset: 3 }, properties).params).toEqual([7, 3]);
   });

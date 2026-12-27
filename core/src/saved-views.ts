@@ -61,7 +61,8 @@ function presentationColumns(value: unknown, catalog: Catalog, table: string): s
   const keys: Record<string,string[]> = {
     table: ['kind'], calendar: ['kind','dateColumn','endDateColumn'],
     gallery: ['kind','coverColumn'], board: ['kind','groupColumn'],
-    chart: ['kind','xColumn','bucket','measure','valueColumn','seriesColumn','chartKind'],
+    chart: ['kind','xColumn','bucket','measure','valueColumn','seriesColumn','chartKind',
+      'range','rangeStart','rangeEnd','percent','runningTotal','trailingAverage','hideAmounts','hiddenSeries'],
   };
   if (typeof value.kind !== 'string' || !Object.hasOwn(keys,value.kind)) throw new Error('Invalid view presentation kind.');
   object(value,keys[value.kind]);
@@ -85,11 +86,27 @@ function presentationColumns(value: unknown, catalog: Catalog, table: string): s
     property('xColumn',[...dates,...labels],true);
     const dated = dates.includes(catalog.properties.find(p => p.tbl === table && p.col === value.xColumn)?.type ?? '');
     const counting = value.measure === 'count';
-    if (!['count','sum','average'].includes(value.measure as string) || !['bar','line'].includes(value.chartKind as string)
-      || dated !== ['day','week','month'].includes(value.bucket as string) || (!dated && value.bucket !== undefined)
+    if (!['count','sum','average','closing'].includes(value.measure as string) || !['bar','area','line'].includes(value.chartKind as string)
+      || dated !== ['day','week','month','year'].includes(value.bucket as string) || (!dated && value.bucket !== undefined)
       || counting !== (value.valueColumn === undefined)) throw new Error('Invalid chart presentation.');
     property('valueColumn',['number','int'],!counting);
     property('seriesColumn',labels,false);
+    const day = (v: unknown) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v)
+      && new Date(v+'T00:00:00Z').toJSON()?.slice(0,10) === v;
+    const { range, rangeStart, rangeEnd, hiddenSeries } = value;
+    const flags = ['percent','runningTotal','trailingAverage','hideAmounts'];
+    if (flags.some(k => value[k] !== undefined && typeof value[k] !== 'boolean')) throw new Error('Invalid chart options.');
+    // Only a date axis has a range, a running total, a trailing average or a last day.
+    if (!dated && (value.measure === 'closing' || [range,rangeStart,rangeEnd,value.runningTotal,value.trailingAverage].some(v => v !== undefined)))
+      throw new Error('This chart option needs a date axis.');
+    // An average or a closing level cannot be added up over time.
+    if (value.runningTotal && !['count','sum'].includes(value.measure as string)) throw new Error('A running total needs a count or a sum.');
+    if (range !== undefined && (rangeStart !== undefined || rangeEnd !== undefined
+      || !['last_7_days','last_30_days','last_90_days','last_year','month_to_date','year_to_date'].includes(range as string))) throw new Error('Invalid chart range.');
+    if ((rangeStart === undefined) !== (rangeEnd === undefined)
+      || (rangeStart !== undefined && (!day(rangeStart) || !day(rangeEnd) || (rangeStart as string) > (rangeEnd as string)))) throw new Error('Invalid chart range.');
+    if (hiddenSeries !== undefined && (value.seriesColumn === undefined || !Array.isArray(hiddenSeries)
+      || hiddenSeries.some(v => typeof v !== 'string') || new Set(hiddenSeries).size !== hiddenSeries.length)) throw new Error('Invalid hidden chart series.');
   }
   return columns;
 }

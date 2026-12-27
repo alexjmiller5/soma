@@ -432,6 +432,8 @@ test('presentation settings round-trip independently of SQL projections', async 
     {kind:'board',groupColumn:'status'},
     {kind:'chart',xColumn:'start',bucket:'month',measure:'sum',valueColumn:'qty',seriesColumn:'status',chartKind:'bar'},
     {kind:'chart',xColumn:'status',measure:'count',chartKind:'line'},
+    {kind:'chart',xColumn:'start',bucket:'year',measure:'closing',valueColumn:'qty',seriesColumn:'status',chartKind:'area',
+      range:'last_90_days',percent:true,trailingAverage:true,hideAmounts:true,hiddenSeries:['A','']},
   ] satisfies core.ViewPresentation[]) {
     const saved = await save(db,{table:'items',name:presentation.kind+(presentation.chartKind??''),definition:{version:2,presentation}});
     expect(saved.definition).toEqual({version:2,presentation});
@@ -456,8 +458,14 @@ test('presentation validates catalog types, version and exact allowed keys witho
     {kind:'chart',xColumn:'status',measure:'sum',chartKind:'bar'}, {kind:'chart',xColumn:'status',measure:'sum',valueColumn:'name',chartKind:'bar'},
     {kind:'chart',xColumn:'status',measure:'count',valueColumn:'qty',chartKind:'bar'},
     {kind:'chart',xColumn:'status',measure:'count',bucket:'month',chartKind:'bar'}, {kind:'chart',xColumn:'start',measure:'count',chartKind:'bar'},
-    {kind:'chart',xColumn:'start',bucket:'year',measure:'count',chartKind:'bar'}, {kind:'chart',xColumn:'status',measure:'count',chartKind:'pie'},
-    {kind:'chart',xColumn:'status',measure:'count',chartKind:'bar',seriesColumn:'qty'}]) {
+    {kind:'chart',xColumn:'start',bucket:'decade',measure:'count',chartKind:'bar'}, {kind:'chart',xColumn:'status',measure:'count',chartKind:'pie'},
+    {kind:'chart',xColumn:'status',measure:'count',chartKind:'bar',seriesColumn:'qty'},
+    ...[{range:'forever'},{rangeStart:'2026-01-01'},{rangeStart:'2026-02-30',rangeEnd:'2026-03-01'},{rangeStart:'2026-02-01',rangeEnd:'2026-01-01'},
+      {range:'last_year',rangeStart:'2026-01-01',rangeEnd:'2026-02-01'},{percent:'yes'},{hiddenSeries:['A']},{hiddenSeries:['A','A'],seriesColumn:'status'}]
+      .map(extra => ({kind:'chart',xColumn:'start',bucket:'month',measure:'count',chartKind:'bar',...extra})),
+    {kind:'chart',xColumn:'start',bucket:'month',measure:'average',valueColumn:'qty',chartKind:'bar',runningTotal:true},
+    {kind:'chart',xColumn:'status',measure:'count',chartKind:'bar',runningTotal:true},
+    {kind:'chart',xColumn:'status',measure:'closing',valueColumn:'qty',chartKind:'bar'}]) {
     await expect(save(db,{table:'items',name:'Invalid',definition:{version:2,presentation}})).rejects.toThrow();
   }
   await expect(save(db,{table:'items',name:'Legacy',definition:{version:1,presentation:{kind:'table'}}})).rejects.toThrow();

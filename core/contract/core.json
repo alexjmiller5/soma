@@ -3803,7 +3803,8 @@
           "enum": [
             "day",
             "week",
-            "month"
+            "month",
+            "year"
           ]
         },
         "measure": {
@@ -3811,7 +3812,8 @@
           "enum": [
             "count",
             "sum",
-            "average"
+            "average",
+            "closing"
           ]
         },
         "valueColumn": {
@@ -3824,8 +3826,44 @@
           "type": "string",
           "enum": [
             "bar",
+            "area",
             "line"
           ]
+        },
+        "range": {
+          "type": "string",
+          "enum": [
+            "last_7_days",
+            "last_30_days",
+            "last_90_days",
+            "last_year",
+            "month_to_date",
+            "year_to_date"
+          ]
+        },
+        "rangeStart": {
+          "type": "string"
+        },
+        "rangeEnd": {
+          "type": "string"
+        },
+        "percent": {
+          "type": "boolean"
+        },
+        "runningTotal": {
+          "type": "boolean"
+        },
+        "trailingAverage": {
+          "type": "boolean"
+        },
+        "hideAmounts": {
+          "type": "boolean"
+        },
+        "hiddenSeries": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         },
         "dateColumn": {
           "type": "string"
@@ -3843,7 +3881,7 @@
       "required": [
         "kind"
       ],
-      "description": "Version 2 display settings, independent of SQL projection. Calendar uses a start date and optional inclusive end-date column. Board groups by a select property. Gallery uses an optional cover property. Chart plots a count, sum or average of a numeric value per x value (a date bucketed by day, week or month, or a select, text or bool), optionally split into series."
+      "description": "Version 2 display settings, independent of SQL projection. Calendar uses a start date and optional inclusive end-date column. Board groups by a select property. Gallery uses an optional cover property. Chart plots a count, sum or average of a numeric value, or the sum on the last recorded day (closing), per x value (a date bucketed by day, week, month or year, or a select, text or bool), optionally split into series. A dated chart may keep a relative range, or a start and end day, a running total and a 14-day trailing average."
     },
     "CalendarRowsArgs": {
       "type": "object",
