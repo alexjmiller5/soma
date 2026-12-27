@@ -416,6 +416,10 @@ it is a complete backup. Never put the data dir inside a file-sync folder
   <table>.<column>` refuses trashing a row while a live row links to it
   through that column (`--off` lifts it); `soma check` lists references
   whose target is trashed or missing.
+- **A view never sees deleted rows.** `soma sql "CREATE VIEW ..."` filters
+  every synced table the view reads to its live rows, so the author writes a
+  plain query and a total never counts a deleted row. Restore a row to see it
+  in a view again. A view with an `id` gets an always-empty `deleted_at`.
 - **A reference can point at a view.** `ref_table` names a table, or a
   read-only SQL view whose rows have an `id` column (created through logged
   schema DDL, so every replica and the hub have it). A reference is valid

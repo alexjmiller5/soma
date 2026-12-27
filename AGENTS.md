@@ -483,6 +483,14 @@ reads never provision either store or rewrite saved definitions.
   has no image, and the first image of a row is the one kept. Never go back to
   copying the table there: one copy of a million-row table holds the writer
   for minutes and locks every other writer out.
+  `src/soma/live_views.py` rewrites every `CREATE VIEW` that reaches
+  `execute_sql`, before it runs and before it is logged: each synced table the
+  query reads is shadowed by a CTE of the same name holding only live rows, so
+  no view can see a deleted row. There is no opt-out; `main.<table>` is refused
+  and a deleted row is restored to be seen. A view with an `id` and no
+  `deleted_at` gains one, always NULL, which Core's readers expect. Rewriting
+  an already rewritten definition changes nothing. Views created outside the
+  CLI (raw `sqlite3`) or by an older client replay exactly as logged.
   DDL copies only what its transaction can edit (saved views, or the catalog
   rows of `table create`). DROP TABLE (foreign-key deletes), table and column
   renames, unknown statements, compilation failures and arbitrary callbacks

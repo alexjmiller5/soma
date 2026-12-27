@@ -51,6 +51,7 @@ PLUMBING_STMTS = [
 PLUMBING = ";\n".join(PLUMBING_STMTS) + ";"
 
 from soma import catalog, changes, legacy
+from soma.live_views import live_view_ddl
 
 # --- local database ----------------------------------------------------------
 
@@ -146,9 +147,10 @@ def execute_sql(path: Path, sql: str, *, cli: bool = False) -> list[dict]:
     def run(conn):
         target = catalog.altered_table(conn, sql) if keyword == "ALTER" else None
         columns = catalog.physical_columns(conn, target) if target else set()
-        rows = [dict(r) for r in conn.execute(sql).fetchall()]
+        statement = live_view_ddl(conn, sql) if keyword == "CREATE" else sql
+        rows = [dict(r) for r in conn.execute(statement).fetchall()]
         if keyword in DDL_KEYWORDS:
-            conn.execute("INSERT INTO _schema_log (ddl) VALUES (?)", (sql,))
+            conn.execute("INSERT INTO _schema_log (ddl) VALUES (?)", (statement,))
         if target and (remaining := catalog.physical_columns(conn, target)):
             if cli and len(remaining) > len(columns):
                 raise ValueError(
