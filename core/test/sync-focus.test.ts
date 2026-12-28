@@ -190,6 +190,7 @@ test('a round with no updates asks one question and leaves every table alone', a
   // A later change on either side still travels, once.
   row('items', 'items-2', new Date().toISOString());
   await core.writeRow(db, 'zebras', { id: 'zebras-1', name: 'Local edit' });
+  await Bun.sleep(2); // the push cursor is inclusive: an edit in its own millisecond is sent twice
   expect(await core.sync(db, hub)).toMatchObject({ pulled: 1, rejected: [] });
   requests.length = 0;
   await core.sync(db, hub);

@@ -1360,6 +1360,15 @@ def test_rename_table_replays_to_the_hub_and_every_replica(db, hub, tmp_path):
     assert len(execute_sql(db, "SELECT * FROM history WHERE tbl = 'humans'")) == 2
 
 
+@pytest.mark.parametrize("word", ["TEMP", "temporary"])
+def test_a_temporary_table_is_refused_and_never_logged(tmp_path, word):
+    # The hub refuses temporary DDL, so one logged statement stops every later sync.
+    db = init(tmp_path / "soma.db")
+    with pytest.raises(ValueError, match="temporary"):
+        execute_sql(db, f"create {word} table t as select 1", cli=True)
+    assert not execute_sql(db, "SELECT 1 FROM _schema_log WHERE ddl LIKE '%table t %'")
+
+
 def test_sql_rename_table_is_refused(db):
     _mk_people(db, ["Ada"])
     with pytest.raises(ValueError, match="soma table rename"):

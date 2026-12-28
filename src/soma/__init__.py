@@ -28,6 +28,7 @@ SAFETY_SECONDS = 600  # with live change signals, a slow round still catches a m
 NOW = "strftime('%Y-%m-%dT%H:%M:%fZ','now')"
 DDL_KEYWORDS = {"CREATE", "ALTER", "DROP"}
 RENAME_TABLE = re.compile(r"^\s*ALTER\s+TABLE\s+\S+\s+RENAME\s+TO\b", re.IGNORECASE)
+TEMP_DDL = re.compile(r"^\s*CREATE\s+TEMP(?:ORARY)?\b", re.IGNORECASE)
 RENAME_COLUMN = re.compile(r"^\s*ALTER\s+TABLE\s+\S+\s+RENAME\s+(?!TO\b)", re.IGNORECASE)
 DROP_TABLE = re.compile(r"^\s*DROP\s+TABLE\b", re.IGNORECASE)
 CHUNK = 200  # rows per upsert (one JSON parameter regardless of row width)
@@ -138,6 +139,9 @@ def execute_sql(path: Path, sql: str, *, cli: bool = False) -> list[dict]:
             "renaming a column through SQL leaves its catalog property, history and saved "
             "views pointing at the old name - use `soma property rename TABLE.OLD NEW`"
         )
+    if TEMP_DDL.match(sql):
+        # Logged like other DDL, it would make the hub refuse every later sync.
+        raise ValueError("a temporary object ends with this command; use WITH in one SELECT")
     if _first_word(sql) in READ_KEYWORDS:
         with connect(path) as conn:
             return [dict(r) for r in conn.execute(sql).fetchall()]
