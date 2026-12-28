@@ -29,7 +29,8 @@ optional `seriesColumn` with its `hiddenSeries`, a `chartKind` (bar, area or lin
 optionally a relative `range` or a `rangeStart` and `rangeEnd`, `percent`,
 `runningTotal` (with `runningFromFirst`), `trailingAverage`, `hideAmounts` and
 `markerTopics`; hosts aggregate the rows they
-loaded, and may pass `compileView` or `readRows` a maximum above the 200-row page. The canonical validator checks referenced live catalog properties.
+loaded, and may pass `compileView` or `readRows` a maximum above the 200-row page. The canonical validator checks referenced live catalog properties;
+`created_at` and `updated_at` are datetimes on every stored table and need no catalog row.
 `calendarRows` and `boardRows` are pure shared presentation operations over loaded
 rows; they do not bypass query pagination or write records. Calendar hosts provide
 civil-day bounds through the existing timezone/day-boundary contract. Date-only

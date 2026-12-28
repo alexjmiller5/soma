@@ -436,8 +436,11 @@ test('presentation settings round-trip independently of SQL projections', async 
       range:'last_90_days',percent:true,trailingAverage:true,hideAmounts:true,hiddenSeries:['A','']},
     {kind:'chart',xColumn:'start',endColumn:'end',bucket:'week',measure:'open',chartKind:'area',markerTopics:['Money']},
     {kind:'chart',xColumn:'start',bucket:'month',measure:'count',chartKind:'bar',runningTotal:true,runningFromFirst:true},
+    // The built-in times need no catalog row.
+    {kind:'calendar',dateColumn:'created_at',endDateColumn:'updated_at'},
+    {kind:'chart',xColumn:'updated_at',bucket:'day',measure:'count',chartKind:'line'},
   ] satisfies core.ViewPresentation[]) {
-    const saved = await save(db,{table:'items',name:presentation.kind+(presentation.chartKind??'')+(presentation.measure??''),definition:{version:2,presentation}});
+    const saved = await save(db,{table:'items',name:JSON.stringify(presentation).slice(0,100),definition:{version:2,presentation}});
     expect(saved.definition).toEqual({version:2,presentation});
     expect(saved.view).toEqual({table:'items'});
     expect((await list(db)).views.find(v=>v.id===saved.id)?.definition).toEqual(saved.definition);
@@ -452,6 +455,7 @@ test('presentation validates catalog types, version and exact allowed keys witho
   }
   for (const presentation of [null,[],{kind:'future'},{kind:'calendar'},
     {kind:'calendar',dateColumn:'qty'}, {kind:'calendar',dateColumn:'missing'},
+    {kind:'calendar',dateColumn:'id'}, {kind:'calendar',dateColumn:'deleted_at'}, {kind:'chart',xColumn:'created_at',measure:'count',chartKind:'bar'},
     {kind:'board',groupColumn:'name'},{kind:'board'},
     {kind:'gallery',coverColumn:'qty'}, {kind:'table',groupColumn:'qty'},
     {kind:'gallery',coverColumn:'name',privateSetting:true},

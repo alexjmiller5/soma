@@ -68,11 +68,13 @@ function presentationColumns(value: unknown, catalog: Catalog, table: string): s
   object(value,keys[value.kind]);
   const config = value;
   const columns: string[] = [];
+  // Every stored row carries these times, so they work without a catalog row.
+  const typeOf = (column: unknown) => column === 'created_at' || column === 'updated_at' ? 'datetime'
+    : catalog.properties.find(p => p.tbl === table && p.col === column && !p.deprecated)?.type ?? '';
   function property(key: string, types: string[], required: boolean) {
     const column = config[key];
     if (column === undefined && !required) return;
-    const p = catalog.properties.find(p => p.tbl === table && p.col === column && !p.deprecated);
-    if (typeof column !== 'string' || !p || !types.includes(p.type ?? '')) throw new Error('View presentation property is unavailable or has the wrong type.');
+    if (typeof column !== 'string' || !types.includes(typeOf(column))) throw new Error('View presentation property is unavailable or has the wrong type.');
     columns.push(column);
   }
   if (value.kind === 'calendar') {
@@ -84,7 +86,7 @@ function presentationColumns(value: unknown, catalog: Catalog, table: string): s
   if (value.kind === 'chart') {
     const dates = ['date','datetime','date_or_datetime'], labels = ['select','text','bool'];
     property('xColumn',[...dates,...labels],true);
-    const dated = dates.includes(catalog.properties.find(p => p.tbl === table && p.col === value.xColumn)?.type ?? '');
+    const dated = dates.includes(typeOf(value.xColumn));
     const counting = value.measure === 'count' || value.measure === 'open';
     if (!['count','sum','average','closing','open'].includes(value.measure as string) || !['bar','area','line'].includes(value.chartKind as string)
       || dated !== ['day','week','month','year'].includes(value.bucket as string) || (!dated && value.bucket !== undefined)
