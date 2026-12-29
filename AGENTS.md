@@ -1189,7 +1189,8 @@ export blocks other queries on its database (about 30 s for the 600 MB data
 dump); a whole run takes about 36 s wall and under 1 s CPU. `BACKUP_API_TOKEN` is a
 Cloudflare token with D1 Write only (the export endpoint refuses D1 Read; D1
 grants are account-wide, Cloudflare has no per-database scope), minted by
-`scripts/provision.py` into the ENV item and pushed on deploy. The cron awaits
+`scripts/provision.py` into the ENV item and pushed on deploy. An export D1
+reports as failed is started again, up to three tries per database. The cron awaits
 the backup, so a failure fails the run in Cloudflare's cron history; it also
 posts `backup.failed` (critical) into the notification feed, and the first
 success after a failure, or after a newest daily copy older than 26 h, posts

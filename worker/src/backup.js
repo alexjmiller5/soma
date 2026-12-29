@@ -21,6 +21,7 @@ import { ensureUsage, notify } from "./usage.js";
 const API = "https://api.cloudflare.com/client/v4";
 const POLL_MS = 3000;
 const POLL_LIMIT = 200; // 10 minutes, inside a cron's 15-minute wall clock
+const EXPORT_TRIES = 3; // D1's own upload of a dump fails now and then
 // R2 multipart: every part but the last has the same size, at least 5 MiB.
 const PART_BYTES = 8 << 20;
 // The cron runs daily; a newer copy than this means no run was missed.
@@ -110,10 +111,12 @@ async function runBackup(env, now, stamp, io, { names, prefixes = backupPrefixes
   return stored;
 }
 
-// Starts an export, then polls with its bookmark until the file is ready.
+// Starts an export, then polls with its bookmark until the file is ready. An
+// export D1 reports as failed starts again within the same poll limit.
 async function exportUrl(env, id, io) {
   const url = `${API}/accounts/${env.ACCOUNT_ID}/d1/database/${id}/export`;
   let body = { output_format: "polling" };
+  let tries = 1;
   for (let poll = 0; poll < POLL_LIMIT; poll++) {
     const res = await io.fetch(url, {
       method: "POST",
@@ -123,9 +126,9 @@ async function exportUrl(env, id, io) {
     const out = await res.json().catch(() => null);
     if (!out?.success) throw new Error(`D1 export ${res.status}: ${JSON.stringify(out?.errors ?? out)}`);
     const { status, error, at_bookmark, result } = out.result;
-    if (status === "error") throw new Error(`D1 export: ${error}`);
+    if (status === "error" && tries++ >= EXPORT_TRIES) throw new Error(`D1 export: ${error}`);
     if (result?.signed_url) return result.signed_url;
-    body = { output_format: "polling", current_bookmark: at_bookmark };
+    body = { output_format: "polling", ...(status !== "error" && { current_bookmark: at_bookmark }) };
     await io.wait(POLL_MS);
   }
   throw new Error("D1 export did not finish in 10 minutes");

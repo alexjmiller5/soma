@@ -63,7 +63,8 @@ function noise(bytes) {
 
 // D1's export API: the first poll reports the export running, the next one
 // (carrying the bookmark) hands out the signed URL of the finished file.
-function d1Api(dumps, { fail } = {}) {
+// `exportErrors` makes that many finished exports report an error first.
+function d1Api(dumps, { fail, exportErrors = 0 } = {}) {
   const calls = [];
   const fetch = async (input, init = {}) => {
     const url = String(input);
@@ -78,6 +79,9 @@ function d1Api(dumps, { fail } = {}) {
     const body = JSON.parse(init.body);
     if (!body.current_bookmark) {
       return Response.json({ success: true, result: { type: "export", status: "active", at_bookmark: `bm-${id}` } });
+    }
+    if (exportErrors-- > 0) {
+      return Response.json({ success: true, result: { type: "export", status: "error", error: "uploadPart: internal error (10001)" } });
     }
     return Response.json({
       success: true,
@@ -146,6 +150,24 @@ test("a failed backup posts a critical notification, stores nothing and rethrows
   expect(rest).toEqual([]);
   expect(n).toMatchObject({ id: "backup:2026-10-11T09-10-00:failed", type: "backup.failed", severity: "critical" });
   expect(n.body).toContain("Authentication error");
+});
+
+test("an export that D1 reports as failed is started again, without a failure notice", async () => {
+  const env = environment();
+  const api = d1Api({ "db-life": "life", "db-auth": "auth" }, { exportErrors: 2 });
+
+  expect(await backup(env, SUNDAY, io(api))).toHaveLength(4);
+
+  const starts = api.calls.filter((c) => c.url.includes("/db-life/export") && !JSON.parse(c.init.body).current_bookmark);
+  expect(starts).toHaveLength(3);
+  expect(notices(env)).toEqual([]);
+});
+
+test("an export that keeps failing fails the backup on the third try", async () => {
+  const env = environment();
+  const api = d1Api({ "db-life": "life", "db-auth": "auth" }, { exportErrors: 3 });
+  await expect(backup(env, SUNDAY, io(api))).rejects.toThrow("uploadPart: internal error (10001)");
+  expect(notices(env).map((n) => n.type)).toEqual(["backup.failed"]);
 });
 
 test("a dump that breaks mid-stream aborts its uploads instead of storing a truncated copy", async () => {
