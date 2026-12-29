@@ -1,6 +1,6 @@
 // Verbatim source acceptance. Configuration, grants and private receipts are
 // service state; no application schema or model interpretation belongs here.
-import {sha256hex,qident,validatePush} from './validate.js';
+import {sha256hex,qident,validatePush,writerName} from './validate.js';
 import {checkedReads,readGuards,prepareChecked,enforcedRules,queryBudget} from './write.js';
 import {scopedInsertTable,scopedTable} from './scopes.js';
 import {markChanged} from './changes.js';
@@ -114,7 +114,7 @@ async function deliver(tenant,plan){
   if(existing){if(String(existing.id)!==row.id||!Object.is(existing.created_at,row.created_at))throw Error('capture conflict');continue;}
   if(await view.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='purges'").first()
    &&await view.prepare('SELECT id FROM purges WHERE tbl=? AND row_id=? AND deleted_at IS NULL').bind(table,row.id).first())throw Error('capture conflict');
-  const validation=await validatePush(view,table,[row],db,true);
+  const validation=await validatePush(view,table,[row],db,true,writerName(tenant));
   if(validation.rejected.length||validation.accepted.length!==1||validation.expected.length!==1)throw Error('capture rejected');
   const output=validation.accepted[0],cols=Object.keys(output).filter(c=>c!=='hub_at');
   const statement=db.prepare(`INSERT INTO ${qident(table)} (${cols.map(qident).join(',')},hub_at) VALUES (${cols.map(()=>'?').join(',')},strftime('%Y-%m-%dT%H:%M:%fZ','now'))`).bind(...cols.map(c=>typeof output[c]==='boolean'?Number(output[c]):output[c]));

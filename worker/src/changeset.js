@@ -77,7 +77,7 @@ export async function prepareChangeset(database,operations,{authorize,view:provi
   for(const group of groups.values()){
     const {table}=group;
     const proposed=group.operations.map(op=>({id:op.id,...(op.kind==='soft_delete'?{deleted_at:updatedAt}:op.values),updated_at:updatedAt}));
-    const validated=await validatePush(view,table,proposed,db);
+    const validated=await validatePush(view,table,proposed,db,false,'Soma proposal');
     if(validated.rejected.length || validated.expected.length!==proposed.length || validated.accepted.length!==proposed.length)fail('validation_failed');
     const {accepted,expected,props,transitions}=validated;
     const values=row=>row===null?null:Object.fromEntries(Object.entries(row).filter(([c])=>!managed.has(c)));

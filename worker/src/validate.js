@@ -128,8 +128,11 @@ export async function proofHashes(db, typeOf, inputs, row, cols = []) {
 }
 
 
+// The caller as added_by names it on a row that brings no name.
+export const writerName = (tenant) => tenant?.auditLabel ?? tenant?.name ?? null;
+
 // Pre-resolve every lookup the pure validator needs (D1 is async), then validate.
-export async function validatePush(db, table, rows, storageDb = null, insertOnly = false) {
+export async function validatePush(db, table, rows, storageDb = null, insertOnly = false, writer = null) {
   // One schema read answers all three questions below.
   const names = new Set((await db.prepare(PUSH_TABLES)
     .bind(table).all()).results?.map((r) => r.name));
@@ -189,6 +192,8 @@ export async function validatePush(db, table, rows, storageDb = null, insertOnly
       for (const r of results) defaults.set(r.id, Object.fromEntries(schema.map(c=>[c.name,r[c.name] ?? null])));
     }
   }
+  // A cataloged added_by is the user's own column.
+  const named = schema.some(c=>c.name === 'added_by') && !props.some(p=>p.col === 'added_by');
   const accepted = [], expected = [], transitions = [];
   for (let row of rows) {
     // A push carries only the columns it writes. Required (and the derived
@@ -205,6 +210,9 @@ export async function validatePush(db, table, rows, storageDb = null, insertOnly
       continue;
     }
     if (storageDb) row = storageRow(schema, before ? row : {...defaults.get(row.id), ...row});
+    // Who added a row is settled when it arrives; an older replica may echo a blank later.
+    if (named && before) delete row.added_by;
+    else if (named) row.added_by ??= writer;
     const merged = before ? { ...before, ...row } : row;
     const approve = () => {
       accepted.push(row); stored.set(row.id, merged); expected.push(merged);

@@ -24,7 +24,7 @@ import { patchChecked } from "./patch.js";
 import { editAuditWriter } from "./edit-audit.js";
 import { PURGES, applyPurges, markersFor, purgeIndex, uncovered } from "./purge.js";
 import { deriveRows, deriveStale, sweep } from "./derive.js";
-import { ident, qident, sha256hex, validatePush, validEditTimestamp } from "./validate.js";
+import { ident, qident, sha256hex, validatePush, validEditTimestamp, writerName } from "./validate.js";
 import { TOKENS_TABLE, ensureAuthReady, hashToken, authorityStatement, readGovernanceAuthority, governanceAuthorityStatement, governanceAuthority } from "./auth.js";
 import { governanceOperation, governanceFailure } from './governance-protocol.js';
 import { ensureEvidenceStorage } from './governance-evidence.js';
@@ -735,7 +735,7 @@ const ROUTES = {
     } : null;
     const { accepted, rejected, issues, stored, hubAt: committed, merged } = await pushChecked(db, table,
       rows.filter(row => validEditTimestamp(row.updated_at)), upsertSql, stamping,
-      uncovered(purged, "history", body.history ?? []), false, policy, audit, bases, reads && { db, reads });
+      uncovered(purged, "history", body.history ?? []), false, policy, audit, bases, reads && { db, reads }, writerName(tenant));
     // The hub logs its own event for an accepted edit; a marker that covers
     // the row removes it again, old value included.
     const markers = !policy && table !== PURGES && accepted.length ? markersFor(purged, table, accepted.map((row) => row.id)) : [];
@@ -789,7 +789,7 @@ const ROUTES = {
     const table = ident(body.table), columns = body.columns.map(ident);
     const rows = body.rows.map(row=>Object.fromEntries(columns.filter(col=>Object.hasOwn(row,col)).map(col=>[col,row[col]])));
     const stamping = await hasHubAt(db,table);
-    const out = await pushChecked(db,table,rows,(t,c,s)=>upsertSql(t,c,s,true),stamping,[],true,policy,tenant ? await editAuditWriter(env,tenant) : null);
+    const out = await pushChecked(db,table,rows,(t,c,s)=>upsertSql(t,c,s,true),stamping,[],true,policy,tenant ? await editAuditWriter(env,tenant) : null,undefined,null,writerName(tenant));
     // A narrow insert leaves derived columns unwritten; the hub fills them as for any insert.
     if (table !== "provenance" && out.accepted.length && ctx && env) ctx.waitUntil(logDerive(deriveStale(queryBudget(db,200),env,table,out.accepted)));
     return {inserted:out.accepted.map(row=>row.id),existing:out.existing ?? [],rejected:out.rejected};

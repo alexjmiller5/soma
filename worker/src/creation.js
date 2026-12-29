@@ -1,7 +1,7 @@
 import {restrictedColumns} from './restricted-tables.js';
 // One policy-bound initialization. No caller selects edge fields or a writer.
 import { checkedReads, prepareChecked, readGuards, enforcedRules, queryBudget } from './write.js';
-import { qident, sha256hex, validEditTimestamp, validatePush } from './validate.js';
+import { qident, sha256hex, validEditTimestamp, validatePush, writerName } from './validate.js';
 import { scopedInsertTable, scopedTable, scopedOrigin, ScopeDenied } from './scopes.js';
 import { markChanged } from './changes.js';
 import { editAuditWriter } from './edit-audit.js';
@@ -102,8 +102,8 @@ function insert(db,table,row) {
     VALUES (${entries.map(()=>'?').join(',')},${now}) RETURNING id,updated_at,hub_at`)
     .bind(...entries.map(([,v])=>typeof v==='boolean'?Number(v):v));
 }
-async function plan(db,view,table,row,exact=false) {
-  const validation=await validatePush(view,table,[row],db,true);
+async function plan(db,view,table,row,exact=false,writer=null) {
+  const validation=await validatePush(view,table,[row],db,true,writer);
   if(validation.rejected.length || validation.accepted.length!==1 || validation.expected.length!==1)throw new Error('creation_rejected');
   const {accepted,expected,props,transitions}=validation;
   if(exact && Object.entries(row).some(([column,value])=>accepted[0][column]!==value))throw new Error('creation_rejected');
@@ -175,7 +175,7 @@ export async function handleCreation(request,tenant,env,restricted=new Map()) {
     // Guard complete trigger/schema topology before any validation/default work.
     await view.prepare("SELECT name,sql FROM sqlite_master WHERE type IN ('table','trigger') AND name NOT LIKE '_cf_%' AND name NOT GLOB '_life_write_*' ORDER BY name").all();
     const stamp=new Date().toISOString();
-    const target=await plan(db,view,p.table,{id,...body.values,updated_at:body.updatedAt,deleted_at:null});
+    const target=await plan(db,view,p.table,{id,...body.values,updated_at:body.updatedAt,deleted_at:null},false,writerName(tenant));
     const origin=await plan(db,view,'provenance',{id:originId,from_kind:p.origin.kind,from_ref:body.sourceId,to_kind:p.table,to_ref:id,field:null,
       rel:p.origin.relation,asserted_by:p.namespace,updated_at:stamp,deleted_at:null},true);
     const guards=readGuards(db,view.reads),begin=[...guards,...target.begin,...origin.begin];

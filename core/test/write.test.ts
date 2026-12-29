@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from 'bun:test';
 import { writeRow, writeability, ValidationError } from '../src/write.ts';
-import { readCatalog } from '../src/catalog.ts';
+import { catalogRevision, readCatalog } from '../src/catalog.ts';
 import { sync } from '../src/sync.ts';
 import { schema, setup, TestSql, T0, T1 } from './support.ts';
 import { qident, type Row } from '../src/validate.ts';
@@ -544,4 +544,28 @@ test('logical date defaults use local wall time through DST and preserve exclusi
   expect((await create('c',T1,{labels:['skip']})).due).toBeNull();
   expect((await create('d',T1,{due:'2025-10-01'})).due).toBe('2025-10-01');
   expect((await create('e',T1,{due:null})).due).toBeNull();
+});
+
+test('a new row names the app that added it, and an edit cannot change that', async () => {
+  const db = await local();
+  await db.run('ALTER TABLE items ADD COLUMN "added_by" TEXT');
+  expect(await writeRow(db, 'items', { name: 'A' }, clock)).toMatchObject({ added_by: 'test-device' });
+  expect(await writeRow(db, 'items', { id: 'item-1', name: 'B' }, { ...clock, origin: 'other' })).toMatchObject({ added_by: 'test-device' });
+  await rejects(writeRow(db, 'items', { id: 'item-1', added_by: 'me' }, clock), 'column', 'added_by');
+  expect(await db.all('SELECT col FROM history')).toEqual([{ col: 'name' }]);
+  await property(db, 'added_by', { type: 'text' });
+  expect(await writeRow(db, 'items', { name: 'C' }, { ...clock, id: () => 'own' })).toMatchObject({ added_by: null });
+});
+
+test('the catalog offers added_by as a read-only property only where a table stores it', async () => {
+  const db = await local();
+  const offered = async () => (await readCatalog(db)).properties.filter(p => p.col === 'added_by');
+  const before = await catalogRevision(db);
+  expect(await offered()).toEqual([]);
+  await db.run('ALTER TABLE items ADD COLUMN "added_by" TEXT');
+  expect(await offered()).toMatchObject([{ tbl: 'items', label: 'Added by', type: 'text', immutable: 1, source_ref: 'added-by/v1' }]);
+  expect((await readCatalog(db, ['other'])).properties).toEqual([]);
+  expect(await catalogRevision(db)).not.toEqual(before);
+  await property(db, 'added_by', { type: 'select' });
+  expect(await offered()).toMatchObject([{ type: 'select' }]);
 });

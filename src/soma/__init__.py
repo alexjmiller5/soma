@@ -235,6 +235,10 @@ def table_ddl(name: str, columns: list[str]) -> list[str]:
     return [ddl, _trigger_ddl(name)]
 
 
+# Clients recognize these by their exact DDL, so they never gain a column.
+EXACT_TABLES = {"views", "view_defaults", "related_view_defaults", "sidebar_pins"}
+
+
 def create_table(
     path: Path, name: str, columns: list[str], *, descriptions: dict[str, str] | None = None
 ) -> None:
@@ -246,6 +250,8 @@ def create_table(
     options.
     """
     ddl, trigger = table_ddl(name, columns)
+    if name not in EXACT_TABLES and not any(s["col"] == "added_by" for s in _parse_specs(columns)):
+        ddl = ddl.removesuffix("\n)") + ',\n    "added_by" TEXT\n)'
     descriptions = descriptions or {}
     names = {s["col"] for s in _parse_specs(columns)}
     if descriptions.keys() - names or any(not isinstance(v, str) for v in descriptions.values()):
@@ -849,6 +855,8 @@ class LocalHub:
                             row["updated_at"] = stamp.isoformat(timespec="milliseconds").replace(
                                 "+00:00", "Z"
                             )
+                if before and "added_by" in row and catalog.keeps_added_by(conn, table):
+                    row = {c: v for c, v in row.items() if c != "added_by"}
                 stale = before and row["updated_at"] <= before["updated_at"]
                 conn.execute("SAVEPOINT pushed_row")
                 try:

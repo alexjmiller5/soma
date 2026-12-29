@@ -399,6 +399,8 @@ export async function commitWrite(
         values.id = rowId;
         values.created_at = stamp;
         if (cols.includes('hub_at')) values.hub_at = null;
+        // A cataloged added_by is the user's own column.
+        if (cols.includes('added_by') && !byCol.has('added_by')) values.added_by = origin;
       }
       values.updated_at = stamp;
       if (Object.hasOwn(patch, 'deleted_at')) values.deleted_at = patch.deleted_at === true ? stamp : null;

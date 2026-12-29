@@ -14,6 +14,9 @@ export function decodeProperty(row: Row): Property {
   return decoded;
 }
 
+const ADDED_BY_TABLES=`SELECT m.name FROM main.sqlite_master AS m JOIN pragma_table_info(m.name) AS p
+  WHERE m.type='table' AND m.sql LIKE '%added_by%' AND substr(m.name,1,1)!='_' AND p.name='added_by' ORDER BY m.name`;
+
 /** tables limits the read to those tables' entries, properties and rules, for operations
  * that involve only them; the whole catalog is about a megabyte on a large estate. */
 export async function readCatalog(db: SqlDriver, tables?: readonly string[]): Promise<Catalog> {
@@ -47,6 +50,12 @@ export async function readCatalog(db: SqlDriver, tables?: readonly string[]): Pr
       }
     }
   }
+  // Every writer names itself in added_by on the rows it adds, so no table catalogs it.
+  for(const {name} of await db.all(ADDED_BY_TABLES)){
+    const tbl=String(name);
+    if((tables===undefined || tables.includes(tbl)) && !properties.some(p=>p.tbl===tbl && p.col==='added_by'))
+      properties.push({id:`${tbl}.added_by`,tbl,col:'added_by',label:'Added by',type:'text',immutable:1,source:'soma',source_ref:'added-by/v1',description:'The app or machine that added this row.'});
+  }
   return {tables:await read('catalog_tables','id'), properties, rules:await read('catalog_rules','tbl')};
 }
 
@@ -70,7 +79,7 @@ export async function catalogRevisionSQL(db: SqlDriver): Promise<string> {
     if(!all)return "'-'";
     const row=`json_array(id,${all.includes('updated_at')?'updated_at':'NULL'},length(json_array(${all.map(qident).join(',')})))`;
     return `(SELECT ifnull(group_concat(r,''),'') FROM (SELECT ${row} AS r FROM ${qident(table)} ORDER BY id))`;
-  }).join("||'|'||");
+  }).join("||'|'||")+`||'|'||(SELECT ifnull(group_concat(name),'') FROM (${ADDED_BY_TABLES}))`;
 }
 
 /** 64-bit FNV-1a style digest for cache keys; never a security boundary. */

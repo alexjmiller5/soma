@@ -56,6 +56,8 @@ export async function preparePatch(db, body, policy = null, options = {}) {
   const proposal={id:body.id,...(deleting ? {deleted_at:updatedAt} : body.values),updated_at:updatedAt};
   const {accepted,rejected,expected,props,transitions}=await validatePush(view,table,[proposal],db);
   if (rejected.length || accepted.length!==1 || expected.length!==1) return reply('validation_failed',422);
+  // Validation drops added_by from an edit.
+  if (!columns.every(c=>Object.hasOwn(accepted[0],c))) return reply('invalid_patch',400);
   const rules=await enforcedRules(view,table);
   const log=await historyPlan(view,db,table,accepted,[],transitions);
   if(log){log.actor=options.actor ?? null;log.operationId=options.operationId ?? null;}

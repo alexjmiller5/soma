@@ -827,6 +827,18 @@ pushes an edit stamped older than another replica's cursor still gets a fresh
 `hub_at` and reaches everyone. `updated_at` decides row conflicts; `hub_at` decides
 remote arrival discovery.
 
+**`added_by` names the app or machine that added a row**, set once on insert. A
+table opts in by having an uncataloged TEXT column of that name: `create_table`
+adds it, and an older table gains it with exactly `ALTER TABLE "<t>" ADD COLUMN
+"added_by" TEXT` (that form passes the subscription guard and keeps replica
+cursors). Never add it to `EXACT_TABLES`, which clients recognize by their exact
+DDL, or to engine tables. The Python writer fills a blank with the hostname
+without moving `updated_at`, Core with its `origin`, the hub with the caller's
+label (`writerName`); a name supplied on insert is kept. No edit changes it: the
+hub drops it from updates, so an older replica's blank does no harm. Rows older
+than the column stay blank. `history` never logs it. `readCatalog` offers it to
+clients as an immutable property with `source_ref` `added-by/v1`. A cataloged `added_by` is an ordinary user column.
+
 Python local writes install connection-local INSERT/UPDATE triggers on syncable
 tables, including uncataloged tables and catalog metadata. `_sync_dirty` retains
 one identity per table/row with an increasing sequence. On replicas opting

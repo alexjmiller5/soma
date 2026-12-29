@@ -411,7 +411,7 @@ export async function pushReads(db, table, rows, history) {
   return view.reads;
 }
 
-export async function pushChecked(db, table, rows, upsertSql, stamping, history = [], insertOnly = false, policy = null, audit = null, bases = new Map(), schema = null) {
+export async function pushChecked(db, table, rows, upsertSql, stamping, history = [], insertOnly = false, policy = null, audit = null, bases = new Map(), schema = null, writer = null) {
   // Include rollback-only isolation probes in the same request budget.
   db = queryBudget(db,750);
   const originals = new Map(rows.filter(row => bases.has(row.id)).map(row => [row.id, row]));
@@ -419,7 +419,7 @@ export async function pushChecked(db, table, rows, upsertSql, stamping, history 
   let ahead = schema?.reads;
   const take = () => { const reads = ahead; ahead = null; return reads; };
   const attempt = (rows, probe=false) => pushAttempt(db,table,rows.map(row=>originals.get(row.id) ?? row),
-    upsertSql,stamping,history,probe,insertOnly,policy,audit,bases,schema && {db:schema.db,reads:take()});
+    upsertSql,stamping,history,probe,insertOnly,policy,audit,bases,schema && {db:schema.db,reads:take()},writer);
   try {
     return history.length ? await pushAtomicHistory(rows,attempt) : await pushGroup(rows,attempt);
   } catch (e) {
@@ -497,7 +497,7 @@ function rowReads(table, names, rows, history, insertOnly) {
     ...(insertOnly ? [] : [...historyRowReads(table, names, new Set(ids), history), ...(names.has('catalog_properties') ? pairedReads(table) : [])])];
 }
 
-async function pushAttempt(db, table, rows, upsertSql, stamping, history, probe, insertOnly, policy, audit, bases, schema) {
+async function pushAttempt(db, table, rows, upsertSql, stamping, history, probe, insertOnly, policy, audit, bases, schema, writer) {
   if (!rows.length) return {accepted:[],rejected:[]};
   const view=checkedReads(db, schema?.reads ?? new Map());
   if (policy) await policy(view,table,true,rows.map(row=>row.id));
@@ -514,7 +514,7 @@ async function pushAttempt(db, table, rows, upsertSql, stamping, history, probe,
     : await claimPaired(view,table,merged.rows,new Map(rows.filter(row=>bases.has(row.id)).map(row=>[row.id,row])),history,
       // Validation reads these next; a paired cell is decided first, so its targets are asked for then.
       cols=>dependencyReads(properties,merged.rows.map(row=>Object.fromEntries(Object.entries(row).filter(([c])=>!cols.has(c))))));
-  const {accepted,rejected,expected,props,transitions,existing}=await validatePush(view,table,claimed,db,insertOnly);
+  const {accepted,rejected,expected,props,transitions,existing}=await validatePush(view,table,claimed,db,insertOnly,writer);
   rejected.push(...merged.rejected);
   if (!accepted.length) return {accepted,rejected,existing};
   const rules=await enforcedRules(view,table);

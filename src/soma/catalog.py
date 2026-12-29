@@ -220,6 +220,7 @@ STORAGE = {
 }
 RULE_KINDS = {"invariant", "doctrine", "audit"}
 ORIGIN = socket.gethostname()  # stamped on every history row this machine writes
+ADDED_BY = ORIGIN.removesuffix(".local")  # and, as `added_by`, on every row it adds
 JSON_COLS = {"options", "inputs", "consumers"}
 
 
@@ -1120,6 +1121,47 @@ def _captured(conn: sqlite3.Connection, t: str) -> bool:
     return _table_exists_temp(conn, f"_new_{t}")
 
 
+def keeps_added_by(conn: sqlite3.Connection, t: str) -> bool:
+    """Whether the engine owns this table's `added_by`: a cataloged column of
+    that name is the user's own."""
+    return (
+        t not in CATALOG_TABLES
+        and "added_by" in physical_columns(conn, t)
+        and not any(p["col"] == "added_by" for p in properties(conn, t))
+    )
+
+
+def _stamp_added_by(conn: sqlite3.Connection, marks: dict[str, int]) -> None:
+    """Name this machine on each row the transaction added without a name. A
+    REPLACE of a stored row is an edit, so it keeps what that row had."""
+    for t, max_rowid in marks.items():
+        if not keeps_added_by(conn, t):
+            continue
+        before = f"temp.{qi(f'_before_{t}')}"
+        new = (
+            f"rowid IN (SELECT _rowid FROM temp.{qi(f'_new_{t}')})"
+            if _captured(conn, t)
+            else f"rowid > {max_rowid}"
+        )
+        ids = [
+            (r["id"],)
+            for r in conn.execute(f"SELECT id FROM {qi(t)} WHERE {new} AND added_by IS NULL")
+        ]
+        # Two steps, so updated_at ends where the insert put it: its trigger only
+        # fires on an UPDATE that leaves it unchanged.
+        conn.executemany(
+            f"UPDATE {qi(t)} SET updated_at = updated_at || '+', added_by = CASE WHEN EXISTS "
+            f"(SELECT 1 FROM {before} b WHERE b.id = {qi(t)}.id) THEN "
+            f"(SELECT b.added_by FROM {before} b WHERE b.id = {qi(t)}.id) ELSE ? END WHERE id = ?",
+            [(ADDED_BY, *i) for i in ids],
+        )
+        conn.executemany(
+            f"UPDATE {qi(t)} SET updated_at = substr(updated_at, 1, length(updated_at) - 1) "
+            "WHERE id = ?",
+            ids,
+        )
+
+
 def write(path: Path, fn, *, ddl: bool = False, statement: str | None = None, only=None):
     """Run fn(conn) in one transaction; validate every changed row in every
     cataloged table; ROLLBACK and raise ValidationError on any violation.
@@ -1184,6 +1226,8 @@ def write(path: Path, fn, *, ddl: bool = False, statement: str | None = None, on
             finally:
                 if targets is not None:
                     conn.set_authorizer(None)
+            if not ddl:
+                _stamp_added_by(conn, marks)
             mirrored = _mirror(conn, marks)
             violations, changes = _validate_changed(conn, marks, t0, written)
             violations = mirrored + violations
@@ -1280,6 +1324,9 @@ def _validate_changed(conn, marks, t0, written) -> tuple[list[Violation], list[t
                     for c in shared_names
                     if c not in HISTORY_SKIP and before[c] != after[c]
                 ]
+                if before.get("added_by") != after.get("added_by") and keeps_added_by(conn, t):
+                    message = "added_by is set when a row is added and never changes."
+                    out.append(Violation(t, after["id"], "added_by", "immutable", message))
             if after.get("deleted_at"):
                 continue  # a tombstone's values are history, not a claim to check
             out += validate_row(
@@ -2580,7 +2627,7 @@ def audit(path: Path, rule_id: str | None = None, commands: dict | None = None) 
 
 # --- infer -------------------------------------------------------------------
 
-SYNC_COLS = {"id", "created_at", "updated_at", "deleted_at", "hub_at"}
+SYNC_COLS = {"id", "created_at", "updated_at", "deleted_at", "hub_at", "added_by"}
 
 
 def _is_stub_property(p: dict) -> bool:
