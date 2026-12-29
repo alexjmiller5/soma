@@ -44,6 +44,7 @@ export function groupingExpression(sql: unknown, columns: ReadonlySet<string>): 
       if (word === 'in' && !called) throw new Error('IN needs a list of values in parentheses.');
       if (called && FUNCTIONS.has(word) || WORDS.has(word) && !(known.has(word) && !called && !['and', 'or', 'not', 'null'].includes(word))) continue;
       if (called) throw new Error(`${text}() is not available here.`);
+      if (['select', 'with', 'from'].includes(word) && !known.has(word)) throw new Error(`This SQL can only use this table's columns, so ${text} is not available here.`);
       if (!known.has(word)) throw new Error(`This table has no column named ${text}.`);
       used.add(known.get(word)!);
     }
