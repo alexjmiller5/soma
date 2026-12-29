@@ -1724,21 +1724,17 @@ when older retained captures are outside the live backlog. The check uses its
 own `CAPTURE_HEALTHCHECK_URL`, with email delivery in the Soma project (check
 `dc0b46be-22c2-45b7-b41c-695a782e19e4`).
 
-Native devices have only policy-specific `intake:submit`/`intake:read` scopes;
-filing operators enroll separately with `intake:finalize`. Profiles never acquire
-SQL, table, admin or replica permissions from these scopes. A receipt read returns
-only an owned digest/state. New filing requires live full inline task (and any
-execution) source evidence and every target's identity/null tombstone in the configured
-allowlist. Actor and complete reference lists are immutable. Profile revisions
-and current policies are checked before each operation. Deployment enables no
-personal policy or consumer grants by itself.
+Native devices have only policy-specific `intake:submit`/`intake:read` scopes.
+Profiles never acquire SQL, table, admin or replica permissions from these
+scopes. A receipt read returns only an owned digest/state, or the filing receipt
+an older capture carries. Profile revisions and current policies are checked
+before each operation. Deployment enables no personal policy or consumer grants
+by itself.
 
 Administrative history export/import and explicit caller binding use
 `/v1/intake/<policy>/migrate`. Only admin may migrate; imports never recreate
-business rows, and unbound history stays device-unreadable. Filing operators use
-`filing_receipt` for immutable digest/actor/reference metadata after uncertain
-outcomes, without device credentials. `docs/capture-inbox.md` owns the public
-request, bounds, authorization and migration contract.
+business rows, and unbound history stays device-unreadable. `docs/capture-inbox.md`
+owns the public request, bounds, authorization and migration contract.
 
 
 ## Online-only derived values

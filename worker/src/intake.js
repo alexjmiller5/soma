@@ -2,7 +2,7 @@
 // service state; no application schema or model interpretation belongs here.
 import {sha256hex,qident,validatePush,writerName} from './validate.js';
 import {checkedReads,readGuards,prepareChecked,enforcedRules,queryBudget} from './write.js';
-import {scopedInsertTable,scopedTable} from './scopes.js';
+import {scopedInsertTable} from './scopes.js';
 import {markChanged} from './changes.js';
 import {enrollmentProfile} from './enrollment-profile.js';
 
@@ -53,7 +53,7 @@ export function inboxPolicies(env){
 }
 export function intakeCapability(env,scopes){
  const policies=Object.keys(inboxPolicies(env)).sort().flatMap(id=>{
-  const rights=Object.fromEntries(['submit','read','finalize'].map(k=>[k,scopes.includes(`intake:${k}:${id}`)]));
+  const rights=Object.fromEntries(['submit','read'].map(k=>[k,scopes.includes(`intake:${k}:${id}`)]));
   return Object.values(rights).some(Boolean)?[{id,...rights}]:[];
  });
  return policies.length?{protocol:'source-filing-v1',policies}:undefined;
@@ -128,6 +128,7 @@ async function deliver(tenant,plan){
 }
 
 
+// Shape of the filing evidence older captures carry; checked on import.
 function filingRequest(value){
  return object(value)&&Object.keys(value).every(k=>['capture_id','actor','items','client_id'].includes(k))&&uuid(value.capture_id)
   &&typeof value.actor==='string'&&value.actor.trim().length>0&&bytes(value.actor)<=256
@@ -135,56 +136,13 @@ function filingRequest(value){
   &&Array.isArray(value.items)&&value.items.length>0&&value.items.length<=100
   &&value.items.every(i=>object(i)&&Object.keys(i).sort().join(',')==='id,table'&&ordinary(i.table)&&typeof i.id==='string'&&i.id.trim().length>0&&bytes(i.id)<=512);
 }
-async function filingOperation(input,operation,id,tenant,policy){
- const receipt=operation==='read'||input.action==='filing_receipt',cleanup=input.action==='cleanup_receipt';
- const valid=receipt?Object.keys(input).sort().join(',')==='action,capture_id'&&uuid(input.capture_id)
-  :Object.keys(input).sort().join(',')==='action,request'&&filingRequest(input.request);
- if(!valid)return reply({error:'invalid filing request'},422);
+async function deviceReceipt(input,id,tenant){
+ if(Object.keys(input).sort().join(',')!=='action,capture_id'||!uuid(input.capture_id))return reply({error:'invalid receipt request'},422);
  await ledger(tenant.authDb);
- const captureId=receipt?input.capture_id:input.request.capture_id;
- const saved=await tenant.authDb.prepare('SELECT * FROM _capture_inbox WHERE policy=? AND capture_id=?').bind(id,captureId).first();
- if(!saved||(operation==='read'&&saved.client_subject!==await subject(tenant.hash)))return reply({error:'capture not found'},404);
- const base={capture_id:captureId,source_digest:saved.source_digest,state:saved.complete?'captured':'received'};
- if(receipt&&!cleanup)return reply(saved.filing?JSON.parse(saved.filing):base);
- const request=input.request;
- let result;
- if(cleanup){
-  if(!saved.complete)return reply(base);
- }else{
-  if(request.client_id!==undefined&&request.client_id!==saved.legacy_client_id&&request.client_id!==saved.client_subject)return reply({error:'capture owner differs'},422);
-  result={...base,state:'filed',actor:request.actor,items:request.items};
-  if(saved.filing)return same(JSON.parse(saved.filing),result)?reply(JSON.parse(saved.filing)):reply({error:'filing receipt is immutable'},409);
-  if(!saved.complete)return reply({error:'capture incomplete'},422);
-  if(request.items.some(i=>!policy.targets.includes(i.table)))return reply({error:'target verification not permitted'},403);
- }
- const plan=JSON.parse(saved.plan),payload=JSON.parse(saved.payload);
- if(plan.rows.length!==planRows(plan.bindings))return cleanup?reply(base):reply({error:'legacy source requires explicit reconciliation'},422);
- const [taskPlan,logPlan]=plan.rows;
- const db=queryBudget(tenant.db,750),view=checkedReads(db);
- const read=async(table,key,columns)=>{
-  const schema=await scopedTable(view,table);
-  if(!['id','deleted_at',...columns].every(c=>schema.some(p=>p.name===c)))throw Error('missing source metadata');
-  const row=await view.prepare(`SELECT ${['id','deleted_at',...columns].map(qident).join(',')} FROM ${qident(table)} WHERE id=?`).bind(key).first();
-  return row&&String(row.id)===key&&row.deleted_at===null?row:null;
- };
- const {notes,dispatch}=plan.bindings.tasks.columns;
- const task=await read(taskPlan.table,taskPlan.row.id,cleanup?[notes,dispatch]:[notes]);
- const c=plan.bindings.executions?.columns,log=c&&await read(logPlan.table,logPlan.row.id,[c.raw_text,c.created_item,c.outcome]);
- if(!task||typeof task[notes]!=='string'||!task[notes].includes(payload.raw_text)
-  ||(c&&(!log||log[c.raw_text]!==payload.raw_text||log[c.created_item]!==taskPlan.table+'/'+taskPlan.row.id||log[c.outcome]!==logPlan.row[c.outcome]))
-  ||await sha256hex(payload.raw_text)!==saved.source_digest)return cleanup?reply(base):reply({error:'durable source verification failed'},422);
- if(cleanup){
-  if(taskPlan.row[dispatch]!=='Requested'||!['Requested','Started','Failed'].includes(task[dispatch]))return reply(base);
-  await db.batch(readGuards(db,view.reads));
-  return reply({...base,state:'queued',task:{table:taskPlan.table,id:task.id},...(log?{execution:{table:logPlan.table,id:log.id}}:{})});
- }
- for(const item of request.items)if(!await read(item.table,item.id,[]))return reply({error:'filed target is not live'},422);
- await db.batch(readGuards(db,view.reads));
- await tenant.authDb.prepare('UPDATE _capture_inbox SET filing=? WHERE policy=? AND capture_id=? AND filing IS NULL').bind(JSON.stringify(result),id,captureId).run();
- const actual=await tenant.authDb.prepare('SELECT filing FROM _capture_inbox WHERE policy=? AND capture_id=?').bind(id,captureId).first();
- return actual?.filing&&same(JSON.parse(actual.filing),result)?reply(JSON.parse(actual.filing)):reply({error:'filing receipt is immutable'},409);
+ const saved=await tenant.authDb.prepare('SELECT * FROM _capture_inbox WHERE policy=? AND capture_id=?').bind(id,input.capture_id).first();
+ if(!saved||saved.client_subject!==await subject(tenant.hash))return reply({error:'capture not found'},404);
+ return reply(saved.filing?JSON.parse(saved.filing):{capture_id:input.capture_id,source_digest:saved.source_digest,state:saved.complete?'captured':'received'});
 }
-
 
 const exported=row=>({capture_id:row.capture_id,client_subject:row.client_subject,legacy_client_id:row.legacy_client_id,
  source_digest:row.source_digest,payload:JSON.parse(row.payload),plan:JSON.parse(row.plan),complete:!!row.complete,filing:row.filing?JSON.parse(row.filing):null});
@@ -260,11 +218,11 @@ export async function intake(request,tenant,env){
  const id=match[1];let input;try{input=await bodyJSON(request);}catch{return reply({error:'invalid capture'},400);}
  if(!object(input))return reply({error:'invalid capture'},400);
  if(match[2]){try{return await migration(input,id,tenant,env);}catch{return reply({error:'migration unavailable; reconcile before retry'},503);}}
- const operation=['receipt','cleanup_receipt'].includes(input.action)?'read':['finalize','filing_receipt'].includes(input.action)?'finalize':'submit';
+ const operation=input.action==='receipt'?'read':'submit';
  if(!tenant.hash||!tenant.scopes.includes(`intake:${operation}:${id}`))return reply({error:'insufficient scope'},403);
  if(tenant.enrollmentProfile){const current=await enrollmentProfile(env,tenant.enrollmentProfile.id);if(!current||current.revision!==tenant.enrollmentProfile.revision||!same(current.scopes,[...tenant.scopes].sort()))return reply({error:'profile_changed'},409);}
  const policy=inboxPolicies(env)[id];if(!policy)return reply({error:'intake unavailable'},503);
- if(operation!=='submit'){try{return await filingOperation(input,operation,id,tenant,policy);}catch{return reply({error:'filing unavailable; reconcile receipt before retry'},503);}}
+ if(operation==='read'){try{return await deviceReceipt(input,id,tenant);}catch{return reply({error:'receipt unavailable'},503);}}
  if(Object.keys(input).some(k=>!['raw_text','capture_id','source'].includes(k))||!uuid(input.capture_id)||typeof input.raw_text!=='string'||!input.raw_text.trim()
   ||bytes(input.raw_text)>131072||new TextDecoder().decode(new TextEncoder().encode(input.raw_text))!==input.raw_text||(input.source!==undefined&&input.source!==null&&(typeof input.source!=='string'||Array.from(input.source).length>64)))return reply({error:'invalid capture'},422);
  const payload=JSON.stringify({capture_id:input.capture_id,raw_text:input.raw_text,source:input.source??null});

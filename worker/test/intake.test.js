@@ -86,44 +86,19 @@ test('retry after lost reply preserves edited user rows and rejects conflicting 
  expect(db.db.query('SELECT count(*) n FROM work_items').get().n).toBe(1);
 });
 
-test('read/finalize credentials cannot submit and capture scope does not grant raw SQL reads',async()=>{
+test('read and retired finalize credentials cannot submit and capture scope does not grant raw SQL reads',async()=>{
  const {call}=await setup();
  for(const token of ['reader-secret','operator-secret'])expect((await call(input,token)).status).toBe(403);
  expect((await call({sql:'SELECT * FROM work_items'},'capture-secret','/v1/sql')).status).toBe(403);
 });
 
-test('device receipt is digest-only and another device cannot read or finalize it',async()=>{
+test('device receipt is digest-only and another device cannot read it',async()=>{
  const {call}=await setup();await call(input);
  const response=await call({action:'receipt',capture_id:id});expect(response.status).toBe(200);
  expect(await response.json()).toEqual({capture_id:id,source_digest:await hashToken(input.raw_text),state:'captured'});
  expect((await call({action:'receipt',capture_id:id},'other-secret')).status).toBe(404);
- expect((await call({action:'finalize',request:{capture_id:id,actor:'fixture-actor',items:[{table:'work_items',id:'missing'}]}})).status).toBe(403);
-});
-
-test('filing verifies full inline source and live target then preserves actor and all refs immutably',async()=>{
- const {call,db}=await setup();await call(input);const task=db.db.query('SELECT id FROM work_items').get();
- db.db.query("INSERT INTO work_items(id,deleted_at) VALUES('another-target',NULL)").run();
- const request={capture_id:id,actor:'fixture-actor',items:[{table:'work_items',id:task.id},{table:'work_items',id:'another-target'}]};
- const response=await call({action:'finalize',request},'operator-secret');expect(response.status).toBe(200);
- const expected={capture_id:id,source_digest:await hashToken(input.raw_text),state:'filed',actor:request.actor,items:request.items};expect(await response.json()).toEqual(expected);
- expect(await (await call({action:'receipt',capture_id:id})).json()).toEqual(expected);
- db.db.query("UPDATE work_items SET deleted_at='2026-01-01T00:00:00.000Z'").run();
- expect(await (await call({action:'finalize',request},'operator-secret')).json()).toEqual(expected);
- expect((await call({action:'finalize',request:{...request,actor:'other-actor'}},'operator-secret')).status).toBe(409);
-});
-
-for(const failure of ['source-text','log-text','log-target','source-deleted','target-deleted','unapproved-table'])test('filing fails closed: '+failure,async()=>{
- const {call,db}=await setup();await call(input);const task=db.db.query('SELECT id FROM work_items').get();
- db.db.query("INSERT INTO work_items(id,label,details,dispatch,status,updated_at,deleted_at) VALUES('target','item','saved','Requested','To Do','2026-01-01T00:00:00.000Z',NULL)").run();
- let ref={table:'work_items',id:'target'};
- if(failure==='source-text')db.db.query("UPDATE work_items SET details='truncated' WHERE id=?").run(task.id);
- if(failure==='log-text')db.db.query("UPDATE capture_logs SET input='truncated'").run();
- if(failure==='log-target')db.db.query("UPDATE capture_logs SET target='work_items/wrong'").run();
- if(failure==='source-deleted')db.db.query("UPDATE work_items SET deleted_at='2026-01-01T00:00:00.000Z' WHERE id=?").run(task.id);
- if(failure==='target-deleted')db.db.query("UPDATE work_items SET deleted_at='2026-01-01T00:00:00.000Z' WHERE id='target'").run();
- if(failure==='unapproved-table')ref={table:'capture_logs',id:db.db.query('SELECT id FROM capture_logs').get().id};
- expect((await call({action:'finalize',request:{capture_id:id,actor:'fixture-actor',items:[ref]}},'operator-secret')).status).toBe(failure==='unapproved-table'?403:422);
- expect((await (await call({action:'receipt',capture_id:id})).json()).state).toBe('captured');
+ for(const action of ['finalize','filing_receipt','cleanup_receipt'])for(const token of ['capture-secret','operator-secret'])
+  expect((await call({action,capture_id:id},token)).status).toBeGreaterThanOrEqual(400);
 });
 
 test('DATA commit followed by lost ledger response reconciles the frozen rows without duplicates',async()=>{
@@ -175,15 +150,17 @@ test('profile revision changes and revoked callers cannot use a previously confi
 });
 
 test('administrative export excludes credential hashes; import preserves receipt and never recreates business rows',async()=>{
- const {call,db}=await setup();await call(input);const task=db.db.query('SELECT id FROM work_items').get();
- const request={capture_id:id,actor:'original-actor',items:[{table:'work_items',id:task.id}]};await call({action:'finalize',request},'operator-secret');
+ const {call,db,authDb}=await setup();await call(input);const task=db.db.query('SELECT id FROM work_items').get();
+ const request={capture_id:id,actor:'original-actor',items:[{table:'work_items',id:task.id}]};
+ const filing={capture_id:id,source_digest:await hashToken(input.raw_text),state:'filed',actor:request.actor,items:request.items};
+ authDb.db.query('UPDATE _capture_inbox SET filing=?').run(JSON.stringify(filing));
  const exported=await call({action:'export'},'root-secret','/v1/intake/fixture/migrate');expect(exported.status).toBe(200);
  const value=await exported.json();expect(value.records).toHaveLength(1);expect(JSON.stringify(value)).not.toContain(await hashToken('capture-secret'));expect(JSON.stringify(value)).not.toContain('capture-secret');
  const target=await setup();const record={...value.records[0],client_subject:null};
  const imported=await target.call({action:'import',records:[record]},'root-secret','/v1/intake/fixture/migrate');expect(imported.status).toBe(200);
  expect(target.db.db.query('SELECT count(*) n FROM work_items').get().n).toBe(0);expect(target.db.db.query('SELECT count(*) n FROM capture_logs').get().n).toBe(0);
  expect((await target.call({action:'receipt',capture_id:id})).status).toBe(404);
- expect(await (await target.call({action:'finalize',request},'operator-secret')).json()).toEqual({capture_id:id,source_digest:await hashToken(input.raw_text),state:'filed',actor:'original-actor',items:request.items});
+ expect(JSON.parse(target.authDb.db.query('SELECT filing FROM _capture_inbox').get().filing)).toEqual(filing);
 });
 
 test('migration refuses devices, unknown owners, incomplete journals and conflicts without partial import',async()=>{
@@ -213,13 +190,6 @@ test('explicit imported owner binding uses a live opaque subject and cannot tran
  expect(target.db.db.query('SELECT count(*) n FROM work_items').get().n).toBe(0);
 });
 
-test('immutable filing retries ignore JSON object key order while preserving every reference',async()=>{
- const {call,db}=await setup();await call(input);const task=db.db.query('SELECT id FROM work_items').get();
- const request={capture_id:id,actor:'original-actor',items:[{table:'work_items',id:task.id}]};
- expect((await call({action:'finalize',request},'operator-secret')).status).toBe(200);
- expect((await call({action:'finalize',request:{items:[{id:task.id,table:'work_items'}],actor:request.actor,capture_id:id}},'operator-secret')).status).toBe(200);
-});
-
 test('migration will not bind history to a credential whose enrollment profile is no longer current',async()=>{
  const source=await setup();await source.call(input);const {records}=await (await source.call({action:'export'},'root-secret','/v1/intake/fixture/migrate')).json();
  const target=await setup();await target.call({action:'import',records:[{...records[0],client_subject:null}]},'root-secret','/v1/intake/fixture/migrate');
@@ -234,16 +204,6 @@ test('boolean defaults survive uncertain DATA commits without becoming unreconci
  const prepare=authDb.prepare.bind(authDb);let lost=false;
  authDb.prepare=sql=>{const s=prepare(sql);if(sql.startsWith('UPDATE _capture_inbox SET complete=1')){const run=s.run;s.run=async()=>{if(!lost){lost=true;throw Error('lost after DATA');}return run();};}return s;};
  expect((await call(input)).status).toBe(503);expect((await call(input)).status).toBe(200);expect(db.db.query('SELECT acknowledged FROM work_items').get().acknowledged).toBe(0);
-});
-
-test('filing operators can reconcile an uncertain outcome without reading the source or borrowing device auth',async()=>{
- const {call,db}=await setup();await call(input);const task=db.db.query('SELECT id FROM work_items').get();
- const request={capture_id:id,actor:'original-actor',items:[{table:'work_items',id:task.id}]};
- expect((await call({action:'filing_receipt',capture_id:id},'operator-secret')).status).toBe(200);
- await call({action:'finalize',request},'operator-secret');
- const response=await call({action:'filing_receipt',capture_id:id},'operator-secret');expect(response.status).toBe(200);
- expect(await response.json()).toEqual({capture_id:id,source_digest:await hashToken(input.raw_text),state:'filed',actor:request.actor,items:request.items});
- expect((await call({action:'filing_receipt',capture_id:id})).status).toBe(403);
 });
 
 test('migration conflicts leave an entire batch unchanged and exports paginate without omissions',async()=>{
@@ -269,46 +229,6 @@ test('an explicitly bound imported capture retries identically despite payload J
  expect((await target.call({action:'import',records:[record]},'root-secret',path)).status).toBe(200);
  expect((await target.call(input)).status).toBe(200);
  expect(target.db.db.query('SELECT count(*) n FROM work_items').get().n).toBe(0);
-});
-
-test('cleanup proof verifies durable source and a queued task without agent filing',async()=>{
- const {call,db}=await setup();
- const read={action:'cleanup_receipt',capture_id:id};
- expect((await call(read)).status).toBe(404);
- expect((await call(input)).status).toBe(200);
- const task=db.db.query('SELECT id,dispatch FROM work_items').get();
- const log=db.db.query('SELECT id FROM capture_logs').get();
- expect(task.dispatch).toBe('Requested');
- const response=await call(read);
- expect(response.status).toBe(200);
- expect(await response.json()).toEqual({
-  capture_id:id,source_digest:await hashToken(input.raw_text),state:'queued',
-  task:{table:'work_items',id:task.id},execution:{table:'capture_logs',id:log.id},
- });
- expect((await call(read,'other-secret')).status).toBe(404);
- expect((await call(read,'operator-secret')).status).toBe(403);
- for(const [sql,state] of [
-  ["UPDATE work_items SET dispatch='Started'",'queued'],
-  ["UPDATE work_items SET dispatch=NULL",'captured'],
-  ["UPDATE work_items SET dispatch='Requested',details='truncated'",'captured'],
- ]){
-  db.db.exec(sql);expect((await (await call(read)).json()).state).toBe(state);
- }
- db.db.query('UPDATE work_items SET details=?').run(input.raw_text);
- expect((await (await call(read)).json()).state).toBe('queued');
- db.db.exec("UPDATE capture_logs SET target='work_items/wrong'");
- expect((await (await call(read)).json()).state).toBe('captured');
-
-});
-
-test('cleanup proof is absent for incomplete and archive-only captures',async()=>{
- const {call,authDb}=await setup();await call(input);
- const read={action:'cleanup_receipt',capture_id:id};
- authDb.db.exec('UPDATE _capture_inbox SET complete=0');
- expect((await (await call(read)).json()).state).toBe('received');
- authDb.db.exec("UPDATE _capture_inbox SET complete=1,plan=json_set(plan,'$.rows',json('[]'))");
- const archive=await (await call(read)).json();
- expect(archive.state).toBe('captured');expect(archive.task).toBeUndefined();
 });
 
 test('scheduled intake check reports schema failures and overdue captures without creating tasks', async () => {
@@ -363,7 +283,7 @@ test('scheduled intake check reports schema failures and overdue captures withou
 });
 
 const {executions:_log,...taskOnly}=policy;
-test('a policy without executions captures, dedupes, proves cleanup, files and migrates with the task alone',async()=>{
+test('a policy without executions captures, dedupes and migrates with the task alone',async()=>{
  const {call,db}=await setup(taskOnly);
  // The log table may be deleted from the catalog while captures continue.
  db.db.exec("ALTER TABLE catalog_tables ADD COLUMN deprecated INTEGER");
@@ -372,24 +292,9 @@ test('a policy without executions captures, dedupes, proves cleanup, files and m
  expect(db.db.query('SELECT count(*) n FROM work_items').get().n).toBe(1);
  expect(db.db.query('SELECT count(*) n FROM capture_logs').get().n).toBe(0);
  const task=db.db.query('SELECT id,details FROM work_items').get();expect(task.details).toBe(input.raw_text);
- const proof=async()=>(await call({action:'cleanup_receipt',capture_id:id})).json();
- expect(await proof()).toEqual({capture_id:id,source_digest:await hashToken(input.raw_text),state:'queued',task:{table:'work_items',id:task.id}});
- const request={capture_id:id,actor:'fixture-actor',items:[{table:'work_items',id:task.id}]};
- db.db.exec("UPDATE work_items SET details='truncated'");
- expect((await proof()).state).toBe('captured');
- expect((await call({action:'finalize',request},'operator-secret')).status).toBe(422);
- db.db.query('UPDATE work_items SET details=?').run(input.raw_text);
- expect((await call({action:'finalize',request},'operator-secret')).status).toBe(200);
  const path='/v1/intake/fixture/migrate',{records}=await (await call({action:'export'},'root-secret',path)).json();
  expect(records[0].plan.rows).toHaveLength(1);
  const target=await setup(taskOnly);
  expect((await target.call({action:'import',records:[{...records[0],client_subject:null}]},'root-secret',path)).status).toBe(200);
 });
 
-test('a capture accepted with executions still files after the policy drops them',async()=>{
- const {call,db,env}=await setup();await call(input);
- env.CAPTURE_INBOX_POLICIES=JSON.stringify({fixture:taskOnly});
- const task=db.db.query('SELECT id FROM work_items').get();
- expect((await (await call({action:'cleanup_receipt',capture_id:id})).json()).execution.table).toBe('capture_logs');
- expect((await call({action:'finalize',request:{capture_id:id,actor:'a',items:[{table:'work_items',id:task.id}]}},'operator-secret')).status).toBe(200);
-});

@@ -8,8 +8,7 @@ contain lowercase letters, digits and hyphens (maximum64 characters).
 ## Configuration and authority
 
 Each device independently enrolls with `intake:submit:<policy>` and
-`intake:read:<policy>`. A separate filing operator enrolls with
-`intake:finalize:<policy>`. These imply no SQL, table, schema, replica or admin
+`intake:read:<policy>`. These imply no SQL, table, schema, replica or admin
 access. Current profile revisions are checked on every operation. `/v1/session`
 advertises configured rights and an opaque intake subject, never a token hash.
 
@@ -20,8 +19,8 @@ physical-column `defaults`. Task columns are `title`, `notes`, `dispatch`, and
 optional `due_date`. Execution columns are `raw_text`, `source`, `created_item`,
 `outcome`. Defaults supply dispatch/outcome strings and cannot override other
 mapped or lifecycle columns. Calendar holds IANA `timeZone` and `dayStartMinutes`
-(0-1439). Targets lists at most100 ordinary tables whose exact IDs and tombstones
-may be verified for filing. All are operator state, never capture input.
+(0-1439). Targets is a required list of at most100 ordinary table names; no
+operation uses it. All are operator state, never capture input.
 
 ## Native operations
 
@@ -41,46 +40,17 @@ Retries reuse the same UUID/text/source. User edits and tombstones are never
 reset. Timeout or malformed/mismatched acknowledgment means uncertain delivery.
 
 Device receipt request: `{"action":"receipt","capture_id":"<uuid>"}`. Only the
-bound device can read its digest/state or immutable filing receipt, never raw
-source or another device's record.
-
-The same bound device can request cleanup proof with
-`{"action":"cleanup_receipt","capture_id":"<uuid>"}`. A `state:queued`
-response includes `capture_id`, `source_digest`, and the `task` reference, plus
-`execution` when the capture wrote one (each with `table` and `id`). Soma checks the full
-original text in the committed task and any execution, their exact linkage, and
-that the frozen plan requested dispatch for the live task. A task still
-Requested qualifies during agent sign-in. Incomplete captures, archive-only
-imports, and mismatched source rows return no queue proof. This operation
-uses the existing intake read grant. The device independently matches its
-latest native source revision before cleanup.
-
-The separately enrolled filing operator submits:
-
-```json
-{"action":"finalize","request":{"capture_id":"11111111-2222-3333-4444-555555555555","actor":"<original-actor>","items":[{"table":"work_items","id":"<exact-target-id>"}]}}
-```
-
-Preserve original actor and complete ordered target list. Optional `client_id`
-must match the imported legacy client or bound opaque subject. Full durable
-inline task (and any execution) text and every live target identity are verified. Filing
-never completes the underlying human task. Success returns immutable
-`state:filed`, `capture_id`, `source_digest`, `actor`, and all `items`.
-
-Before retrying an uncertain finalize, the filing operator uses
-`{"action":"filing_receipt","capture_id":"<uuid>"}`. This reads only receipt
-metadata without borrowing device authentication. Compare every field against
-the preserved request. Absence alone does not authorize retry before source and
-target reconciliation. Device submit/read grants cannot use this operation.
+bound device can read its digest/state, or the filing receipt an older capture
+carries, never raw source or another device's record.
 
 Invalid input422; insufficient authority403; missing/other-owner404; conflicting
-payload/immutable receipt or stale profile409; unavailable/uncertain503. No error
-authorizes a new UUID, substitute credential, reduced refs or source cleanup.
+payload or stale profile409; unavailable/uncertain503. No error
+authorizes a new UUID or substitute credential.
 
 ## Administrative history migration
 
 POST to `/v1/intake/<policy>/migrate` through the owning administrative operator
-interface. A `full` replica, device or filing scope is insufficient. Keep auth in
+interface. A `full` replica or device scope is insufficient. Keep auth in
 memory/native storage, never export files or command arguments. Exports contain
 private original source text and need private storage.
 
