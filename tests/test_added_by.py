@@ -4,7 +4,7 @@ import sqlite3
 
 import pytest
 
-from soma import LocalHub, catalog, create_table, execute_sql, init, insert_rows, sync
+from soma import LocalHub, add_added_by, catalog, create_table, execute_sql, init, insert_rows, sync
 from soma.catalog import ValidationError
 
 
@@ -85,3 +85,21 @@ def test_a_table_clients_recognize_by_its_exact_shape_gains_nothing(db):
     create_table(db, "views", ["name:text!", "tbl:ref!", "definition:json!"])
     columns = {r["name"] for r in execute_sql(db, "PRAGMA table_info(views)")}
     assert "added_by" not in columns and "hub_at" in columns
+
+
+def test_older_tables_gain_the_column_once_and_everywhere(db, tmp_path):
+    create_table(db, "views", ["name:text!", "tbl:ref!", "definition:json!"])
+    create_table(db, "places", ["name:text"])
+    for table in ("people", "places"):
+        execute_sql(db, f"ALTER TABLE {table} DROP COLUMN added_by")
+    insert_rows(db, "people", [{"id": "old", "name": "A"}])
+    hub = LocalHub(tmp_path / "hub.db")
+    sync(db, hub)
+    with pytest.raises(ValueError, match="no such table"):
+        add_added_by(db, ["nope"])
+    assert add_added_by(db, ["people"]) == ["people"]
+    assert add_added_by(db) == ["places"]
+    assert add_added_by(db) == []
+    insert_rows(db, "people", [{"id": "new", "name": "B"}])
+    sync(db, hub)
+    assert rows(hub.path) == {"old": None, "new": "this-machine"}

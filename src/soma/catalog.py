@@ -1131,6 +1131,18 @@ def keeps_added_by(conn: sqlite3.Connection, t: str) -> bool:
     )
 
 
+def may_add_added_by(conn: sqlite3.Connection, t: str) -> bool:
+    """A synced user table without the column, whose exact DDL no client checks."""
+    engine = t in CATALOG_TABLES or t.startswith("catalog_") or t == _pkg().PURGES
+    cols = physical_columns(conn, t)
+    return (
+        not engine
+        and t not in _pkg().EXACT_TABLES
+        and {"id", "updated_at", "hub_at"} <= cols
+        and "added_by" not in cols
+    )
+
+
 def _stamp_added_by(conn: sqlite3.Connection, marks: dict[str, int]) -> None:
     """Name this machine on each row the transaction added without a name. A
     REPLACE of a stored row is an edit, so it keeps what that row had."""

@@ -1710,6 +1710,19 @@ def ensure_hub_at(path: Path) -> bool:
     return added
 
 
+def add_added_by(path: Path, only: list[str] | None = None) -> list[str]:
+    """Give existing synced tables the `added_by` column. Each table commits on
+    its own, so an interrupted run resumes by running again."""
+    with connect(path) as conn:
+        tables = [t for t in _user_tables(path, conn) if catalog.may_add_added_by(conn, t)]
+        if unknown := [t for t in only or [] if not catalog._table_exists(conn, t)]:
+            raise ValueError(f"no such table: {', '.join(unknown)}")
+    chosen = [t for t in tables if not only or t in only]
+    for t in chosen:
+        execute_sql(path, f'ALTER TABLE "{t}" ADD COLUMN "added_by" TEXT')
+    return chosen
+
+
 def _marks(hub, tables: list[str]) -> tuple:
     """(cursor, per-table marks, schema log mark, rows at each table's mark);
     older hubs answer with fewer, and the missing ones are None or empty."""
@@ -2437,6 +2450,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     t_rename.add_argument("old")
     t_rename.add_argument("new")
+    t_sub.add_parser(
+        "added-by", help="record who adds rows in existing tables (all without the column, or some)"
+    ).add_argument("names", nargs="*", metavar="TABLE")
     for verb, text in (
         ("delete", "hide a table and refuse writes to its rows; rows and schema are kept"),
         ("restore", "bring a deleted table back"),
@@ -2778,6 +2794,8 @@ def _dispatch(args: argparse.Namespace, path: Path) -> int:
         elif args.table_command == "rename":
             rename_table(path, args.old, args.new)
             print(f"renamed {args.old} -> {args.new}")
+        elif args.table_command == "added-by":
+            print(json.dumps({"added": add_added_by(path, args.names)}))
         elif args.table_command == "link":
             if not args.off and len(args.ends) != 2:
                 raise ValueError("name the two end columns, or pass --off")

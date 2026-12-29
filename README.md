@@ -401,6 +401,8 @@ it is a complete backup. Never put the data dir inside a file-sync folder
 - **Tables created via `soma table create` get sync-ready columns
   automatically**: `id` (random 128-bit hex), `created_at`, `updated_at`
   (trigger-maintained), `deleted_at`. ISO 8601 UTC, millisecond precision.
+  `added_by` names the app or machine that added the row and never changes;
+  `soma table added-by` gives it to tables made before it existed.
   Repeat `--description COLUMN=TEXT` to document each supplied column.
   The table, timestamp trigger, catalog definitions and schema log commit
   together; a rejected definition leaves none of them behind.

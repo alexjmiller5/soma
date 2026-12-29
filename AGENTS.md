@@ -829,8 +829,8 @@ remote arrival discovery.
 
 **`added_by` names the app or machine that added a row**, set once on insert. A
 table opts in by having an uncataloged TEXT column of that name: `create_table`
-adds it, and an older table gains it with exactly `ALTER TABLE "<t>" ADD COLUMN
-"added_by" TEXT` (that form passes the subscription guard and keeps replica
+adds it, and `soma table added-by [TABLE...]` gives it to older tables with exactly
+`ALTER TABLE "<t>" ADD COLUMN "added_by" TEXT` (that form passes the subscription guard and keeps replica
 cursors). Never add it to `EXACT_TABLES`, which clients recognize by their exact
 DDL, or to engine tables. The Python writer fills a blank with the hostname
 without moving `updated_at`, Core with its `origin`, the hub with the caller's
