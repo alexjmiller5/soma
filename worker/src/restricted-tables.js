@@ -38,6 +38,33 @@ export function mentionsRestricted(sql, tables) {
   });
 }
 
+const OBJECT = 'SELECT rowid AS at,type,name,sql FROM sqlite_master WHERE';
+// D1 bills every schema object this scans, on each request of a limited credential.
+const ALL_VIEWS = `${OBJECT} type='view' OR rowid=(SELECT max(rowid) FROM sqlite_master) ORDER BY rowid`;
+const remembered = new WeakMap();
+// The restricted tables plus every view over them. An isolate that has read all
+// views re-reads just those by rowid, the last object, and any view added since (a
+// new object takes a rowid past the last one). That read is never assumed: a
+// difference, or a newer logged schema change, reads the whole list again. It also
+// joins `view`'s guards, where an unrelated new table or index changes nothing.
+export async function currentRestrictions(db, view, tables) {
+  // A database without a schema log yet still compares its views.
+  const read = async sql => {
+    const [objects,log] = await db.batch([db.prepare(sql),db.prepare('SELECT max(id) AS id FROM _schema_log')])
+      .catch(async () => [await db.prepare(sql).all()]);
+    return {rows:objects.results,newest:log?.results[0].id};
+  };
+  let known = remembered.get(db);
+  const now = known && await read(known.sql);
+  if (!now || now.newest !== known.newest || JSON.stringify(now.rows) !== JSON.stringify(known.rows)) {
+    const {rows,newest} = await read(ALL_VIEWS), last = rows.at(-1)?.at ?? 0;
+    known = {rows,newest,sql:`${OBJECT} rowid IN (${rows.map(object => object.at).join(',')}) UNION ALL ${OBJECT} rowid>${last} AND type='view'`};
+    remembered.set(db,known);
+  }
+  view.reads.set(JSON.stringify([known.sql,[]]),{sql:known.sql,args:[],rows:known.rows});
+  return withRestrictedViews(tables,known.rows.filter(object => object.type === 'view'));
+}
+
 export function withRestrictedViews(tables, views) {
   const restricted = new Map(tables);
   let added;

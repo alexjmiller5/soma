@@ -17,7 +17,7 @@ import {handleCreation,creationCapability,hasCreationScope,creationPolicies,crea
 import {captureGateway,captureCapability} from './capture-gateway.js';
 import {intake,intakeCapability,intakeHealthy,intakeSubject} from './intake.js';
 import {rowsQuery} from './rows-query.js';
-import {restrictedTables,restrictedColumns,restrictedRead,withRestrictedViews,mentionsRestricted} from './restricted-tables.js';
+import {restrictedTables,restrictedColumns,restrictedRead,currentRestrictions,mentionsRestricted} from './restricted-tables.js';
 import {consumerConfig, catalogProjection} from './consumer-config.js';
 import {profileReferences} from './enrollment-profile.js';
 import { patchChecked } from "./patch.js";
@@ -1308,8 +1308,7 @@ async function handle(request, env, ctx, url) {
   try {
     restricted = tenant ? restrictedTables(env,tenant.scopes) : new Map();
     if (tenant && restricted.size) {
-      const {results} = await policyView.prepare("SELECT name,sql FROM sqlite_master WHERE type='view'").all();
-      restricted = withRestrictedViews(restricted,results);
+      restricted = await currentRestrictions(tenant.db,policyView,restricted);
     }
   } catch {
     return json({error:'policy unavailable'},503);

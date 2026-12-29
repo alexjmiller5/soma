@@ -43,6 +43,10 @@ export function pushRowReads(table, names, ids) {
 
 // What propertiesFor will read for these tables, as checkedReads.prefetch items.
 export const propertyReads = (tables) => tables.filter((t) => !ENGINE_TABLES.has(t)).map((t) => [PROPERTIES, [t], false]);
+// Option lists read only from the schema or the property catalog, which no row
+// write changes, so the guarded read before a batch holds for all its rows. One
+// plain SELECT: any other table, subquery, join or comment is judged per row.
+export const catalogOptions = (sql) => /^\s*SELECT\s+(?:DISTINCT\s+)?\w+\s+FROM\s+(?:sqlite_master|catalog_properties)(?:\s+WHERE\s(?:(?!--|\/\*|\b(?:SELECT|FROM|JOIN|UNION|INTERSECT|EXCEPT)\b|\bIN\b(?!\s*\())[^])*)?$/i.test(sql);
 const REF_TARGET = "SELECT 1 FROM sqlite_master WHERE type IN ('table','view') AND name=?";
 const liveRefs = (p) => `SELECT value AS id FROM json_each(?) AS j WHERE ${liveRef(p.ref_table, 'j.value')}`;
 
@@ -241,6 +245,11 @@ export async function validatePush(db, table, rows, storageDb = null, insertOnly
     }
     if (viol.length) rejected.push(...viol.map((v) => ({ id: row.id, ...v })));
     else approve();
+  }
+  for (const p of props.filter((p) => p.type === "select" && p.options_sql && catalogOptions(p.options_sql))) {
+    const values = [...new Set(expected.map((r) => r[p.col]).filter((v) => v != null && v !== ""))];
+    const allowed = [...extra[p.col], ...(p.options ?? []).map((o) => o.v)];
+    if ([...values, ...allowed].every((v) => typeof v === "string")) p.permitted = allowed.length ? values.filter((v) => allowed.includes(v)) : values;
   }
   return { accepted, rejected, expected, transitions, props, existing };
 }

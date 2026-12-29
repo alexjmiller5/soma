@@ -29,8 +29,9 @@ export function authorizeSubscription(tenant,sub) {
 }
 export async function loadSubscription(tenant,id) {
   if(!subscriptionAdmin(tenant) && !tenant.scopes.includes(`subscriptions:consume:${id}`)) denied();
-  if(!await tenant.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='_change_subscriptions'").first()) denied();
-  const sub=await tenant.db.prepare(`${subscriptionSelect} WHERE id=?`).bind(id).first();
+  // Asking sqlite_master first would scan the whole schema on every poll.
+  const sub=await tenant.db.prepare(`${subscriptionSelect} WHERE id=?`).bind(id).first()
+    .catch(error=>{if(/no such table: _change_subscriptions/.test(String(error))) return null;throw error;});
   if(!sub) denied();
   authorizeSubscription(tenant,sub);
   return sub;

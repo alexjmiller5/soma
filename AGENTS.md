@@ -945,6 +945,16 @@ code that reads: a read missing from a list still works and costs its own
 round trip, which the budget test catches. Table columns are the guarded
 `TABLE_INFO` read, shared by validation, history and the commit plan.
 
+D1 bills rows read, and a scan of `sqlite_master` costs every schema object, so a
+per-request or per-row statement must not scan it. `currentRestrictions`
+(`restricted-tables.js`) remembers which rowids are views and re-reads only those,
+anything newer and the newest `_schema_log` id; the same read guards the request,
+so a remembered list never decides alone. An option list over `sqlite_master` or
+`catalog_properties` (`catalogOptions` in `validate.js`) is read once per batch and
+guarded; lists over other tables stay per row, since the batch can change them.
+Never copy a list into a helper table to save reads: a written row costs 1,000
+times a read one. `json_each` rows bill as reads too.
+
 A request with `X-Timing: 1` from a full or admin credential gets a
 `Server-Timing` header: `total`, `d1` (sum and count of round trips), then one
 entry per trip in order, `t<n>;dur=<ms>;desc="<DB|AUTH_DB> x<statements>

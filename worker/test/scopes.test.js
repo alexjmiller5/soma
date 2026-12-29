@@ -741,7 +741,9 @@ test('restricted mixed batch fails before a data read',async()=>{
   const prepare=spyOn(env.DB,'prepare');
   try{
     expect((await call('/v1/rows/pull','POST',{batch:[pull('articles'),preferenceRead]})).status).toBe(403);
-    expect(prepare.mock.calls).toEqual([["SELECT name,sql FROM sqlite_master WHERE type='view'"]]);
+    // Only the policy's own reads: the views and the newest schema change.
+    expect(prepare.mock.calls.length).toBeGreaterThan(0);
+    for(const [sql] of prepare.mock.calls) expect(sql).toMatch(/^SELECT (rowid AS at,type,name,sql FROM sqlite_master|max\(id\) AS id FROM _schema_log)/);
   }finally{prepare.mockRestore();}
 });
 
