@@ -1,6 +1,7 @@
 import { historySource } from './history-date.ts';
 import { qident, validEditTimestamp, validLocalTime, type Property, type Row } from "./validate.ts";
 import { compileSearch } from './search.ts';
+import type { CompiledGrouping } from './grouping.ts';
 
 import type { View, Filter, FilterGroup, CalendarContext, CalendarSlot, ReadPlanKind, ReadPlanParameter } from './contract.generated.ts';
 export type { Filter, FilterGroup, View } from './contract.generated.ts';
@@ -41,6 +42,17 @@ export function compileReferenceView(view:View,properties:Property[],reference:I
   })};
 }
 
+/** The groups directly under a path of group keys, or the path's rows when it names every level. */
+export function compileGroups(view: View, properties: Property[], grouping: CompiledGrouping, path: (string | number | null)[]) {
+  if (path.length > grouping.levels.length) throw new Error('Invalid group path.');
+  const leaf = path.length === grouping.levels.length;
+  const result = compile(leaf ? view : {...view, columns:[...new Set([...grouping.columns, 'id'])]}, properties, true, 1000, undefined, {grouping, path});
+  return {sql: result.sql, params: result.parameters.map(p => {
+    if (p.kind !== 'literal') throw new Error('Unbound calendar parameter');
+    return p.value;
+  })};
+}
+
 /** Same compiler, tagged at binding sites. The caller supplies explicit title/id
  * projection and validates the saved definition before count drops its ordering. */
 export function compileReadQuery(view: View, properties: Property[], kind: ReadPlanKind): {sql:string; parameters:ReadPlanParameter[]} {
@@ -72,7 +84,7 @@ export function validateCalendarContext(value: CalendarContext | undefined): Cal
   return value;
 }
 
-function compile(view: View, properties: Property[], requireCalendar: boolean | 'plan', maximum=200, reference?:IncomingReference): { sql: string; parameters: ReadPlanParameter[] } {
+function compile(view: View, properties: Property[], requireCalendar: boolean | 'plan', maximum=200, reference?:IncomingReference, grouped?: { grouping: CompiledGrouping; path: (string | number | null)[] }): { sql: string; parameters: ReadPlanParameter[] } {
   checkObject(view, ["table", "columns", "filters", "sort", "limit", "offset", "trash", "search", "groups", "calendar"], "view");
   if (typeof view.table !== "string") throw new Error("Invalid table");
   qident(view.table);
@@ -219,9 +231,11 @@ function compile(view: View, properties: Property[], requireCalendar: boolean | 
     const query = compileSearch(view.search);
     where.push(query ? `${column('id')} IN (SELECT d.row_id FROM _core_search_fts JOIN _core_search_docs AS d ON d.docid=_core_search_fts.rowid WHERE _core_search_fts MATCH ${bind(query)} AND d.tbl=${bind(view.table)})` : '0');
   }
+  grouped?.path.forEach((key, index) => where.push(`(${grouped.grouping.levels[index]!.key}) IS ${bind(key)}`));
+  const level = grouped?.grouping.levels[grouped.path.length];
   const order: string[] = [];
   let sortedById = false;
-  for (const sort of view.sort ?? []) {
+  for (const sort of level ? [] : view.sort ?? []) {
     checkObject(sort, ["column", "direction", "mode"], "sort");
     if (sort.direction !== "asc" && sort.direction !== "desc") throw new Error("Invalid sort direction");
     if (sort.mode!==undefined && !['value','options'].includes(sort.mode)) throw new Error('Invalid sort mode');
@@ -249,6 +263,21 @@ function compile(view: View, properties: Property[], requireCalendar: boolean | 
     return '?';
   });
   parameters.unshift(...sourceParams);
+  if (grouped && level) {
+    // A list keeps the view's own order; an options sort needs parameters, so the rest decide.
+    const listed = [...(view.sort ?? []).filter(s => s.mode !== 'options').map(s => `${column(s.column)} ${s.direction === 'desc' ? 'DESC' : 'ASC'}`), `${column('id')} ASC`].join(', ');
+    const totals = grouped.grouping.totals.map((total, i) => `, ${total.list ? `json_group_array(${total.sql} ORDER BY ${listed})` : total.sql} AS "_total_${i}"`).join('');
+    const direction = level.order.direction.toUpperCase();
+    const by: string[] = [];
+    if (level.order.total !== undefined) by.push(`"_total_${level.order.total}" IS NULL`, `"_total_${level.order.total}" ${direction}`);
+    by.push('"_key" IS NULL');
+    if (level.options?.length) {
+      const rank = `(SELECT opt.key FROM json_each(${bind(JSON.stringify(level.options))}) AS opt WHERE opt.value IS "_grouped"."_key" LIMIT 1)`;
+      by.push(`ifnull(${rank},${level.options.length}) ${level.order.total === undefined ? direction : 'ASC'}`);
+    }
+    by.push(`"_key" ${level.order.total === undefined ? direction : 'ASC'}`);
+    return { sql: `SELECT *, count(*) OVER () AS "_groups", sum("_count") OVER () AS "_rows" FROM (SELECT ${level.key} AS "_key", count(*) AS "_count"${totals} FROM ${table} AS ${row} WHERE ${where.join(' AND ')} GROUP BY 1) AS "_grouped" ORDER BY ${by.join(', ')} LIMIT ${bind(Math.min(limit, maximum))} OFFSET ${bind(offset)}`, parameters };
+  }
   const sql = `SELECT ${selected.length ? selected.join(", ") : `${row}.*`} FROM ${table} AS ${row} WHERE ${where.join(" AND ")} ORDER BY ${order.join(", ")} LIMIT ${bind(Math.min(limit, maximum))} OFFSET ${bind(offset)}`;
   return { sql, parameters };
 }

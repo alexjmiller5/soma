@@ -31,6 +31,16 @@ optionally a relative `range` or a `rangeStart` and `rangeEnd`, `percent`,
 `markerTopics`; hosts aggregate the rows they
 loaded, and may pass `compileView` or `readRows` a maximum above the 200-row page. The canonical validator checks referenced live catalog properties;
 `created_at` and `updated_at` are datetimes on every stored table and need no catalog row.
+
+A table presentation may hold a `grouping`: one to three `levels` (a column, a date column
+with a `bucket` of day, week, month, quarter or year, a number column with a `step`, or `sql`),
+each with an optional `order` (the group itself or the `total` of a column), and `totals`, at most
+one per column (`show` count, sum, average, min, max or list, or `sql`). `core/src/grouping.ts`
+compiles it; the `groupedRows` operation returns one level under a `path` of group keys, then the
+rows once the path names every level. SQL groups in the database, so counts and totals cover every
+local row of the view, not the page. `groupingExpression` admits one expression over the table's own
+columns with listed functions; it refuses subqueries, other tables, parameters and comments. Add a
+function to its list there. Date buckets of timed values use the caller's `timeZone`.
 `calendarRows` and `boardRows` are pure shared presentation operations over loaded
 rows; they do not bypass query pagination or write records. Calendar hosts provide
 civil-day bounds through the existing timezone/day-boundary contract. Date-only

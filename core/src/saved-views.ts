@@ -1,8 +1,9 @@
-import type { CalendarPolicy, Catalog, ResolveViewDefinitionArgs, ResolvedViewDefinition, DeleteViewArgs, ListViewsArgs, FilterGroup, SaveViewArgs, SavedViewDefinition, SavedViewList, SavedViewRecord, View } from './contract.generated.ts';
+import type { CalendarPolicy, Catalog, ResolveViewDefinitionArgs, ResolvedViewDefinition, DeleteViewArgs, ListViewsArgs, FilterGroup, SaveViewArgs, SavedViewDefinition, SavedViewList, SavedViewRecord, TableGrouping, View } from './contract.generated.ts';
 import type { SqlDriver } from './driver.ts';
 import { readCatalog } from './catalog.ts';
 import { qident, type Row } from './validate.ts';
 import { compileView, validateView } from './view.ts';
+import { compileGrouping } from './grouping.ts';
 import { commitWrite, ValidationError, type WriteCapture } from './write.ts';
 import { validateRowActions } from './row-actions.ts';
 import storage from '../schema/saved-views.json';
@@ -59,7 +60,7 @@ function presentationColumns(value: unknown, catalog: Catalog, table: string): s
   if (value === undefined) return [];
   object(value);
   const keys: Record<string,string[]> = {
-    table: ['kind'], calendar: ['kind','dateColumn','endDateColumn'],
+    table: ['kind','grouping'], calendar: ['kind','dateColumn','endDateColumn'],
     gallery: ['kind','coverColumn'], board: ['kind','groupColumn'],
     chart: ['kind','xColumn','bucket','measure','valueColumn','seriesColumn','chartKind',
       'endColumn','range','rangeStart','rangeEnd','percent','runningTotal','runningFromFirst','trailingAverage','hideAmounts','hiddenSeries','markerTopics'],
@@ -77,6 +78,8 @@ function presentationColumns(value: unknown, catalog: Catalog, table: string): s
     if (typeof column !== 'string' || !types.includes(typeOf(column))) throw new Error('View presentation property is unavailable or has the wrong type.');
     columns.push(column);
   }
+  if (value.kind === 'table' && value.grouping !== undefined)
+    columns.push(...compileGrouping(value.grouping as TableGrouping, catalog.properties, table).columns);
   if (value.kind === 'calendar') {
     property('dateColumn',['date','datetime','date_or_datetime'],true);
     property('endDateColumn',['date','datetime','date_or_datetime'],false);

@@ -20,6 +20,7 @@ import { sync } from './sync.ts';
 import { syncStatus } from './status.ts';
 import { readRejections } from './rejections.ts';
 import { openSearchIndex, search, searchIndexStep, searchTables, setSearchTable } from './search.ts';
+import { readGroupedRows } from './grouping.ts';
 import { readRemoteRows, readRemoteRow } from './remote.ts';
 import { fetchWindowRow, fetchWindowRows, pinWindowRow } from './window.ts';
 import { resolveDerived } from './resolve-derived.ts';
@@ -72,6 +73,7 @@ export function createCoreHandlers(db: SqlDriver, hub: (endpoint: string) => Ser
     saveCatalogProperty: args => saveCatalogProperty(db,args),
     saveCatalogRule: args => saveCatalogRule(db,args),
     rows: view => readRows(db, view),
+    groupedRows: args => readGroupedRows(db, args),
     prepareReadPlan: args => prepareReadPlan(db, args),
     referenceSources: args => referenceSources(db, args),
     referencedBy: args => referencedBy(db, args),

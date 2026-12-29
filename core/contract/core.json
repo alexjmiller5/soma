@@ -3899,12 +3899,15 @@
         },
         "groupColumn": {
           "type": "string"
+        },
+        "grouping": {
+          "$ref": "#/$defs/TableGrouping"
         }
       },
       "required": [
         "kind"
       ],
-      "description": "Version 2 display settings, independent of SQL projection. Calendar uses a start date and optional inclusive end-date column. Board groups by a select property. Gallery uses an optional cover property. Chart plots a count, sum or average of a numeric value, or the sum on the last recorded day (closing), per x value (a date bucketed by day, week, month or year, or a select, text or bool), optionally split into series. A dated chart may keep a relative range, or a start and end day, a running total and a 14-day trailing average."
+      "description": "Version 2 display settings, independent of SQL projection. A table may group its rows, with totals per group. Calendar uses a start date and optional inclusive end-date column. Board groups by a select property. Gallery uses an optional cover property. Chart plots a count, sum or average of a numeric value, or the sum on the last recorded day (closing), per x value (a date bucketed by day, week, month or year, or a select, text or bool), optionally split into series. A dated chart may keep a relative range, or a start and end day, a running total and a 14-day trailing average."
     },
     "CalendarRowsArgs": {
       "type": "object",
@@ -6203,6 +6206,219 @@
       "required": [
         "found"
       ]
+    },
+    "GroupKey": {
+      "type": [
+        "string",
+        "number",
+        "null"
+      ]
+    },
+    "GroupOrder": {
+      "type": "object",
+      "properties": {
+        "total": {
+          "type": "string",
+          "description": "The column whose total orders the groups. Omitted orders by the group itself."
+        },
+        "direction": {
+          "type": "string",
+          "enum": [
+            "asc",
+            "desc"
+          ]
+        }
+      },
+      "required": [
+        "direction"
+      ]
+    },
+    "GroupLevel": {
+      "type": "object",
+      "description": "Group by a column or by one SQL expression over the row. bucket needs a date column, step a number column.",
+      "properties": {
+        "column": {
+          "type": "string"
+        },
+        "bucket": {
+          "type": "string",
+          "enum": [
+            "day",
+            "week",
+            "month",
+            "quarter",
+            "year"
+          ]
+        },
+        "step": {
+          "type": "number"
+        },
+        "sql": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string",
+          "description": "The heading shown for an SQL group."
+        },
+        "order": {
+          "$ref": "#/$defs/GroupOrder"
+        }
+      },
+      "required": []
+    },
+    "GroupTotal": {
+      "type": "object",
+      "description": "What a column shows on each group row: one calculation, or one SQL expression over the group's rows.",
+      "properties": {
+        "column": {
+          "type": "string"
+        },
+        "show": {
+          "type": "string",
+          "enum": [
+            "count",
+            "sum",
+            "average",
+            "min",
+            "max",
+            "list"
+          ]
+        },
+        "sql": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "column"
+      ]
+    },
+    "TableGrouping": {
+      "type": "object",
+      "description": "One to three nested levels. SQL reads only this table's columns through built-in scalar and aggregate functions; subqueries, other tables, parameters and comments are refused.",
+      "properties": {
+        "levels": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GroupLevel"
+          }
+        },
+        "totals": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GroupTotal"
+          }
+        }
+      },
+      "required": [
+        "levels"
+      ]
+    },
+    "GroupedRowsArgs": {
+      "type": "object",
+      "description": "path holds the keys of the open groups above. With fewer keys than levels the result is groups, otherwise the rows of that group. view.limit is at most 1000.",
+      "properties": {
+        "view": {
+          "$ref": "#/$defs/View"
+        },
+        "grouping": {
+          "$ref": "#/$defs/TableGrouping"
+        },
+        "path": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GroupKey"
+          }
+        },
+        "timeZone": {
+          "type": "string",
+          "description": "The zone whose calendar day a timed value falls on. Omitted means UTC."
+        },
+        "dayStartMinutes": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "view",
+        "grouping"
+      ]
+    },
+    "ViewGroupTotal": {
+      "type": "object",
+      "properties": {
+        "column": {
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/GroupKey"
+        },
+        "values": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "A list's distinct values in view order, 200 at most."
+        },
+        "more": {
+          "$ref": "#/$defs/Count"
+        }
+      },
+      "required": [
+        "column",
+        "value"
+      ]
+    },
+    "ViewGroup": {
+      "type": "object",
+      "description": "key is the first day of a date bucket, the number of steps below a number group, or the value itself; null holds rows without a value.",
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/GroupKey"
+        },
+        "count": {
+          "$ref": "#/$defs/Count"
+        },
+        "totals": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ViewGroupTotal"
+          }
+        }
+      },
+      "required": [
+        "key",
+        "count",
+        "totals"
+      ]
+    },
+    "GroupedRows": {
+      "type": "object",
+      "description": "groupCount and rowCount cover every group under the path, not only this page.",
+      "properties": {
+        "groups": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ViewGroup"
+          }
+        },
+        "groupCount": {
+          "$ref": "#/$defs/Count"
+        },
+        "rowCount": {
+          "$ref": "#/$defs/Count"
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WorkspaceRow"
+          }
+        }
+      },
+      "required": [
+        "groups",
+        "groupCount",
+        "rowCount",
+        "rows"
+      ]
     }
   },
   "operations": {
@@ -6234,6 +6450,15 @@
         }
       },
       "description": "columns is SQL projection and may omit id, updated_at and hidden fields; fetch a full row before editing. For visible layout only, omit columns when querying rows."
+    },
+    "groupedRows": {
+      "args": {
+        "$ref": "#/$defs/GroupedRowsArgs"
+      },
+      "result": {
+        "$ref": "#/$defs/GroupedRows"
+      },
+      "description": "One level of a grouped table view. Read-only."
     },
     "options": {
       "args": {
