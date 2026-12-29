@@ -34,7 +34,7 @@ import {handleChangesetGovernance,canChangeset,changesetGovernanceLimits} from '
 import {ensureChangesetStorage} from './changeset-store.js';
 import {configuration as governanceConfiguration,limits as governanceLimits} from './governance-preview.js';
 import {ensureProposalStorage} from './governance-proposals.js';
-import { putFile, deleteFile, rehomeFile, fileHeaders, listFiles, privateStreamKey } from "./files.js";
+import { isMultipart, multipartFile, putFile, deleteFile, rehomeFile, fileHeaders, listFiles, privateStreamKey } from "./files.js";
 import { ensureUsage, notify } from "./usage.js";
 import { changesRoute, markChanged, socketToken, withChangeSignal } from "./changes.js";
 import { backup } from "./backup.js";
@@ -1458,6 +1458,12 @@ async function handle(request, env, ctx, url) {
         return await rehomeFile(request, tenant.archive, canonicalKey, (n) => notify(tenant.authDb, n), tenant.name);
       }
       if (["GET", "HEAD"].includes(request.method)) return await handleArchiveGet(request, env, url);
+      if (isMultipart(url)) {
+        if (!["admin", "full"].some((scope) => tenant.scopes.includes(scope))) return json({ error: "insufficient scope" }, 403);
+        let key;
+        try { key = fileKey(url.pathname); } catch { return json({ error: "bad key" }, 400); }
+        return await multipartFile(request, tenant.archive, url, key);
+      }
       if (!["PUT", "DELETE"].includes(request.method)) return json({ error: "method not allowed" }, 405);
       let key;
       try { key = fileKey(url.pathname); } catch { return json({ error: "bad key" }, 400); }

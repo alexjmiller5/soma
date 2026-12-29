@@ -4,7 +4,7 @@ import contract from "../../tests/fixtures/hub-files-contract.json";
 import { D1Shim } from "./d1shim.js";
 
 async function setup(scopes) {
-  const objects = new Map();
+  const objects = new Map(), uploads = new Map();
   const archive = {
     async put(key, body, options) {
       const bytes = new Uint8Array(await new Response(body).arrayBuffer());
@@ -20,6 +20,23 @@ async function setup(scopes) {
         writeHttpMetadata(headers) { headers.set("Content-Type", obj.type); } };
     },
     async head(key) { return this.get(key); },
+    async createMultipartUpload(key) { uploads.set('u1', { key, parts: new Map() }); return { uploadId: 'u1' }; },
+    resumeMultipartUpload(key, id) {
+      const upload = () => { const u = uploads.get(id); if (u?.key !== key) throw new Error('no such upload (10024)'); return u; };
+      return {
+        async uploadPart(partNumber, body) {
+          upload().parts.set(partNumber, new Uint8Array(await new Response(body).arrayBuffer()));
+          return { partNumber, etag: `md5-${partNumber}` };
+        },
+        async complete(parts) {
+          const bytes = parts.flatMap(p => { if (p.etag !== `md5-${p.partNumber}`) throw new Error('bad part (10025)'); return [...upload().parts.get(p.partNumber)]; });
+          uploads.delete(id);
+          objects.set(key, { bytes: new Uint8Array(bytes) });
+          return archive.get(key);
+        },
+        async abort() { upload(); uploads.delete(id); },
+      };
+    },
     async delete(key) { objects.delete(key); },
     async list({ prefix = "", cursor, limit = 1000 } = {}) {
       const keys = [...objects.keys()].filter(k => k.startsWith(prefix) && (!cursor || k > cursor)).sort();
@@ -38,7 +55,7 @@ async function setup(scopes) {
     new Request(`https://hub.test${path}`, { method, body, headers: {
       Authorization: `Bearer ${credential}`, "Content-Type": "image/png", ...headers,
     } }), env, ctx);
-  return { request, objects, env };
+  return { request, objects, uploads, env };
 }
 
 test("scoped client stores and reads exact binary bytes, metadata and missing objects", async () => {
@@ -319,4 +336,48 @@ test('stream originals are immutable and recovery journals are private to the se
   for(const family of ['files','archive']) expect((await request('/v1/'+family+'/_stream-index/pending/sample/a.json')).status).toBe(403);
   const list=await (await request('/v1/files?prefix=')).json();
   expect(list.objects.map(o=>o.key)).toEqual(['landing/sample/a.json']);
+});
+
+test("a full caller uploads an original in parts, and an existing key is never replaced", async () => {
+  const { request, objects, uploads } = await setup("full");
+  const path = "/v1/files/raw/big%20file.mov";
+  const start = await request(`${path}?uploads`, "POST");
+  expect(start.status).toBe(201);
+  const { upload_id: id } = await start.json();
+  const parts = [];
+  for (const [i, body] of ["abc", "de"].entries()) {
+    const saved = await request(`${path}?upload_id=${id}&part=${i + 1}`, "PUT", body);
+    expect(saved.status).toBe(200);
+    parts.push(await saved.json());
+  }
+  expect(parts[0]).toEqual({ part: 1, etag: "md5-1" });
+  expect((await request(`${path}?upload_id=${id}`, "POST", '[{"part":"1"}]')).status).toBe(400);
+  expect((await request(`${path}?upload_id=${id}`, "POST", '[{"part":1,"etag":"wrong"}]')).status).toBe(502);
+  expect(objects.size).toBe(0);
+  const done = await request(`${path}?upload_id=${id}`, "POST", JSON.stringify(parts));
+  expect(done.status).toBe(201);
+  expect(await done.json()).toMatchObject({ key: "raw/big file.mov", bytes: 5 });
+  expect(new TextDecoder().decode(objects.get("raw/big file.mov").bytes)).toBe("abcde");
+  expect((await request(`${path}?uploads`, "POST")).status).toBe(412);
+
+  await request("/v1/files/raw/other?uploads", "POST");
+  objects.set("raw/other", { bytes: new Uint8Array([1]) });
+  await request("/v1/files/raw/other?upload_id=u1&part=1", "PUT", "x");
+  expect((await request("/v1/files/raw/other?upload_id=u1", "POST", '[{"part":1,"etag":"md5-1"}]')).status).toBe(412);
+  expect((await request("/v1/files/raw/other?upload_id=u1", "DELETE")).status).toBe(200);
+  expect(uploads.size).toBe(0);
+});
+
+test("multipart uploads need full access, a mutable canonical key and an exact request", async () => {
+  const scoped = await setup("files:write:raw/,files:read:raw/");
+  expect((await scoped.request("/v1/files/raw/a?uploads", "POST")).status).toBe(403);
+  expect((await scoped.request("/v1/files/raw/a?upload_id=u1&part=1", "PUT", "x")).status).toBe(403);
+  expect((await scoped.request("/v1/files/raw/a?upload_id=u1", "DELETE")).status).toBe(403);
+  const { request, objects, uploads } = await setup("full");
+  expect((await request("/v1/files/landing/x/a?uploads", "POST")).status).toBe(403);
+  expect((await request("/v1/files/raw//a?uploads", "POST")).status).toBe(400);
+  for (const [query, method] of [["uploads", "PUT"], ["part=1", "PUT"], ["upload_id=u1&part=0", "PUT"], ["upload_id=u1&part=10001", "PUT"], ["upload_id=u1&x=1", "DELETE"], ["upload_id=", "DELETE"]]) {
+    expect((await request(`/v1/files/raw/a?${query}`, method, method === "PUT" ? "x" : undefined)).status).toBe(400);
+  }
+  expect(objects.size + uploads.size).toBe(0);
 });

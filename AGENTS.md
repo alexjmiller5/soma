@@ -1455,6 +1455,15 @@ revocation and requests against an in-memory archive.
 `files:read:<prefix>/` holder lists only inside its prefix; full/admin list the
 whole archive. `soma files list <prefix>` follows every page.
 
+Files over the platform's 100 MB request limit go up in parts, full/admin only:
+`POST ?uploads` returns `{key,upload_id}` (412 when the key exists),
+`PUT ?upload_id=&part=N` returns `{part,etag}`, `POST ?upload_id=` with the JSON
+list of those completes it, `DELETE ?upload_id=` aborts. Such an object has no
+SHA-256; its etag is the MD5 of the part MD5s plus `-<parts>`. `soma files put
+<key> <path>` picks the route, checks every part and the final etag, and never
+overwrites (same bytes under the key succeed with `"existing": true`).
+`soma files get <key> <path>` downloads to a new path and checks size and SHA-256.
+
 `DELETE /v1/files/<key>` is full/admin only (no file grant reaches it; the
 legacy archive route has no delete), returns `{key,bytes,etag}` or 404, refuses
 `__r2_data_catalog/` keys without `?catalog=1` and accepts no other parameter.

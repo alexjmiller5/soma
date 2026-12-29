@@ -34,6 +34,45 @@ export async function putFile(request,archive,key) {
   }
 }
 
+// Multipart upload for originals over the platform's request-size limit, full/admin only:
+//   POST   ?uploads            -> 201 {key,upload_id}; 412 when the key exists
+//   PUT    ?upload_id=&part=N  -> {part,etag}; the etag is the part's MD5
+//   POST   ?upload_id=         -> 201 {key,bytes,etag} from a JSON [{part,etag}]
+//   DELETE ?upload_id=         -> {aborted:true}
+// A multipart object carries no SHA-256: the client compares each part's MD5 and
+// the final etag, which is the MD5 of the part MD5s plus the part count.
+export const isMultipart = url => url.searchParams.has('uploads') || url.searchParams.has('upload_id') || url.searchParams.has('part');
+export async function multipartFile(request,archive,url,key) {
+  if(immutableStreamKey(key))return reply({error:'immutable_stream_key'},403);
+  const names=[...url.searchParams.keys()].sort().join(),id=url.searchParams.get('upload_id'),route=`${request.method} ${names}`;
+  const part=url.searchParams.get('part');
+  if(names!=='uploads' && !id) return reply({error:'invalid multipart request'},400);
+  try {
+    if(route==='POST uploads') {
+      if(await archive.head(key)) return reply({error:'file_exists'},412);
+      const upload=await archive.createMultipartUpload(key,{httpMetadata:{contentType:request.headers.get('Content-Type') || 'application/octet-stream'}});
+      return reply({key,upload_id:upload.uploadId},201);
+    }
+    if(route==='PUT part,upload_id' && /^[1-9]\d{0,4}$/.test(part) && +part<=10000) {
+      const saved=await archive.resumeMultipartUpload(key,id).uploadPart(+part,request.body);
+      return reply({part:saved.partNumber,etag:saved.etag});
+    }
+    if(route==='POST upload_id') {
+      const parts=await request.json().catch(()=>null);
+      if(!Array.isArray(parts) || !parts.length || !parts.every(p=>Number.isInteger(p?.part) && typeof p.etag==='string')) return reply({error:'invalid multipart request'},400);
+      // The key may have appeared while the parts were uploading.
+      if(await archive.head(key)) return reply({error:'file_exists'},412);
+      const object=await archive.resumeMultipartUpload(key,id).complete(parts.map(p=>({partNumber:p.part,etag:p.etag})));
+      return reply({key,bytes:object.size,etag:object.httpEtag},201);
+    }
+    if(route==='DELETE upload_id') {
+      await archive.resumeMultipartUpload(key,id).abort();
+      return reply({aborted:true});
+    }
+  } catch { return reply({error:'file_upload_failed'},502); }
+  return reply({error:'invalid multipart request'},400);
+}
+
 export function fileHeaders(object) {
   const headers=new Headers();
   object.writeHttpMetadata(headers);

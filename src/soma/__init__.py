@@ -1,7 +1,9 @@
 """soma: schema-agnostic personal data store - local-first SQLite, agent-friendly CLI."""
 
 import argparse
+import contextlib
 import fcntl
+import hashlib
 import http.client
 import io
 import json
@@ -13,6 +15,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -1020,6 +1023,17 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+# Under the 100 MB request limit in front of the hub. The part size decides a
+# multipart etag, so changing it makes files_put refuse to recognize older uploads.
+FILE_PART_BYTES = 64 * 1024 * 1024
+
+
+class FileRequestError(ValueError):
+    def __init__(self, message: str, code: int | None):
+        super().__init__(message)
+        self.code = code
+
+
 def _open_hub_request(url, headers, *, opener, timeout, data=None, method=None):
     """Validate headers and suppress credential-bearing serialization exceptions."""
     try:
@@ -1361,6 +1375,111 @@ class HttpHub:
             if not page["cursor"]:
                 return objects
             query["cursor"] = page["cursor"]
+
+    def _file_request(self, key: str, method: str, query="", data=None, headers=None):
+        """One file-service request, retried on 5xx and dropped connections."""
+        url = f"{self.base}/v1/files/{urllib.parse.quote(key, safe='/')}{query}"
+        for wait in (1, 4, None):
+            try:
+                return _open_hub_request(
+                    url,
+                    {**self.headers, **(headers or {})},
+                    opener=self.opener,
+                    timeout=600,
+                    data=data,
+                    method=method,
+                )
+            except urllib.error.HTTPError as e:
+                if e.code < 500 or wait is None:
+                    detail = e.read().decode()[:300]
+                    raise FileRequestError(f"hub HTTP {e.code}: {detail}", e.code) from e
+            except OSError as e:
+                if wait is None:
+                    raise FileRequestError(f"hub unreachable: {e}", None) from e
+            time.sleep(wait)
+
+    def files_put(self, key: str, path) -> dict:
+        """Store one file under a new key and prove the stored bytes match.
+
+        Never overwrites: a key that already holds the same bytes succeeds
+        with "existing": true, one that holds other bytes is an error."""
+        import mimetypes
+
+        path = Path(path)
+        size = path.stat().st_size
+        kind = {"Content-Type": mimetypes.guess_type(path.name)[0] or "application/octet-stream"}
+        sha, md5s = hashlib.sha256(), []
+        with path.open("rb") as f:
+            while chunk := f.read(FILE_PART_BYTES):
+                sha.update(chunk)
+                md5s.append(hashlib.md5(chunk, usedforsecurity=False).digest())
+        digest = sha.hexdigest()
+        single = len(md5s) <= 1
+        etag = (
+            md5s[0].hex()
+            if md5s and single
+            else hashlib.md5(b"".join(md5s), usedforsecurity=False).hexdigest() + f"-{len(md5s)}"
+        )
+        result = {"key": key, "bytes": size, "sha256": digest}
+        try:
+            if single:
+                check = {"If-None-Match": "*", "X-Content-SHA256": digest}
+                with self._file_request(key, "PUT", "", path.read_bytes(), {**kind, **check}) as r:
+                    stored = json.load(r)
+                if stored["bytes"] != size or stored["sha256"] != digest:
+                    raise ValueError(f"stored copy of {key} does not match")
+                return result
+            with self._file_request(key, "POST", "?uploads", b"", kind) as r:
+                upload = "?upload_id=" + urllib.parse.quote(json.load(r)["upload_id"], safe="")
+        except FileRequestError as e:
+            if e.code != 412:
+                raise
+            with self._file_request(key, "HEAD") as r:
+                held, tag = r.headers.get("X-Content-SHA256"), r.headers.get("ETag", "").strip('"')
+            if digest == held or (md5s and tag == etag):
+                return {**result, "existing": True}
+            raise ValueError(f"{key} already holds different bytes") from None
+        try:
+            parts = []
+            with path.open("rb") as f:
+                for n, md5 in enumerate(md5s, 1):
+                    chunk = f.read(FILE_PART_BYTES)
+                    with self._file_request(key, "PUT", f"{upload}&part={n}", chunk) as r:
+                        part = json.load(r)
+                    if part["etag"] != md5.hex():
+                        raise ValueError(f"part {n} of {key} does not match")
+                    parts.append(part)
+            with self._file_request(key, "POST", upload, json.dumps(parts).encode()) as r:
+                stored = json.load(r)
+        except BaseException:
+            with contextlib.suppress(Exception):
+                self._file_request(key, "DELETE", upload).close()
+            raise
+        if stored["bytes"] != size or stored["etag"].strip('"') != etag:
+            raise ValueError(f"stored copy of {key} does not match")
+        return result
+
+    def files_get(self, key: str, path) -> dict:
+        """Download one file to a path that does not exist yet."""
+        path = Path(path)
+        if path.exists():
+            raise ValueError(f"{path} already exists")
+        part = path.with_name(path.name + ".part")
+        sha, size = hashlib.sha256(), 0
+        try:
+            with self._file_request(key, "GET") as r, part.open("wb") as f:
+                part.chmod(0o600)
+                while chunk := r.read(1 << 20):
+                    f.write(chunk)
+                    sha.update(chunk)
+                    size += len(chunk)
+                held, length = r.headers.get("X-Content-SHA256"), r.headers.get("Content-Length")
+            if (length and int(length) != size) or (held and held != sha.hexdigest()):
+                raise ValueError(f"download of {key} is incomplete or damaged")
+            part.replace(path)
+        finally:
+            part.unlink(missing_ok=True)
+        return {"key": key, "path": str(path), "bytes": size, "sha256": sha.hexdigest()}
 
     def files_rm(self, key: str, catalog: bool = False) -> dict:
         """Permanently delete one archive object (full/admin token only)."""
@@ -2267,6 +2386,12 @@ def main(argv: list[str] | None = None) -> int:
     f_sub = p_files.add_subparsers(dest="files_command", required=True)
     p_flist = f_sub.add_parser("list", help="list every object under a key prefix, as JSON")
     p_flist.add_argument("prefix", help="key prefix, e.g. raw/flighty/ (needs files:read on it)")
+    p_fput = f_sub.add_parser("put", help="store one local file under a new key, checksummed")
+    p_fput.add_argument("key")
+    p_fput.add_argument("path")
+    p_fget = f_sub.add_parser("get", help="download one object to a new local path")
+    p_fget.add_argument("key")
+    p_fget.add_argument("path")
     p_frm = f_sub.add_parser("rm", help="permanently delete one object (full token; logged)")
     p_frm.add_argument("key")
     p_frm.add_argument("--yes", action="store_true", help="confirm the permanent delete")
@@ -2614,6 +2739,10 @@ def _dispatch(args: argparse.Namespace, path: Path) -> int:
     elif args.command == "files":
         if args.files_command == "list":
             print(json.dumps(hub_from_config().files_list(args.prefix), indent=2))
+        elif args.files_command == "put":
+            print(json.dumps(hub_from_config().files_put(args.key, args.path), indent=2))
+        elif args.files_command == "get":
+            print(json.dumps(hub_from_config().files_get(args.key, args.path), indent=2))
         elif not args.yes:
             raise ValueError(f"files rm permanently deletes {args.key}; pass --yes to confirm")
         else:
