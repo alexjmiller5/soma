@@ -1507,6 +1507,8 @@ storage credentials never leave this service.
 | Media Center YouTube offline (mini job) | `youtube/` |
 | Strava Sync | `raw/strava/` |
 | Synapse | `raw/synapse-executions/` |
+| Call History Backup | `raw/call-history/` |
+| Sticker Sync | `raw/ios-stickers/` |
 
 Consumer registry (one credential per caller, per `docs/consumer-access.md`).
 Profiles live in the ENV item's `ENROLLMENT_PROFILES`; tokens live where the
@@ -1531,6 +1533,7 @@ consumer reads them, never in this repo.
 | Shared Album Reminders scoped creation | profile `shared-album-reminders-v2` (exact successor create policy; projected task reads of `id,deleted_at,due_date,hub_at,title`) | consumer's native Keychain |
 | Agent Dispatch | `agent-dispatch-v3` consumes its `tasks.dispatch` subscription, reads `tasks` and the exact `location` stream, patches only task `dispatch` and `notes`, and creates tasks through the revision-bound `agent-dispatch-tasks-v1` policy. The policy limits initializer columns and atomically links each deterministic incident to its source task template. It confers no table-wide write grant. Enroll headlessly with `soma login --profile ... --start/--claim`. | the always-on Mac's login Keychain |
 | Birthdays, Circle, Strava Sync | profiles `birthdays-reader-v1`, `birthdays-editor-v1`, `circle-reader`, `strava-sync-v1` | each app's own storage |
+| Call History Backup, Sticker Sync | profiles `callhistory-backup-v1`, `sticker-sync-v1` (read and write only their own archive prefix) | the login Keychain of the Mac running the job |
 | Circle push server | profile `circle-push-v1` (21 exact read-only grants for the two location streams and projected arrival reminders, hangouts, people and person locations) | Circle's native secure storage |
 | Flighty Sync, Page Archiver, Shared Album Reminders, Media Center YouTube offline, Bookmark Mirror, Calendar Feeds, OwnTracks phone, People Sync files | pattern C exact operator tokens (`flighty-sync`, Page Archiver's, `shared-album-reminders-mini-v2`, `media-center-youtube-offline`, `bookmark-mirror-macbook`, `calendar-feeds-*` (minted by its `scripts/provision.py`), `phone`, `people-sync-files`); each moves to a profile at its next rotation | each consumer's native secure storage or settings |
 | soma CLI replicas (one per Mac), Iris (one per device) | browser device enrollment (`soma login`), `full` | device Keychain |
