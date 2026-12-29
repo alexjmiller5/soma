@@ -50,8 +50,8 @@
 		// The one entry whose copies consumers may list, download and take
 		// (src/backups.js); the auth registry's never leave the service.
 		"BACKUP_DATA_DATABASE": "soma",
-		// December 2026 only: remove on 2027-01-01 so the default 25B read cap applies again.
-		"USAGE_LIMITS": "{\"d1_rows_read\":{\"cap\":30e9}}"
+		// Count usage over the provider's billing period, which starts on the 6th.
+		"USAGE_PERIOD_ANCHOR_DAY": "6"
 	},
 	// Daily at 09:10 UTC; the Worker decides which retention prefixes today
 	// belongs to (daily / weekly / monthly / yearly). Every 15 minutes the
