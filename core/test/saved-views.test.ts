@@ -439,6 +439,8 @@ test('presentation settings round-trip independently of SQL projections', async 
     // The built-in times need no catalog row.
     {kind:'calendar',dateColumn:'created_at',endDateColumn:'updated_at'},
     {kind:'chart',xColumn:'updated_at',bucket:'day',measure:'count',chartKind:'line'},
+    {kind:'chart',xColumn:'qty',measure:'sum',valueColumn:'qty',seriesColumn:'status',chartKind:'bar'},
+    {kind:'chart',xColumn:'start',endColumn:'updated_at',bucket:'day',measure:'count',seriesColumn:'status',chartKind:'timeline',range:'last_7_days'},
   ] satisfies core.ViewPresentation[]) {
     const saved = await save(db,{table:'items',name:JSON.stringify(presentation).slice(0,100),definition:{version:2,presentation}});
     expect(saved.definition).toEqual({version:2,presentation});
@@ -473,7 +475,10 @@ test('presentation validates catalog types, version and exact allowed keys witho
     {kind:'chart',xColumn:'start',bucket:'month',measure:'average',valueColumn:'qty',chartKind:'bar',runningTotal:true},
     {kind:'chart',xColumn:'status',measure:'count',chartKind:'bar',runningTotal:true},
     {kind:'chart',xColumn:'status',measure:'count',chartKind:'bar',markerTopics:['A']},
-    {kind:'chart',xColumn:'status',measure:'closing',valueColumn:'qty',chartKind:'bar'}]) {
+    {kind:'chart',xColumn:'status',measure:'closing',valueColumn:'qty',chartKind:'bar'},
+    {kind:'chart',xColumn:'qty',bucket:'day',measure:'count',chartKind:'bar'},
+    ...[{},{endColumn:'start'},{endColumn:'updated_at',xColumn:'start'},{endColumn:'updated_at',percent:true},{endColumn:'updated_at',measure:'sum',valueColumn:'qty'}]
+      .map(extra => ({kind:'chart',xColumn:'created_at',bucket:'day',measure:'count',chartKind:'timeline',...extra}))]) {
     await expect(save(db,{table:'items',name:'Invalid',definition:{version:2,presentation}})).rejects.toThrow();
   }
   await expect(save(db,{table:'items',name:'Legacy',definition:{version:1,presentation:{kind:'table'}}})).rejects.toThrow();

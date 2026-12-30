@@ -17,6 +17,7 @@ import {handleCreation,creationCapability,hasCreationScope,creationPolicies,crea
 import {captureGateway,captureCapability} from './capture-gateway.js';
 import {intake,intakeCapability,intakeHealthy,intakeSubject} from './intake.js';
 import {rowsQuery} from './rows-query.js';
+import {rowsTotals} from './rows-totals.js';
 import {restrictedTables,restrictedColumns,restrictedRead,currentRestrictions,mentionsRestricted} from './restricted-tables.js';
 import {consumerConfig, catalogProjection} from './consumer-config.js';
 import {profileReferences} from './enrollment-profile.js';
@@ -1333,6 +1334,7 @@ async function handle(request, env, ctx, url) {
   if (url.pathname.startsWith('/v1/intake/')) return intake(request,tenant,env);
   if (url.pathname.startsWith('/v1/captures/')) return captureGateway(request,tenant,env);
   if (url.pathname === '/v1/rows/query') return rowsQuery(request,tenant,env,restricted);
+  if (url.pathname === '/v1/rows/totals') return rowsTotals(request,tenant,restricted);
   if (url.pathname === "/v1/derive/online") {
     const reply = (body, status) => new Response(JSON.stringify(body), {
       status, headers: {"Content-Type": "application/json", "Cache-Control": "no-store"},

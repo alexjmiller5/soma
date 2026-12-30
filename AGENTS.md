@@ -1452,6 +1452,15 @@ null-last ordering. Text identities and safe scalar sort values are supported.
 Pages are separate reads, never snapshot or full-catalog coverage. Runtime
 schemas own query indexes; no consumer table names belong in service code.
 
+## Totals for charts
+
+`worker/src/rows-totals.js` owns `POST /v1/rows/totals`: `{view, by, hours?, sum?}` adds up every
+row a view keeps into one row per combination of the one to four `by` columns, with `_rows`
+and, for `sum`, `_sum` and `_values` (rows holding a number). `hours` cuts the named timed columns
+to the hour. The view is compiled by the shared core, so its filters mean what they mean on a
+device. It serves charts of tables a device holds only part of, needs `tables:read`, `full` or
+`admin`, and answers 413 above 50,000 groups.
+
 ## Consumer configuration
 
 `worker/src/consumer-config.js` serves profile-bound configuration at

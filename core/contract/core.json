@@ -3839,7 +3839,8 @@
           "enum": [
             "bar",
             "area",
-            "line"
+            "line",
+            "timeline"
           ]
         },
         "range": {

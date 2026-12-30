@@ -88,16 +88,20 @@ function presentationColumns(value: unknown, catalog: Catalog, table: string): s
   if (value.kind === 'board') property('groupColumn',['select'],true);
   if (value.kind === 'chart') {
     const dates = ['date','datetime','date_or_datetime'], labels = ['select','text','bool'];
-    property('xColumn',[...dates,...labels],true);
+    property('xColumn',[...dates,...labels,'number','int'],true);
     const dated = dates.includes(typeOf(value.xColumn));
+    // A timeline draws each row from its start to its end on a 24-hour clock, so it measures nothing.
+    const timeline = value.chartKind === 'timeline';
+    if (timeline && (typeOf(value.xColumn) === 'date' || !dated || value.measure !== 'count'
+      || [value.percent,value.runningTotal,value.trailingAverage].some(v => v !== undefined))) throw new Error('A timeline needs a start time and an end time.');
     const counting = value.measure === 'count' || value.measure === 'open';
-    if (!['count','sum','average','closing','open'].includes(value.measure as string) || !['bar','area','line'].includes(value.chartKind as string)
+    if (!['count','sum','average','closing','open'].includes(value.measure as string) || !['bar','area','line','timeline'].includes(value.chartKind as string)
       || dated !== ['day','week','month','year'].includes(value.bucket as string) || (!dated && value.bucket !== undefined)
       || counting !== (value.valueColumn === undefined)) throw new Error('Invalid chart presentation.');
     property('valueColumn',['number','int'],!counting);
     property('seriesColumn',labels,false);
-    property('endColumn',dates,value.measure === 'open');
-    if (value.measure !== 'open' && value.endColumn !== undefined) throw new Error('Invalid chart presentation.');
+    property('endColumn',timeline ? ['datetime','date_or_datetime'] : dates,timeline || value.measure === 'open');
+    if (value.measure !== 'open' && !timeline && value.endColumn !== undefined) throw new Error('Invalid chart presentation.');
     const day = (v: unknown) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v)
       && new Date(v+'T00:00:00Z').toJSON()?.slice(0,10) === v;
     const { range, rangeStart, rangeEnd, hiddenSeries, markerTopics } = value;
