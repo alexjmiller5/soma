@@ -15,13 +15,13 @@ test('a replica from before the rename adopts the name and sends its unsent defi
   }
   await db.run("INSERT INTO catalog_columns(id,tbl,col,type,created_at,updated_at) VALUES ('items.name','items','name','text',?,?)", [T0, T1]);
   await db.run("INSERT INTO _core_pending(tbl,row_id,updated_at) VALUES ('catalog_properties','items.name',?)", [T1]);
-  await db.run("INSERT INTO catalog_rules(id,tbl,kind,enforce,sql,updated_at) VALUES ('r','items','audit',0,'SELECT id FROM catalog_properties',?)", [T1]);
+  await db.run("INSERT INTO catalog_rules(id,tbl,kind,enforce,sql,updated_at) VALUES ('r','catalog_properties','audit',0,'SELECT id FROM catalog_properties',?)", [T1]);
   db.db.exec("CREATE TRIGGER catalog_rules_updated_at AFTER UPDATE ON catalog_rules WHEN NEW.updated_at=OLD.updated_at BEGIN UPDATE catalog_rules SET updated_at='bumped' WHERE id=NEW.id; END");
   old(db);
   old(remote as unknown as TestSql);
   await initCore(db); // the app opens
   expect((await readCatalog(db)).properties.map(p => p.id)).toEqual(['items.name']);
-  expect(await db.all('SELECT sql,updated_at FROM catalog_rules')).toEqual([{ sql: 'SELECT id FROM catalog_columns', updated_at: T1 }]);
+  expect(await db.all('SELECT tbl,sql,updated_at FROM catalog_rules')).toEqual([{ tbl: 'catalog_columns', sql: 'SELECT id FROM catalog_columns', updated_at: T1 }]);
   expect((await sync(db, hub)).rejected).toEqual([]);
   expect(remote.db.query("SELECT id FROM catalog_columns").all()).toEqual([{ id: 'items.name' }]);
   const fresh = new TestSql();

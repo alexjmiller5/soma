@@ -23,7 +23,7 @@ def age(path):
         conn.executescript(
             _trigger_ddl("catalog_rules").join(
                 [
-                    "DROP TRIGGER catalog_rules_updated_at;UPDATE catalog_rules SET sql=replace(sql,'catalog_columns','catalog_properties');",
+                    "DROP TRIGGER catalog_rules_updated_at;UPDATE catalog_rules SET sql=replace(sql,'catalog_columns','catalog_properties'), tbl=replace(tbl,'catalog_columns','catalog_properties');",
                     ";",
                 ]
             )
@@ -86,6 +86,23 @@ def test_open_renames_the_table_and_keeps_validation(db):
     assert "FROM catalog_columns" in options
     with pytest.raises(catalog.ValidationError):
         insert_rows(db, "people", [{"id": "a", "name": "Ada", "status": "bogus"}])
+
+
+def test_rules_about_columns_still_run_and_columns_can_be_added(db):
+    catalog.set_rule(
+        db,
+        "described",
+        scope="table",
+        tbl="catalog_columns",
+        kind="invariant",
+        text="Say what the column holds.",
+        sql="SELECT id FROM changed WHERE deleted_at IS NULL AND description = 'todo'",
+        enforce=1,
+    )
+    age(db)
+    with pytest.raises(catalog.ValidationError):
+        catalog.set_property(db, "people", "bare", add=True, type="text", description="todo")
+    catalog.set_property(db, "people", "nick", add=True, type="text", description="Short name.")
 
 
 def test_unsent_definitions_reach_a_hub_that_also_renames(db, tmp_path):

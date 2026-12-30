@@ -13,6 +13,8 @@ function old() {
     CREATE TRIGGER catalog_properties_updated_at AFTER UPDATE ON catalog_properties FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at BEGIN UPDATE catalog_properties SET updated_at = (${NOW}) WHERE rowid = NEW.rowid; END;
     CREATE VIEW deep0 AS SELECT 1 AS a;
     ${Array.from({ length: 220 }, (_, i) => `CREATE VIEW deep${i + 1} AS SELECT a FROM deep${i};`).join("")}
+    CREATE TABLE catalog_rules (id TEXT PRIMARY KEY, scope TEXT, tbl TEXT, col TEXT, kind TEXT, enforce INTEGER, sql TEXT, text TEXT, ${cols});
+    INSERT INTO catalog_rules(id,scope,tbl,kind,enforce,sql,text,updated_at) VALUES ('names','table','catalog_properties','invariant',1,'SELECT id FROM changed WHERE col=''''','x','2026-01-01T00:00:00.000Z');
     CREATE TABLE people (id TEXT PRIMARY KEY, status TEXT, ${cols});
     INSERT INTO catalog_properties(id,tbl,col,type,options) VALUES ('people.status','people','status','select','[{"v":"new"}]');
     INSERT INTO catalog_properties(id,tbl,col,type,options_sql,updated_at) VALUES ('people.kind','people','kind','text','SELECT DISTINCT derived_by FROM catalog_properties','2026-01-01T00:00:00.000Z');`);
@@ -32,6 +34,7 @@ test("the first request renames the table, logs it and still validates", async (
   expect(names.filter((n) => n.startsWith("catalog_properties"))).toEqual([]);
   const kind = db.db.query("SELECT options_sql, updated_at > '2026-06' AS moved, hub_at IS NOT NULL AS arrived FROM catalog_columns WHERE id='people.kind'").get();
   expect(kind).toEqual({ options_sql: "SELECT DISTINCT derived_by FROM catalog_columns", moved: 1, arrived: 1 });
+  expect(db.db.query("SELECT tbl, sql, updated_at > '2026-06' AS moved, hub_at IS NOT NULL AS arrived FROM catalog_rules").get()).toEqual({ tbl: "catalog_columns", sql: "SELECT id FROM changed WHERE col=''", moved: 1, arrived: 1 });
   const { entries } = await call(db, "/v1/schema/pull", {});
   expect(entries.filter((e) => e.ddl.includes("catalog_")).map((e) => e.ddl.split(" ").slice(0, 2).join(" "))).toEqual(["CREATE TABLE", "CREATE TRIGGER", "DROP TABLE"]);
 });

@@ -45,7 +45,11 @@ def adopt(conn: sqlite3.Connection) -> None:
             )
             # Without a new timestamp: every database makes this change itself, and a
             # stale replica must not outrank newer definitions on the hub.
-            for table, col in ((NEW, "options_sql"), ("catalog_rules", "sql")):
+            for table, col in (
+                (NEW, "options_sql"),
+                ("catalog_rules", "sql"),
+                ("catalog_rules", "tbl"),
+            ):
                 if _has(conn, table):
                     conn.execute(f"DROP TRIGGER IF EXISTS {table}_updated_at")
                     conn.execute(

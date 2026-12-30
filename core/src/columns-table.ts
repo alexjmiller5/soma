@@ -23,8 +23,10 @@ export function adoptColumnsTable(tables: Record<string, unknown>[], stamp: bool
   // A replica keeps its stored timestamps: it makes the hub's change by itself, and must not
   // outrank newer definitions there. So the timestamp triggers stay out of the way.
   const stamper = found.get('catalog_rules_updated_at');
-  const rules = !found.has('catalog_rules') ? [] : stamper
-    ? ['DROP TRIGGER catalog_rules_updated_at', rewrite('catalog_rules', 'sql'), stamper] : [rewrite('catalog_rules', 'sql')];
+  const rules = !found.has('catalog_rules') ? [] : [
+    ...(stamper ? ['DROP TRIGGER catalog_rules_updated_at'] : []),
+    rewrite('catalog_rules', 'sql'), rewrite('catalog_rules', 'tbl'),
+    ...(stamper ? [stamper] : [])];
   return {
     ddl: [create, trigger, drop],
     sql: [create, `INSERT INTO ${NEW} SELECT * FROM ${OLD}`,
