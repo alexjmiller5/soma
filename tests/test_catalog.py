@@ -653,7 +653,7 @@ def test_cli_check_exit_code(monkeypatch, tmp_path, capsys):
     main(["init"])
     main(["table", "create", "pets", "name:text"])
     assert main(["check"]) == 0
-    main(["property", "set", "pets.name", "--type", "select", "--options", "cat,dog"])
+    main(["column", "set", "pets.name", "--type", "select", "--options", "cat,dog"])
     import sqlite3 as s
 
     s.connect(tmp_path / "soma.db").execute(

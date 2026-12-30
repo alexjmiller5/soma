@@ -238,17 +238,15 @@ def test_cli_pairs_rebuilds_and_unpairs(db, monkeypatch, capsys):
     create_table(db, "tasks", ["group_id:ref"])
     set_property(db, "tasks", "group_id", ref_table="groups")
     insert_rows(db, "tasks", [{"id": "t1", "group_id": "g1"}])
-    main(
-        ["property", "pair", "tasks.group_id", "groups.lead", "--type", "ref", "--description", "x"]
-    )
+    main(["column", "pair", "tasks.group_id", "groups.lead", "--type", "ref", "--description", "x"])
     assert prop(db, "groups", "lead")["type"] == "ref"
     assert prop(db, "groups", "lead")["description"] == "x"
     assert cell(db, "groups", "g1", "lead") == "t1"
     raw(db, "UPDATE groups SET lead = NULL")
     assert main(["check"]) == 1
-    main(["property", "pair", "tasks.group_id", "groups.lead", "--rebuild"])
+    main(["column", "pair", "tasks.group_id", "groups.lead", "--rebuild"])
     assert main(["check"]) == 0
-    main(["property", "unpair", "tasks.group_id"])
+    main(["column", "unpair", "tasks.group_id"])
     assert prop(db, "groups", "lead")["inverse"] is None
     capsys.readouterr()
 

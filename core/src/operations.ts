@@ -46,7 +46,7 @@ export async function readRows(db: SqlDriver, view: View, maximum?: number): Pro
 export async function readOptions(db: SqlDriver, { table, column }: OptionsArgs): Promise<string[]> {
   const catalog = await readCatalog(db);
   const property = catalog.properties.find(p => p.tbl === table && p.col === column);
-  if (!property || !['select', 'multi_select'].includes(property.type ?? '')) throw new Error('Select property is not in the catalog');
+  if (!property || !['select', 'multi_select'].includes(property.type ?? '')) throw new Error('Select column is not in the catalog');
   const rows = property.options_sql ? await db.all(`SELECT * FROM (${property.options_sql})`) : [];
   const extra = rows.map(row => Object.values(row)[0] as string);
   return allowed(property, () => extra);

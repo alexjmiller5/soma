@@ -52,10 +52,10 @@ soma sql "INSERT INTO people (name) VALUES ('Ada')"
 soma sql "SELECT * FROM people"            # results as JSON
 soma column add people.likes --type text --description "Interests."
 soma table rename people humans            # the ONLY way to rename a table
-soma property rename humans.likes interests # the ONLY way to rename a column
-soma property pair tasks.project projects.tasks # store each link on both rows
-soma property delete humans.interests      # hide a column and refuse writes; values kept
-soma property restore humans.interests     # bring it back
+soma column rename humans.likes interests   # the ONLY way to rename a column
+soma column pair tasks.project projects.tasks # store each link on both rows
+soma column delete humans.interests        # hide a column and refuse writes; values kept
+soma column restore humans.interests       # bring it back
 soma table delete humans                   # hide a table and refuse row writes; rows kept
 soma table restore humans                  # bring it back
 soma sql "SELECT * FROM history WHERE tbl = 'humans' ORDER BY created_at"
@@ -407,7 +407,7 @@ it is a complete backup. Never put the data dir inside a file-sync folder
   The table, timestamp trigger, catalog definitions and schema log commit
   together; a rejected definition leaves none of them behind.
 - **Catalog policy is data.** Enforced table invariants on
-  `catalog_properties` apply to `soma property set`, raw metadata writes and
+  `catalog_properties` apply to `soma column set`, raw metadata writes and
   hub pushes. A rule using `changed` can require descriptions on new or edited
   definitions while leaving ordinary data edits available for older tables.
   `soma check` evaluates `changed` against the full table to report existing
@@ -427,15 +427,15 @@ it is a complete backup. Never put the data dir inside a file-sync folder
   schema DDL, so every replica and the hub have it). A reference is valid
   while the view returns a row with that id; a view with a `deleted_at`
   column hides the rows it marks, and one without it has no trashed rows.
-  `soma property set` refuses a view without `id`. A view has no rows to
-  write, so `soma property pair` and `soma rule protect` refuse a view
+  `soma column set` refuses a view without `id`. A view has no rows to
+  write, so `soma column pair` and `soma rule protect` refuse a view
   target, and a hub token scoped to single tables cannot write such a column.
-- **An ordered reference list keeps the order its owner set.** `soma property
+- **An ordered reference list keeps the order its owner set.** `soma column
   set <table>.<column> --ordered 1` (a `multi_ref` only; `0` clears it)
   declares that the order of the ids is data. Every list is stored in the
   order written; the setting tells a UI to offer reordering and tells the
   hub to keep a reorder of a paired list. `soma doc` shows `ordered`.
-- **Reference pairs store a link on both rows.** `soma property pair X.a Y.b
+- **Reference pairs store a link on both rows.** `soma column pair X.a Y.b
   [--type ref|multi_ref] [--description TEXT]` pairs a reference column with
   one on the table it points at, creating `Y.b` (a `multi_ref` unless
   `--type` says otherwise) when it does not exist and filling it from `X.a`.
@@ -454,8 +454,8 @@ it is a complete backup. Never put the data dir inside a file-sync folder
   moves ids, or places a new one anywhere but the end, also sets their order;
   a reorder changes nothing on the other side, whose own list only appends.
   `soma check` reports a pair whose
-  sides disagree (rule `inverse`); `soma property pair X.a Y.b --rebuild`
-  rebuilds `Y.b` from `X.a`, and `soma property unpair X.a` stops mirroring
+  sides disagree (rule `inverse`); `soma column pair X.a Y.b --rebuild`
+  rebuilds `Y.b` from `X.a`, and `soma column unpair X.a` stops mirroring
   and keeps the data. A client that edits a paired cell of an existing row
   through the row API uses `rows/patch`.
 - **`history`** records every edit to every cataloged table, one row per
@@ -465,22 +465,22 @@ it is a complete backup. Never put the data dir inside a file-sync folder
   original value in `old`, so the full timeline is reconstructible. It syncs
   like any table.
 - **Tables and columns have the three states rows have: live, deleted and
-  purged.** `soma table delete T` and `soma property delete T.c` hide the
+  purged.** `soma table delete T` and `soma column delete T.c` hide the
   table or column and close it to writes while keeping every row, value and
-  the schema; `soma table restore T` and `soma property restore T.c` reopen
+  the schema; `soma table restore T` and `soma column restore T.c` reopen
   it. A write to a deleted table is refused with rule `table-deleted`, a write
   to a deleted column with rule `deprecated`, and both messages name the
   restore verb. Reads, sync and references to the table's rows keep working,
   and `soma doc` marks both as deleted. Catalog and system tables cannot be
-  deleted. `soma property rm T.c` only uncatalogs a column (drops its catalog
+  deleted. `soma column rm T.c` only uncatalogs a column (drops its catalog
   entry); dropping the physical column or table through `soma sql` is the
   purge.
 - **`soma table rename OLD NEW`** renames a table and every reference to it
-  (catalog properties and refs, rule SQL, provenance, history) in one
+  (catalog entries and refs, rule SQL, provenance, history) in one
   transaction, as logged DDL. A raw `ALTER TABLE … RENAME TO` through
   `soma sql` is refused because it would leave those references dangling.
-- **`soma property rename TABLE.OLD NEW`** renames a column the same way: its
-  catalog property (rekeyed with its definition), the table's display column,
+- **`soma column rename TABLE.OLD NEW`** renames a column the same way: its
+  catalog entry (rekeyed with its definition), the table's display column,
   rule columns and the table's own rule/options SQL, derivation inputs,
   provenance fields and proof ids, `history.col`, and every saved view of that
   table. SQL on another table that still names the column fails the recompile
@@ -517,7 +517,7 @@ Deploy the route before releasing clients that require it.
 `/v1/rows/push` retains sparse `columns`/`rows` patches and per-row rejection.
 Every row must supply valid `updated_at` in exact `YYYY-MM-DDTHH:MM:SS.sssZ`
 form, even on uncataloged tables. Only strictly newer revisions change stored
-values. Required properties judge the merged row; explicit null clears optional
+values. Required columns judge the merged row; explicit null clears optional
 fields. Inserts validate SQLite defaults as well as supplied values; numeric
 strings retain SQLite INTEGER/REAL coercion. References and dynamic options are
 checked at each mutation, including changes earlier in the batch. Enforced catalog invariants and history are transactional on both hubs;
@@ -599,14 +599,14 @@ groups combine with AND; each `{match: "all" | "any", filters}` group uses
 AND or OR internally. Groups cannot nest. Queries permit at most 16 groups,
 64 filters per group, 128 filters total and 16 ordered sort clauses.
 
-`date_or_datetime` is a TEXT catalog property accepting the existing `date`
+`date_or_datetime` is a TEXT catalog column accepting the existing `date`
 format (`YYYY-MM-DD`), a floating local time (`YYYY-MM-DDTHH:MM`, no seconds or
 zone: that wall-clock time wherever the reader is) or the existing `datetime`
 format (UTC ISO-8601 with milliseconds). The date and time must exist. Values keep
 their precision; it never converts an all-day date to midnight. Date-only is the
 default shape; sorting as text puts a date before the timed values of its day. Normalize offset-bearing source instants before writing and
 retain any original source object separately. Existing `date` and `datetime`
-properties keep their narrower validation. Nullability follows the property.
+columns keep their narrower validation. Nullability follows the column.
 
 `{column, op: "lte", relative: "today"}` compares a date, datetime or date_or_datetime with
 the current local day. Relative filters also support `eq`, `ne`, `lt`, `gt`
@@ -643,7 +643,7 @@ keeps ordinary value sorting. Older clients report version 2 unavailable.
 
 Version 2 definitions may also store `actions: [{id, label, values}]` and an
 ordered `layout: [{kind: "column" | "action", id}]`. Actions contain literal
-property patches. They cannot change identity, clocks, deletion state or
+column patches. They cannot change identity, clocks, deletion state or
 read-only fields. Layout references must identify selected columns or existing
 actions. Invalid definitions make that saved view unavailable.
 

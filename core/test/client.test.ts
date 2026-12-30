@@ -29,7 +29,7 @@ test('shared options reuse catalog choices and the adapter read-only seam', asyn
   const db = await local();
   await db.run("UPDATE catalog_properties SET type='select', options=?, options_sql=? WHERE col='name'", [JSON.stringify([{ v: 'Fixed' }]), "SELECT 'Dynamic' AS value"]);
   expect(await core.readOptions(db, { table: 'items', column: 'name' })).toEqual(['Fixed', 'Dynamic']);
-  await expect(core.readOptions(db, { table: 'items', column: 'qty' })).rejects.toThrow('Select property');
+  await expect(core.readOptions(db, { table: 'items', column: 'qty' })).rejects.toThrow('Select column');
 });
 
 test('typed handlers execute the same core reads, writes, receipts and service methods', async () => {

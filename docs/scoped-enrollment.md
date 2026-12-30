@@ -236,14 +236,14 @@ sessions. `soma-core/consumer-config` exports canonical pure configuration check
 `POST /v1/catalog/projection` takes `{table,columns}` (1-256 distinct columns).
 Every column needs both `catalog:read` and `tables:read` grants, even for an
 operator calling this narrow endpoint. The reply is `{table,properties,rules}`:
-each property has column, type, description, required, readOnly, optional static
+each entry in `properties` has column, type, description, required, readOnly, optional static
 options and an optional `default`, the catalog's static default text (a `sql:`
 default is omitted). `rules` lists the human `text` of the table's enforced
 invariants, by rule id, never their SQL. Only option values, descriptions, sort
 ranks and palette colors are exposed; dynamic SQL, reference targets, SQL
 defaults and private metadata are never disclosed or run.
-Read-only includes identity/revision fields, derived/immutable/dynamic-option
-properties and columns without a patch grant. Uncataloged engine columns
+Read-only includes identity/revision columns, derived/immutable/dynamic-option
+columns and those without a patch grant. Uncataloged engine columns
 (`id` text; `created_at`, `updated_at`, `hub_at`, `deleted_at` datetime) project
 built-in read-only metadata; any other column still needs one catalog row.
 Metadata does not authorize edits; normal checked writes remain the final authority.

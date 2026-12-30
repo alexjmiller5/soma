@@ -22,7 +22,7 @@ export function historySource(table:string, props:Map<string,Property>, used: Se
         p.type!=='date_or_datetime' || p.required || p.default_value!=null ||
         !['bool','select','text'].includes(input.type??'') ||
         ['id','created_at','updated_at','deleted_at','hub_at'].includes(p.col))
-      throw Error('Invalid history date property');
+      throw Error('Invalid history date column');
     const values:unknown=JSON.parse(match[2]!);
     if (!Array.isArray(values) || !values.length || values.length>100 ||
         values.some(v=>typeof v!=='string'||!v.length||v.length>512))

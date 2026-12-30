@@ -11,7 +11,7 @@ The repo ships FUNCTIONALITY, generic for any user. The owner's tables,
 columns, and rows are STATE in the data dir, created through the installed
 CLI.
 
-- Operating on the owner's data ("add a property", "query people", "create a
+- Operating on the owner's data ("add a column", "query people", "create a
   table", "import from X") = **user op**: use the installed `soma` CLI. Never
   open this repo for it, and NEVER add user-table schema (migrations, table
   definitions, seed data) or source-specific importers to this codebase.
@@ -29,7 +29,7 @@ optional `seriesColumn` with its `hiddenSeries`, a `chartKind` (bar, area or lin
 optionally a relative `range` or a `rangeStart` and `rangeEnd`, `percent`,
 `runningTotal` (with `runningFromFirst`), `trailingAverage`, `hideAmounts` and
 `markerTopics`; hosts aggregate the rows they
-loaded, and may pass `compileView` or `readRows` a maximum above the 200-row page. The canonical validator checks referenced live catalog properties;
+loaded, and may pass `compileView` or `readRows` a maximum above the 200-row page. The canonical validator checks referenced live catalog columns;
 `created_at` and `updated_at` are datetimes on every stored table and need no catalog row.
 
 A table presentation may hold a `grouping`: one to three `levels` (a column, a date column
@@ -52,7 +52,7 @@ text (absent: none wrap); like `widths` it is presentation only and never reache
 query view, and a wrapped column missing from the catalog or schema makes the view
 unavailable.
 
-Action layout items may carry a finite positive `width`; property widths remain in
+Action layout items may carry a finite positive `width`; column widths remain in
 the saved view `widths` map. Both persist through view writes and are presentation only.
 
 Per-table preferred-view IDs use the canonical `view-defaults/v1` manifest and
@@ -115,7 +115,7 @@ reads never provision either store or rewrite saved definitions.
 - `src/soma/login.py` - browser enrollment and device-token lifecycle.
   Named profiles allow 1-512 distinct grants; core and Python enforce the
   same scope grammar and metadata/patch dependencies.
-- `src/soma/catalog.py` - the catalog engine: typed properties, rules,
+- `src/soma/catalog.py` - the catalog engine: column definitions, rules,
   derivations, provenance, check/audit/infer/doc. Pure over a sqlite3
   connection. Whole-estate invariant checks expose current rows as both
   `before` and `changed`; write validation supplies actual prior rows, with
@@ -156,7 +156,7 @@ reads never provision either store or rewrite saved definitions.
   contracts and current boundaries. `worker/src/validate.js` re-exports the
   shared validator and adds hub-specific validation.
   `tests/fixtures/validation-cases.json` is the Python/TypeScript contract.
-  The `date_or_datetime` TEXT property holds a date-only `YYYY-MM-DD` (the
+  The `date_or_datetime` TEXT column holds a date-only `YYYY-MM-DD` (the
   default shape), a floating local time `YYYY-MM-DDTHH:MM` (no seconds or zone)
   or a UTC-millisecond instant, and preserves that precision. Relative `today`
   and `now` queries use the host calendar context (`localStart`/`localEnd` place a
@@ -306,7 +306,7 @@ reads never provision either store or rewrite saved definitions.
 - `core/src/mentions.ts` owns `iris://table/<table>/row|view/<id>` links
   (percent-encoded, parentheses included) in Markdown bodies. The search
   index step also fills `_core_search_mentions` from live rows' `markdown`
-  properties, so backlinks need no logged schema: a missing table resets the
+  columns, so backlinks need no logged schema: a missing table resets the
   whole cache and the next step backfills it. `mentionedBy` pages live
   mentioning rows by table/label (self links excluded, any skipped table marks
   it incomplete, `indexing` while the step is behind); `mentionLabels` resolves live display labels (null = gone);
@@ -336,16 +336,16 @@ reads never provision either store or rewrite saved definitions.
   date label belongs to the interval's start; source timestamps stay intact.
   Multi-select order uses the first selected
   option; unknown/empty values trail known ones. Version 1 remains supported.
-- `core/src/catalog-edit.ts` owns explicit property/rule edits and their atomic
+- `core/src/catalog-edit.ts` owns explicit column/rule edits and their atomic
   `catalog_log` entries. It shares storage/coverage guards with record writes,
   preserves displayed revisions and compiles rule SQL through the driver.
-  Only an explicit new-property request adds a nullable logged column;
+  Only an explicit new-column request adds a nullable logged column;
   catalog editing never rewrites existing record values or provisions missing
   engine storage. Ordinary record writes still reject catalog tables.
   Option items are `{v, d?, sort?, color?}`: `color` is one of the ten Notion
   palette names (`OPTION_COLORS`: default, gray, brown, orange, yellow, green,
   blue, purple, pink, red), trimmed and lowercased by catalog edits and
-  `soma property set`; a null color clears it. Hub option metadata
+  `soma column set`; a null color clears it. Hub option metadata
   (`/v1/catalog/options`, `/v1/catalog/projection`, `publicOptions` in
   `scopes.js`) passes palette colors through and drops any other value.
 - `core/src/saved-views.ts` recognizes operator-provisioned ordinary synced
@@ -486,7 +486,7 @@ reads never provision either store or rewrite saved definitions.
 - `just` verbs: `run`, `test`, `check`, `fmt`, `deploy`.
 - **Writes are validated.** `execute_sql` and `insert_rows` run inside
   `catalog.write()`: one transaction, every changed row checked in every table
-  that has catalog properties OR is named by an invariant, `ValidationError`
+  that has catalog columns OR is named by an invariant, `ValidationError`
   after ROLLBACK. Client writes reserve the writer with `BEGIN IMMEDIATE`
   before catalog reads and before images, so another writer cannot
   invalidate them before its first mutation. Connections wait up to
@@ -664,8 +664,8 @@ reads never provision either store or rewrite saved definitions.
   claim), but its cell changes are still logged.
 - **Deleted tables and columns** are hidden and closed to writes, kept in
   full and restorable; the stored flag is `deprecated` (0/1) on
-  `catalog_properties` and on `catalog_tables`. `soma property delete|restore
-  T.c` (`catalog.delete_property`, same switch as `soma property set T.c
+  `catalog_properties` and on `catalog_tables`. `soma column delete|restore
+  T.c` (`catalog.delete_property`, same switch as `soma column set T.c
   --deprecated 1|0`) and `soma table delete|restore T` (`catalog.delete_table`,
   which refuses engine tables, `_`/`sqlite_`/`catalog_` names and
   `kind='system'`) set it. A write that changes a deleted column fails rule
@@ -683,15 +683,17 @@ reads never provision either store or rewrite saved definitions.
   rename carries the flag. Hub derivations and purges do not check it. The
   core catalog carries the table flag as `Catalog.tables[].deprecated` (an
   open `Row`) for a UI to hide the table. `soma doc` prints `### T (deleted)`
-  and `**deleted**` on a column. `soma property rm` only soft-deletes the
+  and `**deleted**` on a column. `soma column rm` only soft-deletes the
   catalog entry. A fixture case in `tests/fixtures/validation-cases.json` may
   carry `messages` to pin the exact text in all three validators.
+- `soma column` holds every column verb; `soma property` is a working alias
+  for scripts written against the earlier name. Say column in help, messages and docs.
 - **`soma column add TABLE.COLUMN --type TYPE --description TEXT`** adds a
-  column using the property flags and catalog storage mapping. The ALTER,
+  column using the definition flags and catalog storage mapping. The ALTER,
   schema log and validated definition share one transaction. The SQL CLI
   rejects raw column additions. Internal migrations and replay use trusted DDL.
 - **`rename_table` is the only table rename** and **`rename_column`
-  (`soma property rename`) the only column rename.** `execute_sql` refuses
+  (`soma column rename`) the only column rename.** `execute_sql` refuses
   `ALTER TABLE … RENAME TO` (`RENAME_TABLE`) and `… RENAME [COLUMN]`
   (`RENAME_COLUMN`). `rename_column` runs one `catalog.write(ddl=True)`: the
   logged ALTER, then `catalog.rename_column_refs` rekeys `<tbl>.<col>` and
@@ -700,7 +702,7 @@ reads never provision either store or rewrite saved definitions.
   `history.col` and saved-view definitions of that table (columns, filters,
   groups, sort, widths, wrap, action values, layout, presentation), advancing
   each view revision like a table rename. SQL elsewhere naming the column fails
-  the recompile and rejects the rename. With a hub token, `soma property
+  the recompile and rejects the rename. With a hub token, `soma column
   rename` first asks `GET /v1/profiles/references?table=&column=` (full/admin;
   `profileReferences` in `enrollment-profile.js`: a grant naming
   `<table>:<column>`, or a config binding string `<table>.<column>` or the bare
@@ -847,7 +849,7 @@ without moving `updated_at`, Core with its `origin`, the hub with the caller's
 label (`writerName`); a name supplied on insert is kept. No edit changes it: the
 hub drops it from updates, so an older replica's blank does no harm. Rows older
 than the column stay blank. `history` never logs it. `readCatalog` offers it to
-clients as an immutable property with `source_ref` `added-by/v1`. A cataloged `added_by` is an ordinary user column.
+clients as an immutable column with `source_ref` `added-by/v1`. A cataloged `added_by` is an ordinary user column.
 
 Python local writes install connection-local INSERT/UPDATE triggers on syncable
 tables, including uncataloged tables and catalog metadata. `_sync_dirty` retains
@@ -1284,7 +1286,7 @@ hubs fail closed. It shares broad table-write authorization; narrow table/column
 writers cannot invoke it, and their inserts derive only the rows they create. The displayed row revision must
 match the guarded provider snapshot before HTTP; existing read guards reject
 provider-time changes. Core `resolveDerived` requires a bound replica, a live
-saved derived property and matching local/hub revisions, and never writes local
+saved derived column and matching local/hub revisions, and never writes local
 values from its receipt. Hosts retain drafts, sync normally and re-read the row.
 
 Endpoint requests have a 60-second abort timeout. Non-2xx failures retain
@@ -1519,7 +1521,7 @@ storage credentials never leave this service.
 | Finance Review | `raw/finance/` (provider originals and import evidence) |
 | Flighty Sync | `raw/flighty/` |
 | Page Archiver | `captures/pages/` |
-| Iris Files property | `iris-files/` (read and write via enrolled workspace connection) |
+| Iris Files column | `iris-files/` (read and write via enrolled workspace connection) |
 | Public Event Archiver pilot | `captures/event-pilot/` |
 | Screentime Dashboard | `raw/screentime/` |
 | Music Sync | `raw/spotify-pull/`, `raw/spotify-capture/` (source observations and capture requests) |
@@ -1742,9 +1744,9 @@ owns the public request, bounds, authorization and migration contract.
 A `DERIVATIONS` entry can include `online_only` with `table`, `ref_prefix`,
 `source_url_prefix`, and either `row_id` or a bounded `row_ids` allowlist.
 An allowlist requires a cataloged `derive_when` flag. Each lookup populates an
-optional text or JSON derived property with one cataloged identity input and
+optional text or JSON derived column with one cataloged identity input and
 a null storage cell. The provider receives the identity as `inputs.id` and
-`metadata: true` for a JSON property. It returns the named column as text, a
+`metadata: true` for a JSON column. It returns the named column as text, a
 bounded object, or null, with a source reference using the configured prefix,
 identity, and UTC date. Set `refresh_days` and `no_data_refresh_days` for
 background proof refresh if needed.
@@ -1758,11 +1760,11 @@ reader. The route checks the identity again after the fetch and never changes
 the row or its provenance. Use the normal stored title for offline display.
 
 
-An optional property `derive_when` names a cataloged boolean column on the
+A definition's optional `derive_when` names a cataloged boolean column on the
 same row. Only rows with value `1` are eligible for that derivation, including
 online reads, scheduled and push-triggered lookups, and `soma check`'s missing
-or stale proof reporting. Configure it with `soma property set TABLE.COLUMN
---derive-when FLAG`. Existing unscoped properties keep their full-table behavior.
+or stale proof reporting. Configure it with `soma column set TABLE.COLUMN
+--derive-when FLAG`. Existing unscoped columns keep their full-table behavior.
 The hub's endpoint restrictions also apply to online-only lookups.
 
 ## Mirrored reference pairs
@@ -1770,7 +1772,7 @@ The hub's endpoint restrictions also apply to online-only lookups.
 `catalog_properties.inverse` pairs two reference columns: `X.a` has
 `ref_table = Y, inverse = b` and `Y.b` has `ref_table = X, inverse = a`. Both are
 ordinary `ref`/`multi_ref` columns, either may be edited, and a table may pair
-two of its own columns. A pair is active only while both properties are live and
+two of its own columns. A pair is active only while both columns are live and
 point straight back at each other; anything else behaves as unpaired and
 `soma check` reports it. For two live rows, `y` is in `x.a` exactly when `x`
 is in `y.b`. Missing rows receive no mirror writes. Soft deletion removes
@@ -1778,14 +1780,14 @@ the row ID from paired `multi_ref` lists and preserves its own cells and scalar
 pointers to it. Restore appends the ID once to each current list, preserving
 existing order. A full list rejects restoration even at `max_items = 1`.
 
-- **Setter.** `soma property pair X.a Y.b [--type ref|multi_ref] [--description]`
+- **Setter.** `soma column pair X.a Y.b [--type ref|multi_ref] [--description]`
   (`catalog.pair`) requires `X.a` to reference `Y`, adds `Y.b` when absent (logged
   `ALTER TABLE ... ADD COLUMN ... TEXT`, cataloged `multi_ref` by default with a
   generated description), then in one transaction sets `inverse` on both and
   rebuilds `Y.b` from the live rows of `X.a`. Kept ids keep their order and new
   ones append. A rebuilt cell is a claim: it bumps its row and writes a `history`
   event (without row validation), which is what carries it to the hub. Running
-  it again, or `--rebuild`, repairs a pair. `soma property unpair X.a` clears
+  it again, or `--rebuild`, repairs a pair. `soma column unpair X.a` clears
   both `inverse` fields and leaves the data. `core/src/catalog-edit.ts` does not
   accept `inverse`: pairing needs the rebuild.
 - **Rule** (`mirrorChange`, `catalog._mirror`). When a paired cell of row `x`
@@ -1836,7 +1838,7 @@ existing order. A full list rejects restoration even at `max_items = 1`.
   row naming a row that does not name it back, and for a half-declared pair.
   Column and table renames keep `inverse` and `ref_table` in step. `soma doc`
   shows `mirrors Y.b`.
-- **Ordered lists.** `catalog_properties.ordered` (0/1, `soma property set
+- **Ordered lists.** `catalog_properties.ordered` (0/1, `soma column set
   T.c --ordered 1`, refused unless the column is a `multi_ref`; the core
   contract carries it as `Property.ordered`, `soma doc` shows `ordered`) says
   the order of the ids is data. Cells always keep the order written and no
@@ -1884,11 +1886,11 @@ column.
 `soma table extend <view> <table>` sets `catalog_tables.extends` on a cataloged
 SQL view whose rows share the table's ids (`--off` clears it). Core's
 `readCatalog` then lends the table each of the view's cataloged columns the
-table does not already hold: a property with `derived_by` = `view:<view>` and
+table does not already hold: a column with `derived_by` = `view:<view>` and
 `immutable`, never a stored `catalog_properties` row. The view compiler joins
 the view by `id` only when a lent column is read, filtered or sorted
 (`historySource`). The view must return at most one row per id. The write path
-reads stored properties only, so a lent column is never writable.
+reads stored columns only, so a lent column is never writable.
 
 ## Link tables
 
@@ -1905,10 +1907,10 @@ and `ends` from the catalog to show the linked rows on both end tables.
 ## Read-only transition dates
 
 The optional synced catalog_history_dates table defines virtual date_or_datetime
-properties. Each definition names a table, virtual column, source column, label,
+columns. Each definition names a table, virtual column, source column, label,
 entered or left transition and a JSON array of matching strings. The TypeScript
 core pulls only the configured source cells through filtered history reads,
-keeps independent per-source cursors, and exposes each property after its
+keeps independent per-source cursors, and exposes each column after its
 initial walk commits. This cache never certifies full history coverage.
 Portable plans cannot reference these dates. No physical column is written.
 

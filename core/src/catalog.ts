@@ -3,7 +3,7 @@ import type { SqlDriver } from './driver.ts';
 import { qident, type Property, type Row } from './validate.ts';
 
 export function decodeProperty(row: Row): Property {
-  if(typeof row.col!=='string') throw new Error('catalog property has no column');
+  if(typeof row.col!=='string') throw new Error('catalog entry has no column name');
   const decoded={...row} as Property;
   for(const key of ['options','inputs'] as const) {
     const value=row[key];

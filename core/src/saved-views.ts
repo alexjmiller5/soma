@@ -75,7 +75,7 @@ function presentationColumns(value: unknown, catalog: Catalog, table: string): s
   function property(key: string, types: string[], required: boolean) {
     const column = config[key];
     if (column === undefined && !required) return;
-    if (typeof column !== 'string' || !types.includes(typeOf(column))) throw new Error('View presentation property is unavailable or has the wrong type.');
+    if (typeof column !== 'string' || !types.includes(typeOf(column))) throw new Error('View presentation column is unavailable or has the wrong type.');
     columns.push(column);
   }
   if (value.kind === 'table' && value.grouping !== undefined)

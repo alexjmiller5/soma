@@ -89,7 +89,7 @@ async function prepareInvariants(db: SqlDriver, table: string, props: Property[]
       }
       for (const p of props) {
         if (['ref','multi_ref'].includes(p.type ?? '')) {
-          if (typeof p.ref_table !== 'string' || !p.ref_table) fail(p.col, 'catalog', 'Reference property has no ref_table; repair the catalog.');
+          if (typeof p.ref_table !== 'string' || !p.ref_table) fail(p.col, 'catalog', 'Reference column has no ref_table; repair the catalog.');
           if (!views.has(p.ref_table!)) required.push(p.ref_table!);
         }
       }
@@ -164,9 +164,9 @@ async function prepareWrite(db: SqlDriver, table: string, fail: Fail) {
   if (skipped.includes(table)) fail('', 'not_synced', 'Not synced on this device. Download this table to edit it.');
   const props = (await db.all('SELECT * FROM main.catalog_properties WHERE tbl=? AND deleted_at IS NULL ORDER BY sort,col', [table])).map(row => {
     try { return decodeProperty(row); }
-    catch { return fail(String(row.col ?? ''), 'catalog', 'Invalid catalog property; repair options/inputs before writing.'); }
+    catch { return fail(String(row.col ?? ''), 'catalog', 'Invalid catalog entry; repair options/inputs before writing.'); }
   });
-  if (!props.length) fail('', 'catalog', 'Table has no active catalog properties; sync or catalog it before writing.');
+  if (!props.length) fail('', 'catalog', 'Table has no active catalog columns; sync or catalog it before writing.');
   for (const p of props) {
     if (typeof p.col !== 'string' || !cols.includes(p.col)) fail('', 'catalog', 'Catalog column is absent from the local schema; sync before writing.');
     if ((p.options != null && (!Array.isArray(p.options) || p.options.some(o => !plain(o) || typeof o.v !== 'string')))
@@ -229,7 +229,7 @@ async function mirrorLinks(db: SqlDriver, props: Property[], rowId: string, befo
   for (const p of sides) {
     const [row] = await db.all('SELECT * FROM main.catalog_properties WHERE tbl=? AND col=? AND deleted_at IS NULL', [p.ref_table!, p.inverse!]);
     let q: Property | null = null;
-    try { q = row ? decodeProperty(row) : null; } catch { fail(p.col, 'catalog', 'Invalid catalog property; repair options/inputs before writing.'); }
+    try { q = row ? decodeProperty(row) : null; } catch { fail(p.col, 'catalog', 'Invalid catalog entry; repair options/inputs before writing.'); }
     if (!partners(p, q)) continue;
     const full = await mirrorChange(store, p, q, rowId, mirroredIds(p, q, before), mirroredIds(p, q, after), lifecycle && after.deleted_at == null);
     if (full) fail(p.col, 'max_items', full);
@@ -434,7 +434,7 @@ export async function commitWrite(
             extra.set(p, (await db.all(`SELECT * FROM (${p.options_sql})`)).map(r => Object.values(r)[0] as string));
           }
           if (!['ref', 'multi_ref'].includes(p.type ?? '')) continue;
-          if (!p.ref_table) fail(p.col, 'catalog', 'Reference property has no ref_table; repair the catalog.');
+          if (!p.ref_table) fail(p.col, 'catalog', 'Reference column has no ref_table; repair the catalog.');
           const refTable = quote(p.ref_table!);
           // The target is a table, or a view with an id column.
           const refCols = (await db.all(`PRAGMA main.table_info(${refTable})`)).map(r => r.name);

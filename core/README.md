@@ -19,7 +19,7 @@ source imports no platform modules. Inject a `SqlDriver` and a `Hub`.
 - `saveCatalogProperty` and `saveCatalogRule` are explicit metadata editors.
   They require the displayed `expectedUpdatedAt` (null for a new identity),
   an ordinary user table, complete catalog storage, supported trigger/FK
-  topology and trusted metadata coverage on bound replicas. A property edit
+  topology and trusted metadata coverage on bound replicas. A column edit
   may explicitly add a nullable physical column using its canonical storage
   type; the DDL, metadata and `catalog_log` entry commit together. Existing
   record values are never rewritten or retroactively repaired. Options retain
@@ -60,7 +60,7 @@ source imports no platform modules. Inject a `SqlDriver` and a `Hub`.
   table, row and revision. Repeated edits coalesce into one pending row.
   An accepted sync receipt clears only markers at or below its submitted
   revision; newer concurrent edits, rejections and lost receipts stay pending.
-- Mirrored reference pairs: a property may carry `inverse`, the column of its
+- Mirrored reference pairs: a column may carry `inverse`, the column of its
   `ref_table` that stores the same link from the other row. When `writeRow`
   changes such a cell it updates the rows it names in the same transaction
   (`src/inverse.ts`): a list appends, a single holder is replaced and its
@@ -134,10 +134,10 @@ source imports no platform modules. Inject a `SqlDriver` and a `Hub`.
   transaction, resets device sync state and clears the undo stack.
   `hubBackups`/`createHubBackup` read and take hub backups. See
   `docs/backups.md`.
-- `readCatalog(driver, tables?)` decodes properties; `tables` limits the read to
-  those tables' entries, properties and rules (row reads, saved views and view
+- `readCatalog(driver, tables?)` decodes columns; `tables` limits the read to
+  those tables' entries, columns and rules (row reads, saved views and view
   defaults pass only the tables they touch; the whole catalog is about a
-  megabyte on a large estate). A table entry or property with `deprecated` set
+  megabyte on a large estate). A table entry or column with `deprecated` set
   is deleted: hosts hide it, and a row write to a deleted table fails rule
   `table-deleted` (`writeability` reports it). `catalogRevision` returns a short value that
   changes whenever any catalog row is added, edited, retired, pulled or removed;
@@ -309,7 +309,7 @@ holds a JSON object of table to `true` (index it anyway) or `false` (leave it
 out); an unreadable value counts as absent. Sizes are judged when
 reconciliation runs, which hub count refreshes and setting edits trigger.
 Hosts never write that key: `searchTables` lists every table the index can hold
-(catalogued, `id` key, `deleted_at`, text properties) with `indexed`, the
+(catalogued, `id` key, `deleted_at`, text columns) with `indexed`, the
 `defaultExclusion` (`provenance` or `size`), this device's `override`, `rows`
 (hub count, else counted locally) and `textBytes` (indexed text estimated from
 its first 100 rows), and `setSearchTable({table, indexed})` stores `true`/`false`
@@ -593,7 +593,7 @@ as replicated rows or counted as the local CLI queue.
 Shared saved-view storage is an ordinary synced `views` table, with
 `name:text!`, `tbl:ref!` (to `catalog_tables`) and `definition:json!`, plus the
 standard ID/timestamp/tombstone/hub columns and canonical timestamp trigger.
-The catalog table entry has `kind=table`, `display=name`. Property
+The catalog table entry has `kind=table`, `display=name`. Column
 `views.definition` carries `source=life-core`, `source_ref=saved-views/v1`:
 this marker identifies the schema, never actual view definitions. All
 definitions live exclusively in `views` rows. Names need not be unique.
@@ -607,14 +607,14 @@ dropped or renamed. For absent storage only:
 ```sh
 soma sync
 soma table create views 'name:text!' 'tbl:ref!' 'definition:json!'
-soma property set views.tbl --ref-table catalog_tables
+soma column set views.tbl --ref-table catalog_tables
 soma table set views --kind table --display name --purpose 'Shared named table views'
-soma property set views.definition --source life-core --source-ref saved-views/v1
+soma column set views.definition --source life-core --source-ref saved-views/v1
 soma doc views
 soma sync
 ```
 
-Set the marker last, after reviewing the schema and property metadata.
+Set the marker last, after reviewing the schema and column metadata.
 Ordinary clients receive this existing logged DDL and catalog through sync;
 they need no schema provisioning rights. Include `tables: { views: true }`
 when enabling saved views so the size threshold does not hide definitions.
@@ -626,7 +626,7 @@ repair; unknown JSON versions are never rewritten.
 
 `schema/saved-views.json` is the canonical storage manifest: ordered `ddl`, one
 `table` catalog seed, and `properties` catalog seeds. Core recognition reads
-the DDL and identity metadata from this file; property `sort` values are seed
+the DDL and identity metadata from this file; column `sort` values are seed
 defaults, not recognition requirements. Python parity tests compare the same
 manifest with the operator CLI's DDL and catalog output.
 

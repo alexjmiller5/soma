@@ -782,7 +782,7 @@ def validate_row(
                 fail(
                     col,
                     "deprecated",
-                    f"{col} is deleted. Run `soma property restore {tbl}.{col}` before writing it.",
+                    f"{col} is deleted. Run `soma column restore {tbl}.{col}` before writing it.",
                 )
             continue
         if p.get("derived_by") and changed and col not in in_derive:

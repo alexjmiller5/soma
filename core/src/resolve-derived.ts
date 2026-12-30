@@ -20,7 +20,7 @@ export async function resolveDerived(db: SqlDriver, hub: Hub, args: Args): Promi
   const snapshot = () => db.transaction(async () => {
     const catalog = await readCatalog(db);
     const property = catalog.properties.find(p => p.tbl === table && p.col === column);
-    if (!property?.derived_by?.startsWith('http:') || property.deprecated) throw new Error('Property has no available hub derivation');
+    if (!property?.derived_by?.startsWith('http:') || property.deprecated) throw new Error('Column has no available hub derivation');
     const rows = await db.all(`SELECT id,updated_at,deleted_at FROM main.${qident(table)} WHERE id=?`, [id]);
     if (rows.length !== 1 || rows[0].id !== id || rows[0].updated_at !== expectedUpdatedAt || rows[0].deleted_at !== null) throw changed();
     const bindings: unknown[] = [];

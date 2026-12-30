@@ -1,4 +1,4 @@
-"""`soma property rename`: a column and every reference to it, in one transaction."""
+"""`soma column rename`: a column and every reference to it, in one transaction."""
 
 import json
 
@@ -220,9 +220,9 @@ def test_rename_column_rolls_back_when_another_table_rule_still_names_it(db):
 
 
 def test_sql_rename_column_is_refused(db):
-    with pytest.raises(ValueError, match="soma property rename"):
+    with pytest.raises(ValueError, match="soma column rename"):
         execute_sql(db, "ALTER TABLE people RENAME COLUMN name TO full_name")
-    with pytest.raises(ValueError, match="soma property rename"):
+    with pytest.raises(ValueError, match="soma column rename"):
         execute_sql(db, 'alter table "people" rename "name" to "full_name"')
 
 
@@ -253,10 +253,10 @@ def test_cli_property_rename(monkeypatch, tmp_path, capsys):
     monkeypatch.setenv("SOMA_DATA_DIR", str(tmp_path))
     assert main(["init"]) == 0
     assert main(["table", "create", "pets", "name:text"]) == 0
-    assert main(["property", "rename", "pets.name", "label"]) == 0
+    assert main(["column", "rename", "pets.name", "label"]) == 0
     assert "renamed pets.name -> pets.label" in capsys.readouterr().out
     assert main(["sql", "ALTER TABLE pets RENAME COLUMN label TO x"]) == 1
-    assert "soma property rename" in capsys.readouterr().err
+    assert "soma column rename" in capsys.readouterr().err
     assert main(["sql", "SELECT label FROM pets"]) == 0
 
 
@@ -289,8 +289,8 @@ def test_cli_property_rename_refuses_while_a_profile_names_only_the_old_column(
     monkeypatch.setattr(soma, "load_config", lambda *a, **k: {**real(*a, **k), "token": "t"})
     monkeypatch.setattr(soma, "hub_from_config", lambda _cfg: Hub())
     with pytest.raises(SystemExit, match="pets-app") as refused:
-        main(["property", "rename", "pets.name", "label"])
+        main(["column", "rename", "pets.name", "label"])
     assert "vet-app" not in str(refused.value)
     assert main(["sql", "SELECT name FROM pets"]) == 0
     refs["label"].append("pets-app")
-    assert main(["property", "rename", "pets.name", "label"]) == 0
+    assert main(["column", "rename", "pets.name", "label"]) == 0

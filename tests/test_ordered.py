@@ -46,11 +46,11 @@ def test_cli_sets_ordered_and_doc_shows_it(db, monkeypatch, capsys):
     monkeypatch.setenv("SOMA_DATA_DIR", str(db.parent))
     with connect(db) as conn:
         assert "ordered" not in doc(conn, "items")
-    main(["property", "set", "items.group_ids", "--ordered", "1"])
+    main(["column", "set", "items.group_ids", "--ordered", "1"])
     assert prop(db, "items", "group_ids")["ordered"] == 1
     with connect(db) as conn:
         assert "→ groups; ordered |" in doc(conn, "items")
-    main(["property", "set", "items.group_ids", "--ordered", "0"])
+    main(["column", "set", "items.group_ids", "--ordered", "0"])
     with connect(db) as conn:
         assert "ordered" not in doc(conn, "items")
     capsys.readouterr()

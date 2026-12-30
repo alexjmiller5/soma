@@ -139,8 +139,8 @@ def execute_sql(path: Path, sql: str, *, cli: bool = False) -> list[dict]:
         )
     if RENAME_COLUMN.match(sql):
         raise ValueError(
-            "renaming a column through SQL leaves its catalog property, history and saved "
-            "views pointing at the old name - use `soma property rename TABLE.OLD NEW`"
+            "renaming a column through SQL leaves its catalog entry, history and saved "
+            "views pointing at the old name - use `soma column rename TABLE.OLD NEW`"
         )
     if TEMP_DDL.match(sql):
         # Logged like other DDL, it would make the hub refuse every later sync.
@@ -2306,11 +2306,9 @@ def main(argv: list[str] | None = None) -> int:
     p_check.add_argument("--as-of", dest="as_of")
     p_audit = sub.add_parser("audit", help="run audit rules' commands, report findings")
     p_audit.add_argument("id", nargs="?", help="run only this rule")
-    p_infer = sub.add_parser("infer", help="propose catalog properties for uncataloged columns")
+    p_infer = sub.add_parser("infer", help="propose catalog definitions for uncataloged columns")
     p_infer.add_argument("table", nargs="?")
-    p_infer.add_argument(
-        "--apply", action="store_true", help="write the proposals via property set"
-    )
+    p_infer.add_argument("--apply", action="store_true", help="write the proposals via column set")
     p_infer.add_argument("--min-rows", dest="min_rows", type=int, default=20)
     p_doc = sub.add_parser("doc", help="render the catalog as markdown")
     p_doc.add_argument("table", nargs="?")
@@ -2483,8 +2481,11 @@ def main(argv: list[str] | None = None) -> int:
         "display",
     ):
         t_set.add_argument(f"--{f.replace('_', '-')}", dest=f)
-    p_prop = sub.add_parser("property", help="catalog properties (the per-column contract)")
-    pr_sub = p_prop.add_subparsers(dest="property_command", required=True)
+    # `property` is the verb's earlier name; scripts and older instructions still call it.
+    p_col = sub.add_parser(
+        "column", aliases=["property"], help="table columns and their catalog definitions"
+    )
+    pr_sub = p_col.add_subparsers(dest="column_command", required=True)
     pr_set = argparse.ArgumentParser(add_help=False)
     pr_set.add_argument("ref")
     pr_set.add_argument("--type", dest="type")
@@ -2512,12 +2513,11 @@ def main(argv: list[str] | None = None) -> int:
     pr_set.add_argument("--description")
     pr_set.add_argument("--source")
     pr_set.add_argument("--source-ref", dest="source_ref")
-    pr_sub.add_parser("set", parents=[pr_set], help="upsert a property: <table>.<column>")
-    columns = sub.add_parser("column", help="manage table columns")
-    columns.add_subparsers(dest="property_command", required=True).add_parser(
+    pr_sub.add_parser("set", parents=[pr_set], help="edit a column's definition: <table>.<column>")
+    pr_sub.add_parser(
         "add", parents=[pr_set], help="add TABLE.COLUMN with --type and --description"
     )
-    pr_list = pr_sub.add_parser("list", help="list properties, optionally for one table")
+    pr_list = pr_sub.add_parser("list", help="list columns, optionally for one table")
     pr_list.add_argument("table", nargs="?")
     pr_rm = pr_sub.add_parser(
         "rm",
@@ -2839,9 +2839,9 @@ def _dispatch(args: argparse.Namespace, path: Path) -> int:
                 )
             print(json.dumps(catalog.set_table(path, args.name, **fields), indent=2))
     elif args.command in ("column", "property"):
-        if args.property_command in ("add", "set"):
+        if args.column_command in ("add", "set"):
             tbl, col = args.ref.split(".", 1)
-            skip = {"command", "property_command", "ref"}
+            skip = {"command", "column_command", "ref"}
             fields = {k: v for k, v in vars(args).items() if k not in skip and v is not None}
             if "options" in fields:
                 raw = fields["options"].strip()
@@ -2854,14 +2854,16 @@ def _dispatch(args: argparse.Namespace, path: Path) -> int:
                 fields["inputs"] = [s.strip() for s in fields["inputs"].split(",")]
             print(
                 json.dumps(
-                    catalog.set_property(path, tbl, col, add=args.command == "column", **fields),
+                    catalog.set_property(
+                        path, tbl, col, add=args.column_command == "add", **fields
+                    ),
                     indent=2,
                 )
             )
-        elif args.property_command == "list":
+        elif args.column_command == "list":
             with connect(path) as conn:
                 print(json.dumps(catalog.properties(conn, args.table), indent=2))
-        elif args.property_command == "rename":
+        elif args.column_command == "rename":
             tbl, col = args.ref.split(".", 1)
             cfg = load_config()
             if cfg.get("token"):
@@ -2883,7 +2885,7 @@ def _dispatch(args: argparse.Namespace, path: Path) -> int:
                     )
             rename_column(path, tbl, col, args.new)
             print(f"renamed {args.ref} -> {tbl}.{args.new}")
-        elif args.property_command == "pair":
+        elif args.column_command == "pair":
             out = catalog.pair(
                 path,
                 *args.ref.split(".", 1),
@@ -2892,12 +2894,12 @@ def _dispatch(args: argparse.Namespace, path: Path) -> int:
                 description=args.description,
             )
             print(json.dumps(out, indent=2))
-        elif args.property_command == "unpair":
+        elif args.column_command == "unpair":
             print(json.dumps(catalog.unpair(path, *args.ref.split(".", 1)), indent=2))
-        elif args.property_command in ("delete", "restore"):
+        elif args.column_command in ("delete", "restore"):
             tbl, col = args.ref.split(".", 1)
-            catalog.delete_property(path, tbl, col, args.property_command == "delete")
-            print(f"{args.property_command}d {args.ref}")
+            catalog.delete_property(path, tbl, col, args.column_command == "delete")
+            print(f"{args.column_command}d {args.ref}")
         else:
             tbl, col = args.ref.split(".", 1)
             catalog.rm_property(path, tbl, col)

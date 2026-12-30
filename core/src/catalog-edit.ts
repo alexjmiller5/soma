@@ -57,13 +57,13 @@ function fields(value:Row,allowed:Set<string>):void {
  if(!Object.keys(value).length||Object.keys(value).some(key=>!allowed.has(key)))throw Error('Unknown or empty catalog fields.');
 }
 function property(value:Row):void {
- if(typeof value.type!=='string'||!Object.hasOwn(storage,value.type))throw Error('Choose a supported property type.');
+ if(typeof value.type!=='string'||!Object.hasOwn(storage,value.type))throw Error('Choose a supported column type.');
  for(const key of ['required','immutable','deprecated'])if(value[key]!=null&&value[key]!==0&&value[key]!==1)throw Error(`${key} must be 0 or 1.`);
  for(const key of ['sort','min_items','max_items'])if(value[key]!=null&&(!Number.isSafeInteger(value[key])||key!=='sort'&&Number(value[key])<0))throw Error(`${key} must be an integer.`);
  if(value.min_items!=null&&value.max_items!=null&&Number(value.min_items)>Number(value.max_items))throw Error('Minimum items exceeds maximum items.');
  for(const key of propertyFields)if(!['sort','required','min_items','max_items','immutable','deprecated','options','inputs'].includes(key)&&value[key]!=null&&typeof value[key]!=='string')throw Error(`${key} must be text.`);
  if(value.derived_by&&(typeof value.derived_by!=='string'||!value.derived_by.startsWith('http:')||value.derived_by==='http:'))throw Error('Derivations must use a hub HTTP provider.');
- if(value.derived_by&&value.required)throw Error('A derived property cannot be required.');
+ if(value.derived_by&&value.required)throw Error('A derived column cannot be required.');
  if(value.pattern)new RegExp(`^(?:${String(value.pattern)})$`);
  if(value.ref_table)qident(String(value.ref_table));
  if(value.options!=null){
@@ -108,19 +108,19 @@ async function persist(db:SqlDriver,table:string,id:string,before:Row|undefined,
  * remain unable to edit metadata. Existing records are not silently rewritten. */
 export async function saveCatalogProperty(db:SqlDriver,value:CatalogPropertyEdit):Promise<Property>{
  const args=input(value,['table','column','fields','expectedUpdatedAt','addColumn']);
- if(typeof args.column!=='string'||['id','created_at','updated_at','hub_at','deleted_at'].includes(args.column))throw Error('Choose a user property.');
+ if(typeof args.column!=='string'||['id','created_at','updated_at','hub_at','deleted_at'].includes(args.column))throw Error('Choose a user column.');
  qident(args.column);fields(args.fields,propertyFields);
  if(Object.hasOwn(args.fields,'options'))args.fields.options=optionColors(args.fields.options) as Row['options'];
  if(args.addColumn!==undefined&&typeof args.addColumn!=='boolean')throw Error('Invalid add-column request.');
  return db.transaction(async()=>{
   await guard(db,args.table);
   const matches=await db.all('SELECT * FROM main.catalog_properties WHERE tbl=? AND col=?',[args.table,args.column]);
-  if(matches.length>1)throw Error('Property identity is ambiguous. Repair the catalog first.');
+  if(matches.length>1)throw Error('Column identity is ambiguous. Repair the catalog first.');
   const before=matches[0];revision(before,args.expectedUpdatedAt);
   const merged:Row=decodeProperty({...(!before?{type:'text'}:before),...args.fields,col:args.column});property(merged);
   const cols=await db.all(`PRAGMA main.table_info(${qident(args.table)})`);
   if(!cols.some(c=>c.name===args.column)){
-   if(!args.addColumn||before)throw Error('The physical column is absent. Explicitly add it as a new property.');
+   if(!args.addColumn||before)throw Error('The physical column is absent. Explicitly add it as a new column.');
    await initCore(db);
    const ddl=`ALTER TABLE ${qident(args.table)} ADD COLUMN ${qident(args.column)} ${storage[String(merged.type)]}`;
    await db.run(ddl);await db.run('INSERT INTO _schema_log(ddl) VALUES (?)',[ddl]);
@@ -147,7 +147,7 @@ export async function saveCatalogRule(db:SqlDriver,value:CatalogRuleEdit):Promis
   if(merged.scope==='estate'&&merged.enforce)throw Error('Estate rules cannot be enforced on record writes.');
   for(const key of ruleFields)if(key!=='enforce'&&merged[key]!=null&&typeof merged[key]!=='string')throw Error(`${key} must be text.`);
   if(merged.kind==='invariant'&&!merged.sql)throw Error('An invariant needs a SELECT query.');
-  if(merged.col&&!(await db.all(`PRAGMA main.table_info(${qident(args.table)})`)).some(r=>r.name===merged.col))throw Error('Rule property is absent from the table.');
+  if(merged.col&&!(await db.all(`PRAGMA main.table_info(${qident(args.table)})`)).some(r=>r.name===merged.col))throw Error('Rule column is absent from the table.');
   if(merged.sql){
    if(merged.enforce&&!supportedRuleSql(merged.sql))throw Error('Enforced rules require portable deterministic SELECT SQL.');
    if(!/^\s*SELECT\b/i.test(String(merged.sql)))throw Error('Rule SQL must be a SELECT.');

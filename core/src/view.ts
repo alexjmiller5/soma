@@ -242,7 +242,7 @@ function compile(view: View, properties: Property[], requireCalendar: boolean | 
     const col=column(sort.column);
     if (sort.mode==='options') {
       const prop=props.get(sort.column);
-      if (!prop || !['select','multi_select'].includes(prop.type ?? '')) throw new Error('Option sort requires a select property');
+      if (!prop || !['select','multi_select'].includes(prop.type ?? '')) throw new Error('Option sort requires a select column');
       const options=(prop.options ?? []).map(o=>o.v);
       // Multi-select order follows the first stored selection. Later selections
       // do not break ties; the remaining sort clauses and stable id do.

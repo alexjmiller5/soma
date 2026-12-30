@@ -43,21 +43,21 @@ def flag(db, table):
 
 
 def test_a_deleted_column_refuses_writes_until_restored(db, cli):
-    cli("property", "delete", "widgets.legacy")
+    cli("column", "delete", "widgets.legacy")
     with connect(db) as conn:
         assert next(p for p in properties(conn, "widgets") if p["col"] == "legacy")["deprecated"]
         assert "**deleted**" in doc(conn, "widgets")
-    with pytest.raises(ValidationError, match="soma property restore widgets.legacy") as e:
+    with pytest.raises(ValidationError, match="soma column restore widgets.legacy") as e:
         execute_sql(db, "UPDATE widgets SET legacy = 'x'")
     assert [v.rule for v in e.value.violations] == ["deprecated"]
     assert "is deleted" in str(e.value)
     execute_sql(db, "UPDATE widgets SET name = 'B'")  # the rest of the row stays writable
-    cli("property", "restore", "widgets.legacy")
+    cli("column", "restore", "widgets.legacy")
     execute_sql(db, "UPDATE widgets SET legacy = 'x'")
     with connect(db) as conn:
         assert "deleted" not in doc(conn, "widgets")
     # the stored flag and its option are the same switch
-    cli("property", "set", "widgets.legacy", "--deprecated", "1")
+    cli("column", "set", "widgets.legacy", "--deprecated", "1")
     with pytest.raises(ValidationError):
         execute_sql(db, "UPDATE widgets SET legacy = 'y'")
 
@@ -66,7 +66,7 @@ def test_property_delete_refuses_a_column_the_table_lacks(db, capsys, monkeypatc
     with pytest.raises(ValueError, match="no column"):
         delete_property(db, "widgets", "nope")
     monkeypatch.setenv("SOMA_DATA_DIR", str(db.parent))
-    assert main(["property", "delete", "widgets.nope"]) == 1
+    assert main(["column", "delete", "widgets.nope"]) == 1
     assert "no column" in capsys.readouterr().err
 
 
@@ -184,9 +184,24 @@ def test_a_deleted_table_stays_deleted_through_a_rename(db, cli):
     execute_sql(db, "UPDATE gadgets SET name = 'Z'")
 
 
+def test_property_still_works_as_the_earlier_name_for_column(db, cli):
+    cli("property", "delete", "widgets.legacy")
+    with pytest.raises(ValidationError, match="soma column restore widgets.legacy"):
+        execute_sql(db, "UPDATE widgets SET legacy = 'changed'")
+    cli("property", "restore", "widgets.legacy")
+    assert cli("property", "list", "widgets") == cli("column", "list", "widgets")
+
+
+def test_column_set_never_adds_a_physical_column(db, cli):
+    cli("column", "set", "widgets.extra", "--type", "text", "--description", "Extra.")
+    assert "extra" not in execute_sql(db, "SELECT * FROM widgets")[0]
+    cli("column", "add", "widgets.more", "--type", "text", "--description", "More.")
+    assert "more" in execute_sql(db, "SELECT * FROM widgets")[0]
+
+
 def test_a_deleted_table_with_no_cataloged_column_still_refuses_writes(db, cli):
-    cli("property", "rm", "widgets.name")
-    cli("property", "rm", "widgets.legacy")
+    cli("column", "rm", "widgets.name")
+    cli("column", "rm", "widgets.legacy")
     cli("table", "delete", "widgets")
     with pytest.raises(ValidationError, match="soma table restore widgets"):
         execute_sql(db, "UPDATE widgets SET name = 'Z'")
