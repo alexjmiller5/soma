@@ -232,7 +232,7 @@ export function edgePolicy(rows) {
 // Admit only these complete metadata SELECT shapes; ordinary narrow writes
 // still reject all SQL options and cannot address provenance.
 const originOptions = new Map([
-  ['from_kind', new Set(["SELECT DISTINCT derived_by FROM catalog_properties WHERE derived_by IS NOT NULL AND deleted_at IS NULL"])],
+  ['from_kind', new Set(["SELECT DISTINCT derived_by FROM catalog_columns WHERE derived_by IS NOT NULL AND deleted_at IS NULL"])],
   ['to_kind', new Set([
     "SELECT name FROM sqlite_master WHERE type = 'table' AND substr(name, 1, 1) != '_' AND name NOT LIKE 'catalog!_%' ESCAPE '!' AND name NOT LIKE 'sqlite%' AND name != 'provenance'",
     "SELECT name FROM sqlite_master WHERE type = 'table' AND substr(name, 1, 1) != '_' AND name NOT LIKE 'catalog!_%' ESCAPE '!' AND name NOT LIKE 'sqlite%' AND name NOT IN ('provenance', 'history')",
@@ -318,8 +318,8 @@ async function inspectTable(view, table, write, rowIds, origin, livePatch=false,
   }
   const {results:foreignKeys}=await view.prepare("SELECT m.name,f.id,f.seq FROM sqlite_master m JOIN pragma_foreign_key_list(m.name) f WHERE m.type='table' AND m.name NOT LIKE '_cf_%' ORDER BY m.name,f.id,f.seq").all();
   if (foreignKeys.length) deny();
-  if (!await view.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='catalog_properties'").first()) deny();
-  const {results:props}=await view.prepare('SELECT * FROM catalog_properties WHERE tbl=? AND deleted_at IS NULL ORDER BY id').bind(table).all();
+  if (!await view.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='catalog_columns'").first()) deny();
+  const {results:props}=await view.prepare('SELECT * FROM catalog_columns WHERE tbl=? AND deleted_at IS NULL ORDER BY id').bind(table).all();
   if (!props.length || props.some(p=>(p.options_sql && !(changeset && supportedRuleSql(p.options_sql)) && !(origin && originOptions.get(p.col)?.has(p.options_sql))) || (p.derived_by && !(livePatch && Array.isArray(patched) && derivationUntouched(p,patched)) && !(Array.isArray(inserted) && !inserted.includes(p.col))) || String(p.default_value ?? '').startsWith('sql:'))) deny();
   if(changeset && columns.some(c=>!['id','created_at','updated_at','hub_at'].includes(c.name) && /\b(?:strftime|randomblob)\s*\(/i.test(c.dflt_value ?? '')))deny();
   for (const prop of props) {
@@ -350,8 +350,8 @@ export async function scopedOptions(params, db, scopes) {
     || !(authorizeTable(scopes,'read',table) || broadTableAccess(scopes,'read'))) deny();
   const view=checkedReads(db),columns=await scopedTable(view,table);
   if (!columns.some(c=>c.name===column)) deny();
-  if (!await view.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='catalog_properties'").first()) deny();
-  const {results:props}=await view.prepare('SELECT * FROM catalog_properties WHERE tbl=? AND col=? AND deleted_at IS NULL ORDER BY id').bind(table,column).all();
+  if (!await view.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='catalog_columns'").first()) deny();
+  const {results:props}=await view.prepare('SELECT * FROM catalog_columns WHERE tbl=? AND col=? AND deleted_at IS NULL ORDER BY id').bind(table,column).all();
   if (props.length !== 1 || !['select','multi_select'].includes(props[0].type) || props[0].options_sql) deny();
   let options;
   try { options=JSON.parse(props[0].options ?? '[]'); } catch { deny(); }

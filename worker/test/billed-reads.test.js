@@ -102,11 +102,11 @@ test("a subscription loads without scanning the schema, and a hub without subscr
 
 function edgesDb() {
   const db = new Recording();
-  db.db.exec(`CREATE TABLE catalog_properties(id TEXT PRIMARY KEY, tbl TEXT, col TEXT, type TEXT, sort INTEGER, required INTEGER, options TEXT, options_sql TEXT, ref_table TEXT, default_value TEXT, derived_by TEXT, inputs TEXT, deleted_at TEXT);
+  db.db.exec(`CREATE TABLE catalog_columns(id TEXT PRIMARY KEY, tbl TEXT, col TEXT, type TEXT, sort INTEGER, required INTEGER, options TEXT, options_sql TEXT, ref_table TEXT, default_value TEXT, derived_by TEXT, inputs TEXT, deleted_at TEXT);
     CREATE TABLE people(id TEXT PRIMARY KEY, bank TEXT, updated_at TEXT, deleted_at TEXT, hub_at TEXT);
     CREATE TABLE provenance(id TEXT PRIMARY KEY, from_kind TEXT, to_kind TEXT, updated_at TEXT, deleted_at TEXT, hub_at TEXT);`);
-  const add = db.db.prepare("INSERT INTO catalog_properties(id,tbl,col,type,options,options_sql,derived_by) VALUES (?,?,?,?,?,?,?)");
-  add.run("provenance.from_kind", "provenance", "from_kind", "select", '[{"v":"photo"}]', "SELECT DISTINCT derived_by FROM catalog_properties WHERE derived_by IS NOT NULL AND deleted_at IS NULL", null);
+  const add = db.db.prepare("INSERT INTO catalog_columns(id,tbl,col,type,options,options_sql,derived_by) VALUES (?,?,?,?,?,?,?)");
+  add.run("provenance.from_kind", "provenance", "from_kind", "select", '[{"v":"photo"}]', "SELECT DISTINCT derived_by FROM catalog_columns WHERE derived_by IS NOT NULL AND deleted_at IS NULL", null);
   add.run("provenance.to_kind", "provenance", "to_kind", "select", '[{"v":"trip"}]', "SELECT name FROM sqlite_master WHERE type = 'table' AND substr(name, 1, 1) != '_' AND name NOT LIKE 'catalog!_%' ESCAPE '!' AND name NOT IN ('provenance', 'history')", null);
   add.run("people.bank", "people", "bank", "select", null, "SELECT id FROM people UNION SELECT 'Seed'", null);
   add.run("people.x", "people", "x", "text", null, null, "http:lookup");
@@ -123,7 +123,7 @@ test("an edge's option lists are read once per batch, not once per row", async (
   const triggers = db.statements.filter((sql) => /CREATE TRIGGER "_life_write_/.test(sql));
   expect(triggers.length).toBeGreaterThan(0);
   expect(triggers.filter((sql) => /life_property_\d+_options/.test(sql)).length).toBeGreaterThan(0);
-  expect(triggers.filter((sql) => /FROM (sqlite_master|catalog_properties)/.test(sql))).toEqual([]);
+  expect(triggers.filter((sql) => /FROM (sqlite_master|catalog_columns)/.test(sql))).toEqual([]);
 });
 
 test("a value outside a once-read list is still refused, alone", async () => {
@@ -135,7 +135,7 @@ test("a value outside a once-read list is still refused, alone", async () => {
 
 test("a list with no values still allows any", async () => {
   const db = edgesDb();
-  db.db.exec("UPDATE catalog_properties SET options=NULL, options_sql='SELECT name FROM sqlite_master WHERE name = ''none''' WHERE id='provenance.to_kind'");
+  db.db.exec("UPDATE catalog_columns SET options=NULL, options_sql='SELECT name FROM sqlite_master WHERE name = ''none''' WHERE id='provenance.to_kind'");
   expect((await push(db, "provenance", [edge("a", "photo", "anything")])).rejected).toEqual([]);
 });
 
@@ -150,7 +150,7 @@ for (const sql of [
   "SELECT name FROM sqlite_master WHERE name IN (SELECT bank FROM people)",
   "SELECT name FROM sqlite_master WHERE name IN people",
   "SELECT name FROM sqlite_master, people",
-  "SELECT derived_by FROM catalog_properties UNION SELECT bank FROM people",
+  "SELECT derived_by FROM catalog_columns UNION SELECT bank FROM people",
   "SELECT name FROM sqlite_master WHERE name IN/**/people",
 ]) test(`not a once-read list: ${sql}`, async () => {
   const { catalogOptions } = await import("../src/validate.js");
@@ -161,7 +161,7 @@ test("a list that changes before the commit cannot approve a stale value", async
   const db = edgesDb(), batch = db.batch.bind(db);
   let changed = false;
   db.batch = (stmts) => {
-    if (!changed && stmts.some((s) => /CREATE TRIGGER "_life_write_/.test(s.sql))) { changed = true; db.db.exec("UPDATE catalog_properties SET deleted_at='x' WHERE id='people.x'"); }
+    if (!changed && stmts.some((s) => /CREATE TRIGGER "_life_write_/.test(s.sql))) { changed = true; db.db.exec("UPDATE catalog_columns SET deleted_at='x' WHERE id='people.x'"); }
     return batch(stmts);
   };
   let out;

@@ -6,7 +6,7 @@ const revision={updated_at:before,hub_at:null};
 function fixture(){
   const db=new D1Shim();
   db.db.exec(`CREATE TABLE items(id TEXT PRIMARY KEY,label TEXT,updated_at TEXT,deleted_at TEXT,hub_at TEXT);
-    CREATE TABLE catalog_properties(id TEXT PRIMARY KEY,tbl TEXT,col TEXT,type TEXT,sort INTEGER,immutable INTEGER,deleted_at TEXT);
+    CREATE TABLE catalog_columns(id TEXT PRIMARY KEY,tbl TEXT,col TEXT,type TEXT,sort INTEGER,immutable INTEGER,deleted_at TEXT);
     CREATE TABLE catalog_rules(id TEXT PRIMARY KEY,tbl TEXT,kind TEXT,enforce INTEGER,sql TEXT,deleted_at TEXT);
     CREATE TABLE history(id TEXT PRIMARY KEY,tbl TEXT,row_id TEXT,col TEXT,old TEXT,new TEXT,origin TEXT,created_at TEXT,updated_at TEXT,deleted_at TEXT,hub_at TEXT);
     INSERT INTO items VALUES('old','keep','${before}',NULL,NULL);`);
@@ -71,7 +71,7 @@ test('explicit soft delete preserves source fields and refuses later resurrectio
 
 test('immutable catalog fields stay immutable and no sibling create escapes',async()=>{
   const {db,authorize}=fixture();try{
-    db.db.exec("INSERT INTO catalog_properties VALUES('label','items','label','text',0,1,NULL)");
+    db.db.exec("INSERT INTO catalog_columns VALUES('label','items','label','text',0,1,NULL)");
     const original=db.db.serialize();await expect(changesets.prepareChangeset(db,[create,patch],{authorize})).rejects.toThrow('validation_failed');
     expect(db.db.serialize()).toEqual(original);
   }finally{db.db.close();}
@@ -134,7 +134,7 @@ test('maximum row count commits in one batch without implicit chunks',async()=>{
 
 test('table case aliases cannot bypass the canonical catalog and immutability',async()=>{
   const {db}=fixture();try{
-    db.db.exec("INSERT INTO catalog_properties VALUES('label','items','label','text',0,1,NULL)");
+    db.db.exec("INSERT INTO catalog_columns VALUES('label','items','label','text',0,1,NULL)");
     const original=db.db.serialize();
     await expect(changesets.prepareChangeset(db,[{...patch,table:'ITEMS'}],{authorize:async()=>{}})).rejects.toThrow();
     expect(db.db.serialize()).toEqual(original);

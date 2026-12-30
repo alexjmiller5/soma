@@ -40,14 +40,14 @@ function rowDb() {
   const db = new D1Shim();
   db.db.exec(`
     CREATE TABLE catalog_tables(id TEXT PRIMARY KEY,kind TEXT,deleted_at TEXT);
-    CREATE TABLE catalog_properties(id TEXT PRIMARY KEY,tbl TEXT,col TEXT,type TEXT,sort INTEGER,required INTEGER,options TEXT,options_sql TEXT,ref_table TEXT,default_value TEXT,derived_by TEXT,inputs TEXT,deleted_at TEXT);
+    CREATE TABLE catalog_columns(id TEXT PRIMARY KEY,tbl TEXT,col TEXT,type TEXT,sort INTEGER,required INTEGER,options TEXT,options_sql TEXT,ref_table TEXT,default_value TEXT,derived_by TEXT,inputs TEXT,deleted_at TEXT);
     CREATE TABLE catalog_rules(id TEXT PRIMARY KEY,tbl TEXT,kind TEXT,enforce INTEGER,scope TEXT,sql TEXT,deleted_at TEXT);
     CREATE TABLE articles(id TEXT PRIMARY KEY,url TEXT,created_at TEXT DEFAULT (${stamp}),updated_at TEXT,deleted_at TEXT,hub_at TEXT);
     CREATE TABLE secrets(id TEXT PRIMARY KEY,value TEXT,created_at TEXT,updated_at TEXT,deleted_at TEXT,hub_at TEXT);
     INSERT INTO articles(id,url,updated_at) VALUES ('a','https://example.test/a','${revision}');
     INSERT INTO secrets(id,value,updated_at) VALUES ('s','denied-value','${revision}');
     INSERT INTO catalog_tables VALUES ('articles','table',NULL),('secrets','table',NULL);
-    INSERT INTO catalog_properties(id,tbl,col,type) VALUES ('articles.url','articles','url','url'),('secrets.value','secrets','value','text');
+    INSERT INTO catalog_columns(id,tbl,col,type) VALUES ('articles.url','articles','url','url'),('secrets.value','secrets','value','text');
   `);
   return db;
 }
@@ -56,7 +56,7 @@ const insert = (extra={}) => ({table:'articles',columns:['id','url','updated_at'
 
 test('table/body authorization precedes any data lookup and never interprets broad prefixes',async()=>{
   const {call} = await setup(['tables:read:articles','tables:write:articles']);
-  for (const table of ['secrets','Articles','articles ','articles;SELECT 1','sqlite_master','history','provenance','catalog_properties','purges','_tokens',null,{}]) {
+  for (const table of ['secrets','Articles','articles ','articles;SELECT 1','sqlite_master','history','provenance','catalog_columns','purges','_tokens',null,{}]) {
     for (const route of ['pull','insert','push','patch']) expect((await call(`/v1/rows/${route}`,'POST',{...insert(),table})).status).toBe(403);
   }
   for (const [path,method] of [['/v1/catalog','GET'],['/v1/stats','POST'],['/v1/cursor','POST'],['/v1/backup','POST'],['/v1/archive/query','POST'],['/v1/derive','POST'],['/v1/derive/resolve','POST'],['/v1/tokens/list','POST'],['/v1/streams/anything','GET'],['/v1/files/captures/a','GET']]) {
@@ -98,10 +98,10 @@ for(const [name,sql] of [
   ['forged timestamp trigger',"CREATE TRIGGER articles_updated_at AFTER INSERT ON articles BEGIN UPDATE secrets SET value=NEW.url; END"],
   ['unsafe default',"ALTER TABLE articles RENAME TO previous_articles; CREATE TABLE articles(id TEXT PRIMARY KEY,url TEXT,updated_at TEXT,deleted_at TEXT,surprise TEXT DEFAULT (datetime('now')))"],
   ['generated expression',"ALTER TABLE articles ADD COLUMN surprise TEXT GENERATED ALWAYS AS (url || 'suffix') VIRTUAL"],
-  ['SQL options',"UPDATE catalog_properties SET options_sql='SELECT value FROM secrets' WHERE tbl='articles'"],
-  ['SQL catalog default',"UPDATE catalog_properties SET default_value='sql:SELECT value FROM secrets' WHERE tbl='articles'"],
-  ['derived property',"UPDATE catalog_properties SET derived_by='http:fixture' WHERE tbl='articles'"],
-  ['private invariant',"INSERT INTO catalog_rules VALUES ('rule-secret','articles','invariant',1,'table','SELECT id FROM catalog_properties',NULL)"],
+  ['SQL options',"UPDATE catalog_columns SET options_sql='SELECT value FROM secrets' WHERE tbl='articles'"],
+  ['SQL catalog default',"UPDATE catalog_columns SET default_value='sql:SELECT value FROM secrets' WHERE tbl='articles'"],
+  ['derived property',"UPDATE catalog_columns SET derived_by='http:fixture' WHERE tbl='articles'"],
+  ['private invariant',"INSERT INTO catalog_rules VALUES ('rule-secret','articles','invariant',1,'table','SELECT id FROM catalog_columns',NULL)"],
   ['foreign key side effect',"CREATE TABLE child(id TEXT PRIMARY KEY,parent TEXT REFERENCES articles(id) ON DELETE CASCADE)"],
 ]) test(`narrow writes reject ${name} without leaking policy details`,async()=>{
   const db=rowDb();db.db.exec(sql);
@@ -119,7 +119,7 @@ test('narrow history attachments are refused before reads and cannot attach deni
 });
 
 test('server validates internal references but returns only generic rejection',async()=>{
-  const db=rowDb();db.db.exec("UPDATE catalog_properties SET type='ref',ref_table='secrets' WHERE tbl='articles'");
+  const db=rowDb();db.db.exec("UPDATE catalog_columns SET type='ref',ref_table='secrets' WHERE tbl='articles'");
   const {call}=await setup(['tables:write:articles'],db);
   const invalid=await call('/v1/rows/insert','POST',insert({rows:[{id:'b',url:'absent',updated_at:revision}]}));
   expect(invalid.status).toBe(200);
@@ -223,7 +223,7 @@ function captureDb() {
   db.db.exec(`ALTER TABLE articles ADD COLUMN description TEXT;
     ALTER TABLE articles ADD COLUMN tags TEXT;
     ALTER TABLE articles ADD COLUMN related TEXT;
-    INSERT INTO catalog_properties(id,tbl,col,type,required,options,ref_table) VALUES
+    INSERT INTO catalog_columns(id,tbl,col,type,required,options,ref_table) VALUES
     ('articles.description','articles','description','text',1,NULL,NULL),
     ('articles.tags','articles','tags','multi_select',0,'[{"v":"Source","d":"Source material","sort":2},{"v":"Other"}]',NULL),
     ('articles.related','articles','related','multi_ref',0,NULL,'articles');`);
@@ -245,13 +245,13 @@ test('exact read grant exposes only static option metadata',async()=>{
   const response=await call(optionsPath);
   expect(response.status).toBe(200);
   expect(await response.json()).toEqual({options:[{v:'Source',d:'Source material',sort:2},{v:'Other'}]});
-  db.db.exec(`UPDATE catalog_properties SET options='[]' WHERE col='tags'`);
+  db.db.exec(`UPDATE catalog_columns SET options='[]' WHERE col='tags'`);
   expect(await (await call(optionsPath)).json()).toEqual({options:[]});
 });
 
 test('option metadata carries palette colors and drops unknown ones',async()=>{
   const db=captureDb(),{call}=await setup(['tables:read:articles'],db);
-  db.db.exec(`UPDATE catalog_properties SET options='[{"v":"Source","color":"blue"},{"v":"Other","color":"teal"},{"v":"Plain"}]' WHERE col='tags'`);
+  db.db.exec(`UPDATE catalog_columns SET options='[{"v":"Source","color":"blue"},{"v":"Other","color":"teal"},{"v":"Plain"}]' WHERE col='tags'`);
   expect(await (await call(optionsPath)).json()).toEqual({options:[{v:'Source',color:'blue'},{v:'Other'},{v:'Plain'}]});
 });
 
@@ -261,17 +261,17 @@ test('options authorization rejects wrong grants and malformed targets before da
     expect((await call(optionsPath)).status).toBe(403);
   }
   const {call}=await setup(['tables:read:articles']);
-  for(const path of [optionsPath.replace('articles','secrets'),optionsPath.replace('articles','catalog_properties'),'/v1/catalog/options?table=articles','/v1/catalog/options?table=articles&column=tags%3B','/v1/catalog/options?table=articles&column=tags&column=url']) {
+  for(const path of [optionsPath.replace('articles','secrets'),optionsPath.replace('articles','catalog_columns'),'/v1/catalog/options?table=articles','/v1/catalog/options?table=articles&column=tags%3B','/v1/catalog/options?table=articles&column=tags&column=url']) {
     expect((await call(path)).status).toBe(403);
   }
 });
 
 for(const mutation of [
-  "UPDATE catalog_properties SET options_sql='SELECT value FROM secrets' WHERE col='tags'",
-  "UPDATE catalog_properties SET deleted_at='gone' WHERE col='tags'",
-  "DELETE FROM catalog_properties WHERE col='tags'",
-  "UPDATE catalog_properties SET col='missing' WHERE col='tags'",
-  "UPDATE catalog_properties SET type='text' WHERE col='tags'",
+  "UPDATE catalog_columns SET options_sql='SELECT value FROM secrets' WHERE col='tags'",
+  "UPDATE catalog_columns SET deleted_at='gone' WHERE col='tags'",
+  "DELETE FROM catalog_columns WHERE col='tags'",
+  "UPDATE catalog_columns SET col='missing' WHERE col='tags'",
+  "UPDATE catalog_columns SET type='text' WHERE col='tags'",
   "UPDATE catalog_tables SET kind='view' WHERE id='articles'",
 ]) test(`options fail closed: ${mutation}`,async()=>{
   const db=captureDb();db.db.exec(mutation);
@@ -284,7 +284,7 @@ for(const mutation of [
 test('options projection is guarded against concurrent catalog changes',async()=>{
   const db=captureDb(),batch=db.batch.bind(db);
   db.batch=async statements=>{
-    db.db.exec("UPDATE catalog_properties SET options_sql='SELECT value FROM secrets' WHERE col='tags'");
+    db.db.exec("UPDATE catalog_columns SET options_sql='SELECT value FROM secrets' WHERE col='tags'");
     return batch(statements);
   };
   const {call}=await setup(['tables:read:articles'],db);
@@ -361,7 +361,7 @@ for(const route of ['insert','push']) test(`public cross-table invariants enforc
   expect((await call('/v1/rows/pull','POST',pull('secrets'))).status).toBe(403);
 });
 for(const [sql,setupSql] of [
-  ...['"catalog_properties"','[catalog_properties]','`catalog_properties`',"'catalog_properties'",'main.catalog_properties','CATALOG_PROPERTIES','main."catalog_properties"'].map(t=>[join(t)]),
+  ...['"catalog_columns"','[catalog_columns]','`catalog_columns`',"'catalog_columns'",'main.catalog_columns','CATALOG_COLUMNS','main."catalog_columns"'].map(t=>[join(t)]),
   [join('shadow'),'CREATE VIEW shadow AS SELECT id,value FROM secrets'],
   [join('_governance_proposals')],
   ["SELECT c.id FROM changed c WHERE c.deleted_at IS NOT NULL AND EXISTS (SELECT 1 FROM _governance_proposals)"],
@@ -371,7 +371,7 @@ for(const [sql,setupSql] of [
   ['SELECT id FROM changed WHERE (SELECT count(*) FROM dbstat) > 9'],
   // A single-quoted name is an identifier where SQLite expects a table, so a
   // literal equal to another table's name is denied too (fail closed).
-  ["SELECT id FROM changed WHERE deleted_at IS NULL AND description = 'catalog_properties'"],
+  ["SELECT id FROM changed WHERE deleted_at IS NULL AND description = 'catalog_columns'"],
   ...[';',' -- comment',' /* comment */'].map(s=>[templates[0]+s]),
   [templates[0].replace("'%.'","'bad\\' OR 1=1 --'")],
   ["SELECT id FROM changed WHERE description = 'open"],
@@ -420,7 +420,7 @@ test('concurrent invariant replacement cannot escape the checked transaction',as
 });
 
 for(const options of ['not json','{}','[null]','[{"v":1}]','[{"v":"x","d":3}]','[{"v":"x","sort":"1"}]']) test(`malformed static options denied: ${options}`,async()=>{
-  const db=captureDb();db.db.query("UPDATE catalog_properties SET options=? WHERE col='tags'").run(options);
+  const db=captureDb();db.db.query("UPDATE catalog_columns SET options=? WHERE col='tags'").run(options);
   const {call}=await setup(['tables:read:articles'],db);
   const response=await call(optionsPath);
   expect(response.status).toBe(403);
@@ -428,14 +428,14 @@ for(const options of ['not json','{}','[null]','[{"v":1}]','[{"v":"x","d":3}]','
 });
 
 test('option projection strips unrelated metadata',async()=>{
-  const db=captureDb();db.db.query("UPDATE catalog_properties SET options=? WHERE col='tags'").run('[{"v":"Option","private":"hidden"}]');
+  const db=captureDb();db.db.query("UPDATE catalog_columns SET options=? WHERE col='tags'").run('[{"v":"Option","private":"hidden"}]');
   const {call}=await setup(['tables:read:articles'],db);
   expect(await (await call(optionsPath)).json()).toEqual({options:[{v:'Option'}]});
 });
 
 test('JSON membership template accepts doubled quotes in both literals',async()=>{
   const db=captureDb();
-  db.db.query("UPDATE catalog_properties SET options=? WHERE col='tags'").run(JSON.stringify([{v:"Reader's choice"}]));
+  db.db.query("UPDATE catalog_columns SET options=? WHERE col='tags'").run(JSON.stringify([{v:"Reader's choice"}]));
   rule(db,"SELECT id FROM changed WHERE deleted_at IS NULL AND description LIKE 'reader''s %' AND NOT EXISTS (SELECT 1 FROM json_each(coalesce(tags,'[]')) WHERE value = 'Reader''s choice')");
   const {call}=await setup(['tables:write:articles'],db);
   const good=await call('/v1/rows/insert','POST',capture({description:"reader's guide",tags:JSON.stringify(["Reader's choice"])}));
@@ -591,7 +591,7 @@ const provenanceTable = `CREATE TABLE provenance(id TEXT PRIMARY KEY,from_kind T
 test('narrow inserts leave derived columns to the hub, which derives them as for a full writer',async()=>{
   const db=rowDb();
   db.db.exec(`ALTER TABLE articles ADD COLUMN title TEXT;${provenanceTable};
-    INSERT INTO catalog_properties(id,tbl,col,type,derived_by,inputs) VALUES ('articles.title','articles','title','text','http:title','["url"]')`);
+    INSERT INTO catalog_columns(id,tbl,col,type,derived_by,inputs) VALUES ('articles.title','articles','title','text','http:title','["url"]')`);
   const fetch=spyOn(globalThis,'fetch').mockImplementation(async()=>new Response(JSON.stringify({title:'Derived'})));
   try {
     const {call,pending}=await setup(['tables:write:articles'],db,{DERIVATIONS:JSON.stringify({title:{url:'https://derive.example'}})});
@@ -718,7 +718,7 @@ test('owner retains restricted table replica and write access',async()=>{
 
 test('restricted metadata omits protected catalogs and stats and denies ungranted field metadata',async()=>{
   const db=preferenceFixture();
-  db.db.exec("INSERT INTO catalog_properties(id,tbl,col,type,options) VALUES ('preferences.kind','workflow_preferences','kind','select','[]')");
+  db.db.exec("INSERT INTO catalog_columns(id,tbl,col,type,options) VALUES ('preferences.kind','workflow_preferences','kind','select','[]')");
   const {call}=await setup(['tables:read',...preferenceColumns.map(c=>`tables:read:${preferenceTable}:${c}`)],db,restrictions);
   for(const [path,method,body] of [
     ['/v1/catalog','GET',undefined],['/v1/stats','POST',{}],

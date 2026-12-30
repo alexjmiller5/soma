@@ -48,7 +48,7 @@ test('ordinary schema replay remains available, but data writes disguised as DDL
 });
 test('catalog SQL cannot be used as an indirect private-state reader',async()=>{
   const {call}=await fixture();
-  const r=await call('/v1/rows/push',{table:'catalog_properties',columns:['id','options_sql','updated_at'],rows:[{id:'x',options_sql:'SELECT result FROM _governance_receipts',updated_at:'2025-01-01T00:00:00.000Z'}]});
+  const r=await call('/v1/rows/push',{table:'catalog_columns',columns:['id','options_sql','updated_at'],rows:[{id:'x',options_sql:'SELECT result FROM _governance_receipts',updated_at:'2025-01-01T00:00:00.000Z'}]});
   expect(r.status).toBe(403);
 });
 test('a purge marker cannot target private proposal or receipt state',async()=>{
@@ -58,8 +58,8 @@ test('a purge marker cannot target private proposal or receipt state',async()=>{
 });
 test('catalog SQL assembled by an ordinary trigger is rejected at its eventual execution boundary',async()=>{
   const {env}=await fixture();
-  env.DB.db.exec(`CREATE TABLE catalog_properties(id TEXT,tbl TEXT,col TEXT,type TEXT,sort INTEGER,deleted_at TEXT,options_sql TEXT);
-    INSERT INTO catalog_properties VALUES ('p','items','label','select',0,NULL,'SELECT result FROM '||char(95)||'governance_receipts');`);
+  env.DB.db.exec(`CREATE TABLE catalog_columns(id TEXT,tbl TEXT,col TEXT,type TEXT,sort INTEGER,deleted_at TEXT,options_sql TEXT);
+    INSERT INTO catalog_columns VALUES ('p','items','label','select',0,NULL,'SELECT result FROM '||char(95)||'governance_receipts');`);
   const {validatePush}=await import('../src/validate.js');
   await expect(validatePush(env.DB,'items',[{id:'r',label:'anything'}])).rejects.toThrow('insufficient scope');
 });
@@ -71,7 +71,7 @@ test('a familiar private table name is not proof of the service-owned schema',as
 });
 test('reserved names stored in catalog SQL deny generic row access',async()=>{
   for(const [ddl,row] of [
-    ['CREATE TABLE catalog_properties(id TEXT PRIMARY KEY,options_sql TEXT,updated_at TEXT)',"INSERT INTO catalog_properties VALUES ('p','SELECT result FROM _governance_receipts','2025')"],
+    ['CREATE TABLE catalog_columns(id TEXT PRIMARY KEY,options_sql TEXT,updated_at TEXT)',"INSERT INTO catalog_columns VALUES ('p','SELECT result FROM _governance_receipts','2025')"],
     ['CREATE TABLE catalog_rules(id TEXT PRIMARY KEY,sql TEXT,updated_at TEXT)',"INSERT INTO catalog_rules VALUES ('r','SELECT 1 FROM _governance_receipts','2025')"],
   ]){
     const {env,call}=await fixture();

@@ -6,13 +6,13 @@ import { D1Shim } from './d1shim.js';
 // of its own write-granted table, and nothing else.
 const revision='2026-10-09T00:00:00.000Z';
 const options={
-  from:"SELECT DISTINCT derived_by FROM catalog_properties WHERE derived_by IS NOT NULL AND deleted_at IS NULL",
+  from:"SELECT DISTINCT derived_by FROM catalog_columns WHERE derived_by IS NOT NULL AND deleted_at IS NULL",
   to:"SELECT name FROM sqlite_master WHERE type = 'table' AND substr(name, 1, 1) != '_' AND name NOT LIKE 'catalog!_%' ESCAPE '!' AND name NOT LIKE 'sqlite%' AND name != 'provenance'",
 };
 function edgeDb() {
   const db=new D1Shim();db.db.exec(`
     CREATE TABLE catalog_tables(id TEXT PRIMARY KEY,kind TEXT,deleted_at TEXT);
-    CREATE TABLE catalog_properties(id TEXT PRIMARY KEY,tbl TEXT,col TEXT,type TEXT,sort INTEGER,required INTEGER,options TEXT,options_sql TEXT,ref_table TEXT,default_value TEXT,derived_by TEXT,inputs TEXT,deleted_at TEXT);
+    CREATE TABLE catalog_columns(id TEXT PRIMARY KEY,tbl TEXT,col TEXT,type TEXT,sort INTEGER,required INTEGER,options TEXT,options_sql TEXT,ref_table TEXT,default_value TEXT,derived_by TEXT,inputs TEXT,deleted_at TEXT);
     CREATE TABLE catalog_rules(id TEXT PRIMARY KEY,tbl TEXT,kind TEXT,enforce INTEGER,scope TEXT,sql TEXT,deleted_at TEXT);
     CREATE TABLE provenance(id TEXT PRIMARY KEY,to_kind TEXT,to_ref TEXT,field TEXT,from_kind TEXT,inputs_hash TEXT,value_hash TEXT,from_ref TEXT,produced_at TEXT,
       created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),deleted_at TEXT,hub_at TEXT,rel TEXT,detail TEXT,asserted_by TEXT);
@@ -21,7 +21,7 @@ function edgeDb() {
     INSERT INTO records VALUES ('r1','Live','${revision}',NULL,NULL),('r2','Gone','${revision}','${revision}',NULL);
     INSERT INTO secrets VALUES ('s1','denied-value','${revision}',NULL,NULL);
     INSERT INTO catalog_tables VALUES ('provenance','table',NULL),('records','table',NULL),('secrets','table',NULL);
-    INSERT INTO catalog_properties(id,tbl,col,type,required,options) VALUES
+    INSERT INTO catalog_columns(id,tbl,col,type,required,options) VALUES
       ('records.title','records','title','text',NULL,NULL),('secrets.value','secrets','value','text',NULL,NULL),
       ('provenance.from_kind','provenance','from_kind','select',1,'[{"v":"takeout"}]'),
       ('provenance.to_kind','provenance','to_kind','select',1,'[]'),
@@ -30,8 +30,8 @@ function edgeDb() {
       ('provenance.field','provenance','field','text',NULL,NULL),('provenance.detail','provenance','detail','json',NULL,NULL),
       ('provenance.asserted_by','provenance','asserted_by','text',1,NULL),('provenance.inputs_hash','provenance','inputs_hash','text',NULL,NULL);
   `);
-  db.db.query("UPDATE catalog_properties SET options_sql=? WHERE id='provenance.from_kind'").run(options.from);
-  db.db.query("UPDATE catalog_properties SET options_sql=? WHERE id='provenance.to_kind'").run(options.to);
+  db.db.query("UPDATE catalog_columns SET options_sql=? WHERE id='provenance.from_kind'").run(options.from);
+  db.db.query("UPDATE catalog_columns SET options_sql=? WHERE id='provenance.to_kind'").run(options.to);
   db.db.query('INSERT INTO catalog_rules VALUES (?,?,?,?,?,?,NULL)').run('guard','provenance','invariant',1,'table',
     "SELECT p.id FROM records p WHERE p.deleted_at IS NULL AND p.title='Kept' AND NOT EXISTS (SELECT 1 FROM provenance v WHERE v.deleted_at IS NULL AND v.to_kind='records' AND v.to_ref=p.id AND v.rel='evidence_of')");
   return db;
@@ -132,7 +132,7 @@ test('a provenance rule reading other edges is never confined to the edge writer
 
 test('current CLI origin catalog permits narrow evidence creation without a provenance read grant',async()=>{
  const db=edgeDb();
- db.db.query("UPDATE catalog_properties SET options_sql=? WHERE id='provenance.to_kind'").run(options.to.replace("name != 'provenance'","name NOT IN ('provenance', 'history')"));
+ db.db.query("UPDATE catalog_columns SET options_sql=? WHERE id='provenance.to_kind'").run(options.to.replace("name != 'provenance'","name NOT IN ('provenance', 'history')"));
  const call=await setup(grants,db),e=edge();
  const response=await call('/v1/rows/insert',body(e));
  expect(response.status).toBe(200);

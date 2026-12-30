@@ -8,11 +8,11 @@ async function fresh(){
   db.db.exec(`CREATE TABLE items(id TEXT PRIMARY KEY,name TEXT,updated_at TEXT,deleted_at TEXT,hub_at TEXT,"added_by" TEXT);
     CREATE TABLE plain(id TEXT PRIMARY KEY,name TEXT,updated_at TEXT,deleted_at TEXT,hub_at TEXT);
     CREATE TABLE catalog_tables(id TEXT PRIMARY KEY,kind TEXT,deleted_at TEXT);
-    CREATE TABLE catalog_properties(id TEXT PRIMARY KEY,tbl TEXT,col TEXT,type TEXT,required INTEGER,sort INTEGER,options TEXT,options_sql TEXT,ref_table TEXT,default_value TEXT,derived_by TEXT,inputs TEXT,deleted_at TEXT);
+    CREATE TABLE catalog_columns(id TEXT PRIMARY KEY,tbl TEXT,col TEXT,type TEXT,required INTEGER,sort INTEGER,options TEXT,options_sql TEXT,ref_table TEXT,default_value TEXT,derived_by TEXT,inputs TEXT,deleted_at TEXT);
     CREATE TABLE catalog_rules(id TEXT PRIMARY KEY,tbl TEXT,col TEXT,kind TEXT,enforce INTEGER,scope TEXT,sql TEXT,text TEXT,deleted_at TEXT);
     CREATE TABLE history(id TEXT PRIMARY KEY,tbl TEXT,row_id TEXT,col TEXT,old TEXT,new TEXT,origin TEXT,created_at TEXT,updated_at TEXT,deleted_at TEXT,hub_at TEXT);
     INSERT INTO catalog_tables VALUES ('items','table',NULL),('plain','table',NULL);
-    INSERT INTO catalog_properties(id,tbl,col,type) VALUES ('name','items','name','text'),('plain','plain','name','text');`);
+    INSERT INTO catalog_columns(id,tbl,col,type) VALUES ('name','items','name','text'),('plain','plain','name','text');`);
   const env={DB:db,AUTH_DB:new D1Shim(),HUB_TOKEN:'operator-fixture'};
   const call=async(path,body,token='operator-fixture')=>{
     const reply=await worker.fetch(new Request('https://hub.test'+path,{method:'POST',headers:{Authorization:'Bearer '+token},body:JSON.stringify(body)}),env,{waitUntil(){}});
@@ -47,7 +47,7 @@ test('an edit never changes who added a row, whatever an older replica echoes',a
 test('a table without the column, or with a cataloged one of its own, is untouched',async()=>{
   const {send,added,db}=await fresh();
   expect((await send('push',[{id:'p',name:'P',updated_at:T0}],'plain')).body).toMatchObject({upserted:1,rejected:[]});
-  db.db.exec("INSERT INTO catalog_properties(id,tbl,col,type) VALUES ('own','items','added_by','text')");
+  db.db.exec("INSERT INTO catalog_columns(id,tbl,col,type) VALUES ('own','items','added_by','text')");
   await send('push',[{id:'a',name:'A',updated_at:T0}]);
   expect(added()).toEqual({a:null});
   await send('push',[{id:'a',added_by:'me',updated_at:T1}]);

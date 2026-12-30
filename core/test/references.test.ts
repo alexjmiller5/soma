@@ -14,7 +14,7 @@ async function local() {
   await db.run(
     "CREATE TABLE catalog_tables (id TEXT PRIMARY KEY,display TEXT,deleted_at TEXT)",
   );
-  await db.run("ALTER TABLE catalog_properties ADD COLUMN label TEXT");
+  await db.run("ALTER TABLE catalog_columns ADD COLUMN label TEXT");
   await db.run(
     "CREATE TABLE targets (id TEXT PRIMARY KEY COLLATE NOCASE,title TEXT,created_at TEXT,updated_at TEXT,deleted_at TEXT,hub_at TEXT)",
   );
@@ -25,7 +25,7 @@ async function local() {
     "INSERT INTO catalog_tables(id,display) VALUES ('targets','title'),('entries','title'),('items','name')",
   );
   await db.run(
-    "INSERT INTO catalog_properties(id,tbl,col,type,ref_table,label) VALUES ('entries.owner','entries','owner','ref','targets','Owner'),('entries.related','entries','related','multi_ref','targets',NULL),('entries.title','entries','title','text','targets','Title')",
+    "INSERT INTO catalog_columns(id,tbl,col,type,ref_table,label) VALUES ('entries.owner','entries','owner','ref','targets','Owner'),('entries.related','entries','related','multi_ref','targets',NULL),('entries.title','entries','title','text','targets','Title')",
   );
   await db.run(
     "INSERT INTO targets(id,title,updated_at) VALUES ('Target','Target record',?)",
@@ -63,11 +63,11 @@ const args = {
 const ids = (page: any) => page.rows.map((row: any) => row.record.id);
 test('related views filter before pagination, preserve sorting and full rows without hiding links by the table default',async()=>{
  const db=await local();
- for(const ddl of ['ALTER TABLE catalog_tables ADD COLUMN kind TEXT','ALTER TABLE catalog_properties ADD COLUMN source TEXT','ALTER TABLE catalog_properties ADD COLUMN source_ref TEXT'])await db.run(ddl);
+ for(const ddl of ['ALTER TABLE catalog_tables ADD COLUMN kind TEXT','ALTER TABLE catalog_columns ADD COLUMN source TEXT','ALTER TABLE catalog_columns ADD COLUMN source_ref TEXT'])await db.run(ddl);
  for(const storage of [views,relatedDefaults]){
   for(const ddl of storage.ddl)await db.run(ddl);
   await db.run('INSERT INTO catalog_tables(id,kind,display) VALUES (?,?,?)',[storage.table.id,storage.table.kind,storage.table.display]);
-  for(const p of storage.properties){const keys=Object.keys(p);await db.run(`INSERT INTO catalog_properties(${keys.join(',')}) VALUES (${keys.map(()=>'?')})`,Object.values(p));}
+  for(const p of storage.properties){const keys=Object.keys(p);await db.run(`INSERT INTO catalog_columns(${keys.join(',')}) VALUES (${keys.map(()=>'?')})`,Object.values(p));}
  }
  await db.run("UPDATE entries SET title='Excluded' WHERE id='d'");
  await db.run("INSERT INTO entries(id,title,owner,updated_at) VALUES ('e','History','TARGET',?)",[T0]);
@@ -80,7 +80,7 @@ test('related views filter before pagination, preserve sorting and full rows wit
  expect(ids(second)).toEqual(['a']);expect(second.nextOffset).toBeNull();
  expect(ids(await call(db,'referencedBy',{...args,column:'related'}))).toEqual(['a']);
  await db.run('ALTER TABLE entries ADD COLUMN starts TEXT');
- await db.run("INSERT INTO catalog_properties(id,tbl,col,type) VALUES ('entries.starts','entries','starts','date_or_datetime')");
+ await db.run("INSERT INTO catalog_columns(id,tbl,col,type) VALUES ('entries.starts','entries','starts','date_or_datetime')");
  await db.run("UPDATE entries SET starts=CASE id WHEN 'a' THEN '2026-03-08T06:59:00Z' ELSE '2026-03-07' END");
  await core.saveView(db,{id:view.id,table:'entries',name:view.name,expectedUpdatedAt:view.updated_at!,definition:{version:2,timeZone:'America/New_York',dayStartMinutes:180,filters:[{column:'title',op:'ne',value:'Excluded'},{column:'starts',op:'eq',relative:'today'}],sort:[{column:'title',direction:'desc'}]}});
  await expect(call(db,'referencedBy',args)).rejects.toThrow(/calendar/i);
@@ -203,7 +203,7 @@ test("invalid persisted coverage status does not claim complete results", async 
 test("deleted catalog definitions and absent source tables leave the active group list", async () => {
   const db = await local();
   await db.run(
-    "UPDATE catalog_properties SET deleted_at=? WHERE col='related'",
+    "UPDATE catalog_columns SET deleted_at=? WHERE col='related'",
     [T0],
   );
   expect(await call(db, "referenceSources", { table: "targets" })).toEqual([
@@ -219,7 +219,7 @@ test("deleted catalog definitions and absent source tables leave the active grou
 });
 test("a deprecated live field remains a stored relationship until its catalog entry is deleted", async () => {
   const db = await local();
-  await db.run("UPDATE catalog_properties SET deprecated=1 WHERE col='owner'");
+  await db.run("UPDATE catalog_columns SET deprecated=1 WHERE col='owner'");
   expect(ids(await call(db, "referencedBy", args))).toEqual(["a", "d"]);
 });
 test("the requested column must be a current relation to this target table", async () => {
@@ -234,7 +234,7 @@ test("the requested column must be a current relation to this target table", asy
       "Reference source is not in the catalog",
     );
   await db.run(
-    "UPDATE catalog_properties SET ref_table='items' WHERE col='owner'",
+    "UPDATE catalog_columns SET ref_table='items' WHERE col='owner'",
   );
   await expect(call(db, "referencedBy", args)).rejects.toThrow(
     "Reference source is not in the catalog",

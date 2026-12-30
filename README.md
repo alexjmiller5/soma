@@ -407,7 +407,7 @@ it is a complete backup. Never put the data dir inside a file-sync folder
   The table, timestamp trigger, catalog definitions and schema log commit
   together; a rejected definition leaves none of them behind.
 - **Catalog policy is data.** Enforced table invariants on
-  `catalog_properties` apply to `soma column set`, raw metadata writes and
+  `catalog_columns` apply to `soma column set`, raw metadata writes and
   hub pushes. A rule using `changed` can require descriptions on new or edited
   definitions while leaving ordinary data edits available for older tables.
   `soma check` evaluates `changed` against the full table to report existing

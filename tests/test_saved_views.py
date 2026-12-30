@@ -119,9 +119,9 @@ def test_v2_definition_preserves_grouping_and_timezone_across_python_rename(db):
 @pytest.mark.parametrize(
     "collision",
     [
-        "UPDATE catalog_properties SET source_ref=NULL WHERE id='views.definition'",
-        "UPDATE catalog_properties SET type='text' WHERE id='views.definition'",
-        "UPDATE catalog_properties SET ref_table='items' WHERE id='views.tbl'",
+        "UPDATE catalog_columns SET source_ref=NULL WHERE id='views.definition'",
+        "UPDATE catalog_columns SET type='text' WHERE id='views.definition'",
+        "UPDATE catalog_columns SET ref_table='items' WHERE id='views.tbl'",
         "UPDATE catalog_tables SET kind='system' WHERE id='views'",
         "DROP TRIGGER views_updated_at",
         "ALTER TABLE views ADD COLUMN owner_id TEXT",

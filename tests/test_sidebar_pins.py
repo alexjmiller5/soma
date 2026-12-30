@@ -101,7 +101,7 @@ def test_destination_pin_collision_rolls_back_entire_rename(db):
     "collision",
     [
         "DROP TRIGGER sidebar_pins_updated_at",
-        "UPDATE catalog_properties SET source_ref=NULL WHERE id='sidebar_pins.tbl'",
+        "UPDATE catalog_columns SET source_ref=NULL WHERE id='sidebar_pins.tbl'",
         "ALTER TABLE sidebar_pins ADD COLUMN foreign_data TEXT",
     ],
 )

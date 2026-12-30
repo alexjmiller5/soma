@@ -21,8 +21,8 @@ function fixture(rule = rules[0]) {
   const ddl = schema[0].replaceAll('items', 'limits');
   remote.db.exec(ddl);
   remote.db.query('INSERT INTO _schema_log(applied_at,ddl) VALUES (?,?)').run(T0, ddl);
-  remote.db.query('INSERT INTO catalog_properties(id,tbl,col,type,updated_at,hub_at) VALUES (?,?,?,?,?,?)').run('items.name','items','name','text',T0,T1);
-  remote.db.query('INSERT INTO catalog_properties(id,tbl,col,type,updated_at,hub_at) VALUES (?,?,?,?,?,?)').run('items.qty','items','qty','int',T0,T1);
+  remote.db.query('INSERT INTO catalog_columns(id,tbl,col,type,updated_at,hub_at) VALUES (?,?,?,?,?,?)').run('items.name','items','name','text',T0,T1);
+  remote.db.query('INSERT INTO catalog_columns(id,tbl,col,type,updated_at,hub_at) VALUES (?,?,?,?,?,?)').run('items.qty','items','qty','int',T0,T1);
   remote.db.query('INSERT INTO catalog_rules(id,tbl,kind,enforce,sql,text,updated_at,hub_at) VALUES (?,?,?,?,?,?,?,?)').run(rule.id,'items','invariant',1,rule.sql,rule.text,T0,T1);
   for (const [id, qty] of [['edited',2], ['untouched',7]] as const) remote.db.query('INSERT INTO items(id,name,qty,created_at,updated_at,hub_at) VALUES (?,?,?,?,?,?)').run(id,'Initial',qty,T0,T0,T1);
   remote.db.query('INSERT INTO limits(id,qty,updated_at,hub_at) VALUES (?,?,?,?)').run('cap',5,T0,T1);
@@ -77,7 +77,7 @@ test.each(rules)('single-row invariant $id agrees through origin, real Worker an
 test('unbound external data and old cursors never certify full coverage', async () => {
   const { db, remote, hub, requests } = fixture();
   for (const row of remote.db.query('SELECT ddl FROM _schema_log ORDER BY id').all() as {ddl:string}[]) await db.run(row.ddl);
-  await db.run("INSERT INTO catalog_properties(id,tbl,col,type) VALUES ('items.name','items','name','text')");
+  await db.run("INSERT INTO catalog_columns(id,tbl,col,type) VALUES ('items.name','items','name','text')");
   await db.run("INSERT INTO catalog_rules(id,tbl,kind,enforce,sql) VALUES ('r','items','invariant',1,'SELECT id FROM changed WHERE 0')");
   await blocked(db, 'coverage', { name: 'New' });
   await db.run("INSERT OR REPLACE INTO _core_state VALUES ('hub',?)", [hub.endpoint]);
@@ -171,7 +171,7 @@ test.each(['bootstrap', 'catalog'])('failed %s metadata never authorizes writes 
     await core.sync(db, hub);
     expect((await core.writeability(db, { table: 'items' })).writable).toBe(true);
     const stamp = new Date().toISOString();
-    remote.db.query("UPDATE catalog_properties SET required=1,updated_at=?,hub_at=? WHERE col='qty'").run(stamp,stamp);
+    remote.db.query("UPDATE catalog_columns SET required=1,updated_at=?,hub_at=? WHERE col='qty'").run(stamp,stamp);
     remote.db.query('INSERT INTO items(id,name,updated_at,hub_at) VALUES (?,?,?,?)').run('remote', 'Remote', stamp, stamp);
   }
   await expect(core.sync(db, { ...hub, async post(route, body) {
@@ -249,7 +249,7 @@ test.each(['NO ACTION', 'RESTRICT'])('unenforced DDL foreign keys with %s cannot
   for (const ddl of schema) await db.run(ddl);
   await db.run('PRAGMA foreign_keys=OFF');
   await db.run(`CREATE TABLE children(id TEXT PRIMARY KEY,name TEXT REFERENCES items(id) ON UPDATE ${action},created_at TEXT,updated_at TEXT,deleted_at TEXT)`);
-  await db.run("INSERT INTO catalog_properties(id,tbl,col,type) VALUES ('children.name','children','name','text')");
+  await db.run("INSERT INTO catalog_columns(id,tbl,col,type) VALUES ('children.name','children','name','text')");
   await expect(core.writeRow(db, 'children', { name: 'missing-parent' })).rejects.toBeInstanceOf(core.ValidationError);
   expect((await core.writeability(db, { table: 'children' })).reason?.rule).toBe('foreign_key');
   expect(await db.all('SELECT * FROM children')).toEqual([]);
@@ -258,7 +258,7 @@ test.each(['NO ACTION', 'RESTRICT'])('unenforced DDL foreign keys with %s cannot
 test('schema-level REPLACE cannot silently remove another row', async () => {
   const db = new TestSql(); databases.push(db.db);
   for (const ddl of schema) await db.run(ddl.replace('name TEXT, qty', 'name TEXT UNIQUE ON CONFLICT REPLACE, qty'));
-  await db.run("INSERT INTO catalog_properties(id,tbl,col,type) VALUES ('items.name','items','name','text')");
+  await db.run("INSERT INTO catalog_columns(id,tbl,col,type) VALUES ('items.name','items','name','text')");
   await core.writeRow(db, 'items', { name: 'same' }, { id: () => 'first' });
   await expect(core.writeRow(db, 'items', { name: 'same' }, { id: () => 'second' })).rejects.toBeInstanceOf(core.ValidationError);
   expect((await db.all('SELECT id FROM items')).map(r => r.id)).toEqual(['first']);

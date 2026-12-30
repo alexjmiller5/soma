@@ -46,7 +46,7 @@ export async function catalogProjection(request,tenant,restricted=new Map()) {
   try {
     const db=queryBudget(tenant.db,100),view=checkedReads(db),schema=await scopedTable(view,body.table);
     if(body.columns.some(c=>!schema.some(s=>s.name===c))) throw new ScopeDenied();
-    const {results:props}=await view.prepare('SELECT * FROM catalog_properties WHERE tbl=? AND col IN (SELECT value FROM json_each(?)) AND deleted_at IS NULL ORDER BY id')
+    const {results:props}=await view.prepare('SELECT * FROM catalog_columns WHERE tbl=? AND col IN (SELECT value FROM json_each(?)) AND deleted_at IS NULL ORDER BY id')
       .bind(body.table,JSON.stringify(body.columns)).all();
     const properties=body.columns.map(column=>{
       const matches=props.filter(p=>p.col===column);

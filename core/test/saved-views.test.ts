@@ -12,18 +12,18 @@ afterEach(() => { for (const db of databases.splice(0)) db.close(); });
 async function local(provision = true) {
   const db = new TestSql(); databases.push(db.db);
   for (const ddl of schema) await db.run(ddl);
-  await db.run('ALTER TABLE catalog_properties ADD COLUMN source TEXT');
-  await db.run('ALTER TABLE catalog_properties ADD COLUMN source_ref TEXT');
+  await db.run('ALTER TABLE catalog_columns ADD COLUMN source TEXT');
+  await db.run('ALTER TABLE catalog_columns ADD COLUMN source_ref TEXT');
   await db.run('CREATE TABLE catalog_tables(id TEXT PRIMARY KEY,kind TEXT,display TEXT,deleted_at TEXT)');
   await db.run("INSERT INTO catalog_tables(id,kind,display) VALUES ('items','table','name')");
-  await db.run("INSERT INTO catalog_properties(id,tbl,col,type) VALUES ('items.name','items','name','text'),('items.qty','items','qty','int')");
+  await db.run("INSERT INTO catalog_columns(id,tbl,col,type) VALUES ('items.name','items','name','text'),('items.qty','items','qty','int')");
   if (provision) {
     for (const ddl of fixture.ddl) await db.run(ddl);
     const table = fixture.table;
     await db.run('INSERT INTO catalog_tables(id,kind,display) VALUES (?,?,?)', [table.id, table.kind, table.display]);
     for (const p of fixture.properties) {
       const keys = Object.keys(p);
-      await db.run(`INSERT INTO catalog_properties(${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')})`, Object.values(p) as core.Value[]);
+      await db.run(`INSERT INTO catalog_columns(${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')})`, Object.values(p) as core.Value[]);
     }
   }
   return db;
@@ -45,7 +45,7 @@ async function insert(db: TestSql, id: string, value: unknown, name = id) {
 test('version 2 grouped and relative definitions round-trip without persisting a calendar',async()=>{
   const db=await local();
   await db.run('ALTER TABLE items ADD COLUMN due TEXT');
-  await db.run("INSERT INTO catalog_properties(id,tbl,col,type) VALUES ('items.due','items','due','date')");
+  await db.run("INSERT INTO catalog_columns(id,tbl,col,type) VALUES ('items.due','items','due','date')");
   const definition:core.SavedViewDefinition={version:2,timeZone:'America/New_York',groups:[{match:'any',filters:[{column:'qty',op:'gte',value:3},{column:'qty',op:'empty'}]}],filters:[{column:'due',op:'lte',relative:'today'}]};
   const saved=await save(db,{table:'items',name:'Daily',definition});
   expect(saved.unavailable).toBeNull();expect(saved.definition).toEqual(definition);
@@ -62,7 +62,7 @@ test('version 2 grouped and relative definitions round-trip without persisting a
 test('a relative view without a timezone saves and reopens to follow the reading device',async()=>{
   const db=await local();
   await db.run('ALTER TABLE items ADD COLUMN due TEXT');
-  await db.run("INSERT INTO catalog_properties(id,tbl,col,type) VALUES ('items.due','items','due','date')");
+  await db.run("INSERT INTO catalog_columns(id,tbl,col,type) VALUES ('items.due','items','due','date')");
   const definition:core.SavedViewDefinition={version:2,dayStartMinutes:180,filters:[{column:'due',op:'lte',relative:'today'}]};
   const saved=await save(db,{table:'items',name:'Device day',definition});
   expect(saved.unavailable).toBeNull();expect(saved.definition).toEqual(definition);
@@ -149,7 +149,7 @@ test.each(['canonical', 'ddl', 'metadata'])('a standalone browser bundle recogni
     await db.run('INSERT INTO catalog_tables(id,kind,display) VALUES (?,?,?)', [table.id, table.kind, table.display]);
     for (const p of bundled.manifest.properties) {
       const keys = Object.keys(p);
-      await db.run(`INSERT INTO catalog_properties(${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')})`, Object.values(p) as core.Value[]);
+      await db.run(`INSERT INTO catalog_columns(${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')})`, Object.values(p) as core.Value[]);
     }
     await insert(db, 'shared', { version: 1 });
     const result = await bundled.listViews(db, { table: 'items' });
@@ -160,7 +160,7 @@ test.each(['canonical', 'ddl', 'metadata'])('a standalone browser bundle recogni
 
 test('property ordering is presentation metadata, not a storage identity requirement', async () => {
   const db = await local();
-  await db.run("UPDATE catalog_properties SET sort=100-sort WHERE tbl='views'");
+  await db.run("UPDATE catalog_columns SET sort=100-sort WHERE tbl='views'");
   const saved = await save(db, { table: 'items', name: 'Example', definition });
   expect((await list(db)).views.map(v => v.id)).toEqual([saved.id]);
 });
@@ -233,15 +233,15 @@ test('delete permits unknown definitions where core permits it and retains revis
 });
 
 test.each([
-  "UPDATE catalog_properties SET source_ref=NULL WHERE id='views.definition'",
-  "UPDATE catalog_properties SET source='foreign' WHERE id='views.definition'",
-  "UPDATE catalog_properties SET type='text' WHERE id='views.definition'",
-  "UPDATE catalog_properties SET ref_table='items' WHERE id='views.tbl'",
-  "UPDATE catalog_properties SET required=0 WHERE id='views.name'",
-  "UPDATE catalog_properties SET col='other' WHERE id='views.name'",
-  "UPDATE catalog_properties SET id='foreign.name' WHERE id='views.name'",
-  "INSERT INTO catalog_properties(id,tbl,col,type) VALUES ('views.extra','views','extra','text')",
-  "UPDATE catalog_properties SET deleted_at='2025-01-01T00:00:00.000Z' WHERE id='views.name'",
+  "UPDATE catalog_columns SET source_ref=NULL WHERE id='views.definition'",
+  "UPDATE catalog_columns SET source='foreign' WHERE id='views.definition'",
+  "UPDATE catalog_columns SET type='text' WHERE id='views.definition'",
+  "UPDATE catalog_columns SET ref_table='items' WHERE id='views.tbl'",
+  "UPDATE catalog_columns SET required=0 WHERE id='views.name'",
+  "UPDATE catalog_columns SET col='other' WHERE id='views.name'",
+  "UPDATE catalog_columns SET id='foreign.name' WHERE id='views.name'",
+  "INSERT INTO catalog_columns(id,tbl,col,type) VALUES ('views.extra','views','extra','text')",
+  "UPDATE catalog_columns SET deleted_at='2025-01-01T00:00:00.000Z' WHERE id='views.name'",
   "UPDATE catalog_tables SET kind='system' WHERE id='views'",
   "UPDATE catalog_tables SET display='tbl' WHERE id='views'",
   "DROP TRIGGER views_updated_at",
@@ -383,8 +383,8 @@ test('every malformed definition stays per-view unavailable while driver failure
 test.each([1, 2])('version %s shared views round-trip through the real hub with history, own receipts and no provisioning DDL', async version => {
   const { db, remote, hub, requests } = setup(); databases.push(db.db, remote.db);
   const ddl = [
-    'ALTER TABLE catalog_properties ADD COLUMN source TEXT',
-    'ALTER TABLE catalog_properties ADD COLUMN source_ref TEXT',
+    'ALTER TABLE catalog_columns ADD COLUMN source TEXT',
+    'ALTER TABLE catalog_columns ADD COLUMN source_ref TEXT',
     'CREATE TABLE catalog_tables (id TEXT PRIMARY KEY,kind TEXT,display TEXT,created_at TEXT,updated_at TEXT,deleted_at TEXT,hub_at TEXT)',
     ...fixture.ddl,
   ];
@@ -396,7 +396,7 @@ test.each([1, 2])('version %s shared views round-trip through the real hub with 
   for (const p of [...fixture.properties, { id: 'items.name', tbl: 'items', col: 'name', type: 'text' }]) {
     const row = { ...p, updated_at: T0, hub_at: T1 };
     const keys = Object.keys(row);
-    remote.db.query(`INSERT INTO catalog_properties(${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')})`).run(...Object.values(row));
+    remote.db.query(`INSERT INTO catalog_columns(${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')})`).run(...Object.values(row));
   }
   await core.sync(db, hub);
   const handlers = core.createCoreHandlers(db, () => { throw new Error('unused'); }, 'fixture');
@@ -423,7 +423,7 @@ test('presentation settings round-trip independently of SQL projections', async 
   const db = await local();
   for (const [col,type] of [['start','date_or_datetime'],['end','date'],['cover','url'],['status','select']]) {
     await db.run(`ALTER TABLE items ADD COLUMN ${col} TEXT`);
-    await db.run('INSERT INTO catalog_properties(id,tbl,col,type) VALUES (?,?,?,?)',[`items.${col}`,'items',col,type]);
+    await db.run('INSERT INTO catalog_columns(id,tbl,col,type) VALUES (?,?,?,?)',[`items.${col}`,'items',col,type]);
   }
   for (const presentation of [
     {kind:'table'},
@@ -453,7 +453,7 @@ test('presentation validates catalog types, version and exact allowed keys witho
   const db = await local();
   for (const [col,type] of [['start','date'],['status','select']]) {
     await db.run(`ALTER TABLE items ADD COLUMN ${col} TEXT`);
-    await db.run('INSERT INTO catalog_properties(id,tbl,col,type) VALUES (?,?,?,?)',[`items.${col}`,'items',col,type]);
+    await db.run('INSERT INTO catalog_columns(id,tbl,col,type) VALUES (?,?,?,?)',[`items.${col}`,'items',col,type]);
   }
   for (const presentation of [null,[],{kind:'future'},{kind:'calendar'},
     {kind:'calendar',dateColumn:'qty'}, {kind:'calendar',dateColumn:'missing'},
@@ -489,9 +489,9 @@ test('presentation validates catalog types, version and exact allowed keys witho
 test('an imported presentation whose property disappears stays visibly unavailable', async () => {
   const db = await local();
   await db.run('ALTER TABLE items ADD COLUMN due TEXT');
-  await db.run("INSERT INTO catalog_properties(id,tbl,col,type) VALUES ('items.due','items','due','date')");
+  await db.run("INSERT INTO catalog_columns(id,tbl,col,type) VALUES ('items.due','items','due','date')");
   const saved = await save(db,{table:'items',name:'Calendar',definition:{version:2,presentation:{kind:'calendar',dateColumn:'due'}}});
-  await db.run("UPDATE catalog_properties SET deleted_at=? WHERE id='items.due'",[T1]);
+  await db.run("UPDATE catalog_columns SET deleted_at=? WHERE id='items.due'",[T1]);
   const unavailable=(await list(db)).views.find(v=>v.id===saved.id)!;
   expect(unavailable.definition).toBeNull();
   expect(unavailable.unavailable).toMatch(/presentation/i);
@@ -542,7 +542,7 @@ test('a table keeps distinct live view names; legacy duplicates still save uncha
   // Another table and tombstoned views do not reserve the name.
   await db.run("INSERT INTO catalog_tables(id,kind,display) VALUES ('others','table','name')");
   await db.run('CREATE TABLE others(id TEXT PRIMARY KEY,name TEXT,created_at TEXT,updated_at TEXT,deleted_at TEXT,hub_at TEXT)');
-  await db.run("INSERT INTO catalog_properties(id,tbl,col,type) VALUES ('others.name','others','name','text')");
+  await db.run("INSERT INTO catalog_columns(id,tbl,col,type) VALUES ('others.name','others','name','text')");
   expect((await save(db, { table: 'others', name: 'Daily', definition: { version: 1 } })).name).toBe('Daily');
   await remove(db, { id: other.id, expectedUpdatedAt: other.updated_at });
   expect((await save(db, { table: 'items', name: 'Weekly', definition })).name).toBe('Weekly');
@@ -557,7 +557,7 @@ test('a table keeps distinct live view names; legacy duplicates still save uncha
 test('old missing filters are removed from the read definition and deprecated filters stay reversible', async () => {
   const db = await local();
   await db.run('ALTER TABLE items ADD COLUMN retired TEXT');
-  await db.run("INSERT INTO catalog_properties(id,tbl,col,type,deprecated) VALUES ('items.retired','items','retired','text',1)");
+  await db.run("INSERT INTO catalog_columns(id,tbl,col,type,deprecated) VALUES ('items.retired','items','retired','text',1)");
   const removed: core.Filter = { column: 'qty', op: 'empty' };
   const deprecated: core.Filter = { column: 'retired', op: 'not_empty' };
   const active: core.Filter = { column: 'name', op: 'not_empty' };
@@ -581,7 +581,7 @@ test('old missing filters are removed from the read definition and deprecated fi
   });
   expect(JSON.parse(String((await db.all('SELECT definition FROM views'))[0].definition))).toEqual(original);
   await save(db, { id: 'old', name: 'Renamed', table: 'items', expectedUpdatedAt: opened.updated_at, definition: opened.definition });
-  await db.run("UPDATE catalog_properties SET deprecated=0 WHERE col='retired' AND tbl='items'");
+  await db.run("UPDATE catalog_columns SET deprecated=0 WHERE col='retired' AND tbl='items'");
   expect((await list(db)).views[0].view?.filters).toEqual([deprecated, active]);
   await expect(save(db, { name: 'New', table: 'items', definition: original })).rejects.toThrow(/absent/);
 });

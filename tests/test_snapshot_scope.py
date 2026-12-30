@@ -104,17 +104,15 @@ def test_raw_catalog_metadata_still_runs_enforced_invariants(db):
         db,
         "catalog-label",
         scope="table",
-        tbl="catalog_properties",
+        tbl="catalog_columns",
         kind="invariant",
         enforce=1,
         sql="SELECT id FROM changed WHERE label='Forbidden'",
         text="Forbidden label",
     )
     with pytest.raises(catalog.ValidationError):
-        soma.execute_sql(
-            db, "UPDATE catalog_properties SET label='Forbidden' WHERE id='items.name'"
-        )
-    assert soma.execute_sql(db, "SELECT label FROM catalog_properties WHERE id='items.name'") == [
+        soma.execute_sql(db, "UPDATE catalog_columns SET label='Forbidden' WHERE id='items.name'")
+    assert soma.execute_sql(db, "SELECT label FROM catalog_columns WHERE id='items.name'") == [
         {"label": None}
     ]
 
@@ -138,7 +136,7 @@ def test_ddl_and_catalog_statements_never_copy_unrelated_tables(db, monkeypatch)
     # Copying the estate under the write lock blocked sync for 40 minutes.
     statements = trace(monkeypatch)
     for sql in (
-        "UPDATE catalog_properties SET label='Display' WHERE id='items.name'",
+        "UPDATE catalog_columns SET label='Display' WHERE id='items.name'",
         "ALTER TABLE items ADD COLUMN optional TEXT",
         "ALTER TABLE items DROP COLUMN optional",
         "CREATE INDEX items_name ON items(name)",

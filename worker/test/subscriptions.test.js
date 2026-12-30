@@ -14,10 +14,10 @@ const time = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
 function database(path=':memory:') {
   const db=new D1Shim(path);
   db.db.exec(`CREATE TABLE catalog_tables(id TEXT PRIMARY KEY,kind TEXT,deleted_at TEXT);
-    CREATE TABLE catalog_properties(id TEXT PRIMARY KEY,tbl TEXT,col TEXT,type TEXT,sort INTEGER,options TEXT,options_sql TEXT,derived_by TEXT,inputs TEXT,deleted_at TEXT);
+    CREATE TABLE catalog_columns(id TEXT PRIMARY KEY,tbl TEXT,col TEXT,type TEXT,sort INTEGER,options TEXT,options_sql TEXT,derived_by TEXT,inputs TEXT,deleted_at TEXT);
     CREATE TABLE articles(id TEXT PRIMARY KEY,url TEXT,alternate TEXT,created_at TEXT DEFAULT (${time}),updated_at TEXT,deleted_at TEXT,hub_at TEXT);
     INSERT INTO catalog_tables VALUES ('articles','table',NULL);
-    INSERT INTO catalog_properties(id,tbl,col,type) VALUES ('articles.url','articles','url','url'),('articles.alternate','articles','alternate','url');`);
+    INSERT INTO catalog_columns(id,tbl,col,type) VALUES ('articles.url','articles','url','url'),('articles.alternate','articles','alternate','url');`);
   return db;
 }
 const config = {label:'Capture fixture',sources:[{table:'articles',columns:['url','alternate']}],start:'now'};
@@ -185,8 +185,8 @@ test('accepted derivations record values and the exact committed source revision
   const {deriveRows}=await import('../src/derive.js');
   const db=database();
   db.db.exec(`CREATE TABLE provenance(id TEXT PRIMARY KEY,to_kind TEXT,to_ref TEXT,field TEXT,from_kind TEXT,from_ref TEXT,rel TEXT,detail TEXT,asserted_by TEXT,inputs_hash TEXT,value_hash TEXT,produced_at TEXT,updated_at TEXT,deleted_at TEXT,hub_at TEXT);
-    INSERT INTO catalog_properties(id,tbl,col,type) VALUES ('articles.id','articles','id','text');
-    UPDATE catalog_properties SET derived_by='http:fixture',inputs='["id"]' WHERE id='articles.url';
+    INSERT INTO catalog_columns(id,tbl,col,type) VALUES ('articles.id','articles','id','text');
+    UPDATE catalog_columns SET derived_by='http:fixture',inputs='["id"]' WHERE id='articles.url';
     INSERT INTO articles(id,updated_at) VALUES ('a','2026-10-03T00:00:00.000Z');`);
   const sub=await createSubscription(db,config);
   const out=await deriveRows(db,{DERIVATIONS:JSON.stringify({fixture:{url:'https://derive.example.test/'}})},'articles',['a'],{
@@ -308,10 +308,10 @@ test('a source wider than D1 compound SELECT terms activates and records every c
   try {
     for(const sql of [
       'CREATE TABLE catalog_tables(id TEXT PRIMARY KEY,kind TEXT,deleted_at TEXT)',
-      'CREATE TABLE catalog_properties(id TEXT PRIMARY KEY,tbl TEXT,col TEXT,type TEXT,sort INTEGER,options TEXT,options_sql TEXT,derived_by TEXT,inputs TEXT,deleted_at TEXT)',
+      'CREATE TABLE catalog_columns(id TEXT PRIMARY KEY,tbl TEXT,col TEXT,type TEXT,sort INTEGER,options TEXT,options_sql TEXT,derived_by TEXT,inputs TEXT,deleted_at TEXT)',
       `CREATE TABLE wide(id TEXT PRIMARY KEY,${cols.map(c=>c+' TEXT').join(',')},created_at TEXT,updated_at TEXT,deleted_at TEXT,hub_at TEXT)`,
       "INSERT INTO catalog_tables VALUES ('wide','table',NULL)",
-      ...cols.map(c=>`INSERT INTO catalog_properties(id,tbl,col,type) VALUES ('wide.${c}','wide','${c}','text')`),
+      ...cols.map(c=>`INSERT INTO catalog_columns(id,tbl,col,type) VALUES ('wide.${c}','wide','${c}','text')`),
     ])await db.prepare(sql).run();
     const sub=await createSubscription(db,{label:'Wide',start:'now',sources:[{table:'wide',columns:cols,lifecycle:true}]});
     await db.prepare(`INSERT INTO wide(id,${cols.join(',')}) VALUES ('w',${cols.map((_,i)=>`'${i+1}'`).join(',')})`).run();

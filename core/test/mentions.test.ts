@@ -11,13 +11,13 @@ async function local() {
   for (const ddl of schema) await db.run(ddl);
   await db.run('ALTER TABLE items ADD COLUMN body TEXT');
   await db.run('ALTER TABLE items ADD COLUMN notes TEXT');
-  await db.run('ALTER TABLE catalog_properties ADD COLUMN label TEXT');
-  await db.run('ALTER TABLE catalog_properties ADD COLUMN source TEXT');
-  await db.run('ALTER TABLE catalog_properties ADD COLUMN source_ref TEXT');
+  await db.run('ALTER TABLE catalog_columns ADD COLUMN label TEXT');
+  await db.run('ALTER TABLE catalog_columns ADD COLUMN source TEXT');
+  await db.run('ALTER TABLE catalog_columns ADD COLUMN source_ref TEXT');
   await db.run('CREATE TABLE catalog_tables (id TEXT PRIMARY KEY,kind TEXT,display TEXT,deleted_at TEXT)');
   await db.run('CREATE TABLE people (id TEXT PRIMARY KEY,full_name TEXT,created_at TEXT,updated_at TEXT,deleted_at TEXT,hub_at TEXT)');
   await db.run("INSERT INTO catalog_tables(id,display) VALUES ('items','name'),('people','full_name')");
-  await db.run(`INSERT INTO catalog_properties(id,tbl,col,type,label) VALUES ('items.name','items','name','text','Name'),
+  await db.run(`INSERT INTO catalog_columns(id,tbl,col,type,label) VALUES ('items.name','items','name','text','Name'),
     ('items.qty','items','qty','int','Quantity'),('items.body','items','body','markdown','Body'),('items.notes','items','notes','text',NULL),
     ('people.full_name','people','full_name','text','Full name')`);
   await db.run("INSERT INTO people(id,full_name,updated_at) VALUES ('p1','Ada Lovelace',?),('p(2)','Grace Hopper',?)", [T0, T0]);
@@ -25,7 +25,7 @@ async function local() {
   await db.run('INSERT INTO catalog_tables(id,kind,display) VALUES (?,?,?)', [views.table.id, views.table.kind, views.table.display]);
   for (const p of views.properties) {
     const keys = Object.keys(p);
-    await db.run(`INSERT INTO catalog_properties(${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')})`, Object.values(p) as core.Value[]);
+    await db.run(`INSERT INTO catalog_columns(${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')})`, Object.values(p) as core.Value[]);
   }
   await core.initCore(db);
   return db;
@@ -76,7 +76,7 @@ test('backlinks backfill existing bodies, follow writes, edits and deletions, an
   await db.run("UPDATE items SET deleted_at=updated_at WHERE id='b'");
   expect((await backlinks(db, 'p1')).rows).toEqual([]);
   await db.run(`UPDATE people SET full_name=? WHERE id='p1'`, [`Self ${mention('p1')}`]);
-  await db.run("UPDATE catalog_properties SET type='markdown' WHERE id='people.full_name'");
+  await db.run("UPDATE catalog_columns SET type='markdown' WHERE id='people.full_name'");
   expect((await backlinks(db, 'p1')).rows).toEqual([]);
   await expect(handlers(db).mentionedBy({ table: 'nope', rowId: 'p1' })).rejects.toThrow(/catalog/i);
   await expect(handlers(db).mentionedBy({ table: 'people', rowId: 'p1', limit: 0 })).rejects.toThrow(/pagination/i);
@@ -134,7 +134,7 @@ test('view embeds read a saved view through the shared compiler with only its vi
 test('relative view embeds ask the host for its calendar context before reading rows', async () => {
   const db = await local();
   await db.run('ALTER TABLE items ADD COLUMN due TEXT');
-  await db.run("INSERT INTO catalog_properties(id,tbl,col,type) VALUES ('items.due','items','due','date')");
+  await db.run("INSERT INTO catalog_columns(id,tbl,col,type) VALUES ('items.due','items','due','date')");
   await db.run("INSERT INTO items(id,name,due,updated_at) VALUES ('a','Today item','2026-03-01',?),('b','Later','2026-04-01',?)", [T0, T0]);
   const saved = await handlers(db).saveView({ table: 'items', name: 'Due', definition: {
     version: 2, timeZone: 'America/New_York', dayStartMinutes: 180, filters: [{ column: 'due', op: 'lte', relative: 'today' }] } });
@@ -149,7 +149,7 @@ test('relative view embeds ask the host for its calendar context before reading 
 test('a relative view embed without a timezone asks the host for its own zone', async () => {
   const db = await local();
   await db.run('ALTER TABLE items ADD COLUMN due TEXT');
-  await db.run("INSERT INTO catalog_properties(id,tbl,col,type) VALUES ('items.due','items','due','date')");
+  await db.run("INSERT INTO catalog_columns(id,tbl,col,type) VALUES ('items.due','items','due','date')");
   await db.run("INSERT INTO items(id,name,due,updated_at) VALUES ('a','Today item','2026-03-01',?),('b','Later','2026-04-01',?)", [T0, T0]);
   const saved = await handlers(db).saveView({ table: 'items', name: 'Due here', definition: {
     version: 2, dayStartMinutes: 180, filters: [{ column: 'due', op: 'lte', relative: 'today' }] } });

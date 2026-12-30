@@ -10,7 +10,7 @@ async function local() {
   for (const ddl of schema) await db.run(ddl);
   await db.run('CREATE TABLE catalog_tables (id TEXT PRIMARY KEY, display TEXT, deleted_at TEXT)');
   await db.run("INSERT INTO catalog_tables(id,display) VALUES ('items','name')");
-  await db.run("INSERT INTO catalog_properties(id,tbl,col,type) VALUES ('name','items','name','text'),('qty','items','qty','int')");
+  await db.run("INSERT INTO catalog_columns(id,tbl,col,type) VALUES ('name','items','name','text'),('qty','items','qty','int')");
   for (let i = 1; i <= 5; i++) await db.run('INSERT INTO items(id,name,qty,created_at,updated_at) VALUES (?,?,?,?,?)', [String(i), `Item ${i}`, i, T0, T0]);
   return db;
 }
@@ -27,7 +27,7 @@ test('shared row view applies filters, sorting, paging and the core display name
 
 test('shared options reuse catalog choices and the adapter read-only seam', async () => {
   const db = await local();
-  await db.run("UPDATE catalog_properties SET type='select', options=?, options_sql=? WHERE col='name'", [JSON.stringify([{ v: 'Fixed' }]), "SELECT 'Dynamic' AS value"]);
+  await db.run("UPDATE catalog_columns SET type='select', options=?, options_sql=? WHERE col='name'", [JSON.stringify([{ v: 'Fixed' }]), "SELECT 'Dynamic' AS value"]);
   expect(await core.readOptions(db, { table: 'items', column: 'name' })).toEqual(['Fixed', 'Dynamic']);
   await expect(core.readOptions(db, { table: 'items', column: 'qty' })).rejects.toThrow('Select column');
 });

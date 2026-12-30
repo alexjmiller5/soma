@@ -23,12 +23,12 @@ async function local() {
     `CREATE TABLE tasks (id TEXT PRIMARY KEY, group_id TEXT, ${stamps})`,
     `CREATE TABLE nodes (id TEXT PRIMARY KEY, up TEXT, down TEXT, ${stamps})`,
     stamp('groups'), stamp('items'), stamp('tasks'), stamp('nodes'),
-    `CREATE TABLE catalog_properties (id TEXT PRIMARY KEY, tbl TEXT, col TEXT, type TEXT, required INTEGER, sort INTEGER, options TEXT, inputs TEXT, default_value TEXT, options_sql TEXT, max_items INTEGER, ref_table TEXT, inverse TEXT, derived_by TEXT, immutable INTEGER, deprecated INTEGER, ${stamps})`,
+    `CREATE TABLE catalog_columns (id TEXT PRIMARY KEY, tbl TEXT, col TEXT, type TEXT, required INTEGER, sort INTEGER, options TEXT, inputs TEXT, default_value TEXT, options_sql TEXT, max_items INTEGER, ref_table TEXT, inverse TEXT, derived_by TEXT, immutable INTEGER, deprecated INTEGER, ${stamps})`,
     `CREATE TABLE catalog_rules (id TEXT PRIMARY KEY, tbl TEXT, col TEXT, kind TEXT, enforce INTEGER, sql TEXT, text TEXT, ${stamps})`,
     `CREATE TABLE history (id TEXT PRIMARY KEY, tbl TEXT, row_id TEXT, col TEXT, old TEXT, new TEXT, origin TEXT, ${stamps})`,
   ]) await db.run(ddl);
   const property = (tbl: string, col: string, type: string, ref: string | null = null, inverse: string | null = null) =>
-    db.run('INSERT INTO catalog_properties(id,tbl,col,type,ref_table,inverse) VALUES (?,?,?,?,?,?)', [`${tbl}.${col}`, tbl, col, type, ref, inverse]);
+    db.run('INSERT INTO catalog_columns(id,tbl,col,type,ref_table,inverse) VALUES (?,?,?,?,?,?)', [`${tbl}.${col}`, tbl, col, type, ref, inverse]);
   await property('groups', 'name', 'text');
   await property('groups', 'item_ids', 'multi_ref', 'items', 'group_ids');
   await property('groups', 'task_ids', 'multi_ref', 'tasks', 'group_id');
@@ -97,7 +97,7 @@ test('a single holder moves and the previous holder loses the link', async () =>
 
 test('a one-item list holds one row like a ref', async () => {
   const db = await local();
-  await db.run("UPDATE catalog_properties SET max_items=1 WHERE id='items.group_ids'");
+  await db.run("UPDATE catalog_columns SET max_items=1 WHERE id='items.group_ids'");
   await create(db, 'items', 'i1', { group_ids: ['g1'] });
   await writeRow(db, 'groups', { id: 'g2', item_ids: ['i1'] }, now);
   expect(await cell(db, 'items', 'i1', 'group_ids')).toEqual(['g2']);
@@ -119,7 +119,7 @@ test('a table can pair two of its own columns', async () => {
 
 test('a full counterpart list rejects the write and rolls it back', async () => {
   const db = await local();
-  await db.run("UPDATE catalog_properties SET max_items=2 WHERE id='groups.item_ids'");
+  await db.run("UPDATE catalog_columns SET max_items=2 WHERE id='groups.item_ids'");
   await create(db, 'items', 'i1', { group_ids: ['g1'] });
   await create(db, 'items', 'i2', { group_ids: ['g1'] });
   let error: unknown;
@@ -134,7 +134,7 @@ test('unpaired and half-declared reference columns are left alone', async () => 
   const db = await local();
   await create(db, 'items', 'i1', { plain_ids: ['g1', 'g2'] });
   await writeRow(db, 'items', { id: 'i1', plain_ids: ['g3'] }, now);
-  await db.run("UPDATE catalog_properties SET inverse=NULL WHERE id='groups.item_ids'");
+  await db.run("UPDATE catalog_columns SET inverse=NULL WHERE id='groups.item_ids'");
   await writeRow(db, 'items', { id: 'i1', group_ids: ['g1'] }, now);
   expect(await db.all('SELECT id FROM groups WHERE item_ids IS NOT NULL OR updated_at<>?', [T0])).toEqual([]);
 });
@@ -150,7 +150,7 @@ async function fleet() {
     remote.db.exec(String(sql));
     remote.db.query('INSERT INTO _schema_log(applied_at,ddl) VALUES (?,?)').run(T0, String(sql));
   }
-  for (const table of ['catalog_properties', 'groups']) {
+  for (const table of ['catalog_columns', 'groups']) {
     for (const row of await source.all(`SELECT * FROM ${table}`)) {
       const keys = Object.keys(row);
       remote.db.query(`INSERT INTO ${table}(${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')})`)
@@ -210,10 +210,10 @@ test('links added on two offline replicas both survive and both replicas converg
 
 test('a reorder of an ordered list writes nothing on the other side and survives sync beside another replica\'s added link', async () => {
   const { remote, hub, replica } = await fleet();
-  const ddl = 'ALTER TABLE catalog_properties ADD COLUMN ordered INTEGER';
+  const ddl = 'ALTER TABLE catalog_columns ADD COLUMN ordered INTEGER';
   remote.db.exec(ddl);
   remote.db.query('INSERT INTO _schema_log(applied_at,ddl) VALUES (?,?)').run(T0, ddl);
-  remote.db.exec("UPDATE catalog_properties SET ordered=1 WHERE id='items.group_ids'");
+  remote.db.exec("UPDATE catalog_columns SET ordered=1 WHERE id='items.group_ids'");
   const one = await replica();
   await writeRow(one, 'items', { group_ids: ['g1', 'g2'] }, { ...soon(0), id: () => 'i1' });
   await syncCore(one, hub);

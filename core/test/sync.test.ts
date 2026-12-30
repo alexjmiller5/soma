@@ -33,14 +33,14 @@ test('size rule keeps the catalog, skips large tables, and backfills a later ove
   const first=await sync(db,hub,{maxRows:2});
   expect(first.skipped).toContain('items');
   expect(await db.all('SELECT * FROM items')).toEqual([]);
-  expect(requests.some(r=>r.route==='/v1/rows/pull'&&r.body.table==='catalog_properties')).toBe(true);
+  expect(requests.some(r=>r.route==='/v1/rows/pull'&&r.body.table==='catalog_columns')).toBe(true);
   await sync(db,hub,{maxRows:2,tables:{items:true}});
   expect(await db.all('SELECT count(*) AS n FROM items')).toEqual([{n:3}]);
 });
 
 test('hub rejection retains the original edit in an inbox and keeps it pending', async () => {
   const {db,remote,hub} = setup();
-  remote.db.query('INSERT INTO catalog_properties(id,tbl,col,type,required,updated_at,hub_at) VALUES (?,?,?,?,?,?,?)').run('items.name','items','name','text',1,T0,T1);
+  remote.db.query('INSERT INTO catalog_columns(id,tbl,col,type,required,updated_at,hub_at) VALUES (?,?,?,?,?,?,?)').run('items.name','items','name','text',1,T0,T1);
   await sync(db,hub);
   await db.run('INSERT INTO items(id,updated_at) VALUES (?,?)',['bad',new Date().toISOString()]);
   const out=await sync(db,hub);
@@ -202,7 +202,7 @@ test('local history accompanies edits even when the history table is excluded by
 test('rejected row history is withheld until the owning row is accepted', async () => {
   const {db,remote,hub}=setup();
   remote.db.query('INSERT INTO items(id,name,updated_at,hub_at) VALUES (?,?,?,?)').run('a','Before',T0,T1);
-  remote.db.query('INSERT INTO catalog_properties(id,tbl,col,type,required,updated_at,hub_at) VALUES (?,?,?,?,?,?,?)').run('items.name','items','name','text',1,T0,T1);
+  remote.db.query('INSERT INTO catalog_columns(id,tbl,col,type,required,updated_at,hub_at) VALUES (?,?,?,?,?,?,?)').run('items.name','items','name','text',1,T0,T1);
   await sync(db,hub);
   const stamp=new Date(Date.now()+2).toISOString();
   await db.run('UPDATE items SET name=NULL,updated_at=? WHERE id=?',[stamp,'a']);
@@ -311,7 +311,7 @@ test('Python-style schema log inserts replay after their CREATE on a fresh repli
 
 test.each([false,true])('rejected history stays held when its table is skipped (later batch fails: %s)', async failLater => {
   const {db,hub,remote}=setup();
-  remote.db.query('INSERT INTO catalog_properties(id,tbl,col,type,required,updated_at,hub_at) VALUES (?,?,?,?,?,?,?)').run('items.name','items','name','text',1,T0,T1);
+  remote.db.query('INSERT INTO catalog_columns(id,tbl,col,type,required,updated_at,hub_at) VALUES (?,?,?,?,?,?,?)').run('items.name','items','name','text',1,T0,T1);
   remote.db.query('INSERT INTO items(id,name,updated_at,hub_at) VALUES (?,?,?,?)').run('a','Before',T0,T1);
   await sync(db,hub);
   const stamp=new Date(Date.now()+2).toISOString();
@@ -416,7 +416,7 @@ test('fresh replica replays an absent view drop before its replacement', async (
 
 test('offline field changes merge against a newer hub row and send only the changed fields', async () => {
   const {db,remote,hub,requests} = setup();
-  remote.db.exec(`INSERT INTO catalog_properties(id,tbl,col,type,updated_at,hub_at)
+  remote.db.exec(`INSERT INTO catalog_columns(id,tbl,col,type,updated_at,hub_at)
     VALUES ('items.name','items','name','text','${T0}','${T1}'),('items.qty','items','qty','int','${T0}','${T1}');
     INSERT INTO items(id,name,qty,created_at,updated_at,hub_at) VALUES ('x','Before',1,'${T0}','${T0}','${T1}')`);
   await sync(db,hub);
@@ -438,7 +438,7 @@ test('a deleted link target cannot block unrelated field changes and its attempt
   const ddl='ALTER TABLE items ADD COLUMN link_id TEXT';
   remote.db.exec(ddl);
   remote.db.query('INSERT INTO _schema_log(applied_at,ddl) VALUES (?,?)').run(T0,ddl);
-  remote.db.exec(`INSERT INTO catalog_properties(id,tbl,col,type,ref_table,updated_at,hub_at)
+  remote.db.exec(`INSERT INTO catalog_columns(id,tbl,col,type,ref_table,updated_at,hub_at)
     VALUES ('items.name','items','name','text',NULL,'${T0}','${T1}'),
     ('items.link_id','items','link_id','ref','items','${T0}','${T1}');
     INSERT INTO items(id,name,created_at,updated_at,hub_at) VALUES
@@ -464,7 +464,7 @@ test('a pending row reaches the hub before a changed unrelated table is pulled',
   const ddl='CREATE TABLE aa_unrelated (id TEXT PRIMARY KEY, updated_at TEXT, deleted_at TEXT, hub_at TEXT)';
   remote.db.exec(ddl);
   remote.db.query('INSERT INTO _schema_log(applied_at,ddl) VALUES (?,?)').run(T0,ddl);
-  remote.db.exec(`INSERT INTO catalog_properties(id,tbl,col,type,updated_at,hub_at)
+  remote.db.exec(`INSERT INTO catalog_columns(id,tbl,col,type,updated_at,hub_at)
     VALUES ('items.name','items','name','text','${T0}','${T1}');
     INSERT INTO items(id,name,created_at,updated_at,hub_at) VALUES ('x','Before','${T0}','${T0}','${T1}')`);
   await sync(db,hub);
@@ -481,7 +481,7 @@ test('a pending row reaches the hub before a changed unrelated table is pulled',
 
 test('a lost receipt followed by a newer local edit never discards the newer revision', async () => {
   const {db,remote,hub} = setup();
-  remote.db.exec(`INSERT INTO catalog_properties(id,tbl,col,type,updated_at,hub_at)
+  remote.db.exec(`INSERT INTO catalog_columns(id,tbl,col,type,updated_at,hub_at)
     VALUES ('items.name','items','name','text','${T0}','${T1}');
     INSERT INTO items(id,name,created_at,updated_at,hub_at) VALUES ('x','Before','${T0}','${T0}','${T1}')`);
   await sync(db,hub);
@@ -504,7 +504,7 @@ test('a lost receipt followed by a newer local edit never discards the newer rev
 
 test('a concurrent same-field value stays authoritative and the offline value is recoverable', async () => {
   const {db,remote,hub} = setup();
-  remote.db.exec(`INSERT INTO catalog_properties(id,tbl,col,type,updated_at,hub_at)
+  remote.db.exec(`INSERT INTO catalog_columns(id,tbl,col,type,updated_at,hub_at)
     VALUES ('items.name','items','name','text','${T0}','${T1}');
     INSERT INTO items(id,name,created_at,updated_at,hub_at) VALUES ('x','Before','${T0}','${T0}','${T1}')`);
   await sync(db,hub);

@@ -12,7 +12,7 @@ async function fixture() {
   remote.db.query('INSERT INTO _schema_log(applied_at,ddl) VALUES (?,?)').run(T0, ddl);
   remote.db.query('INSERT INTO catalog_tables VALUES (?,?,?,?,?,?)').run('items','table','name',T0,null,T1);
   remote.db.query('INSERT INTO items VALUES (?,?,?,?,?,?,?)').run('r','Before',1,T0,T0,null,T1);
-  remote.db.query('INSERT INTO catalog_properties(id,tbl,col,type,derived_by,updated_at,hub_at) VALUES (?,?,?,?,?,?,?)').run('items.name','items','name','text','http:fixture',T0,T1);
+  remote.db.query('INSERT INTO catalog_columns(id,tbl,col,type,derived_by,updated_at,hub_at) VALUES (?,?,?,?,?,?,?)').run('items.name','items','name','text','http:fixture',T0,T1);
   await core.sync(db,hub);
   const calls: { route: string; body: any }[] = [];
   const control: { response: unknown; beforeReply?: () => Promise<void> } = { response: { derived: 1, failed: [] } };
@@ -37,7 +37,7 @@ test.each(['local revision','hub revision','not derived','deleted','wrong hub'])
   const {db,remote,transport,calls,args} = await fixture();
   if(kind==='local revision') db.db.query('UPDATE items SET updated_at=?').run(T1);
   if(kind==='hub revision') remote.db.query('UPDATE items SET updated_at=?').run(T1);
-  if(kind==='not derived') db.db.exec('UPDATE catalog_properties SET derived_by=NULL');
+  if(kind==='not derived') db.db.exec('UPDATE catalog_columns SET derived_by=NULL');
   if(kind==='deleted') db.db.query('UPDATE items SET deleted_at=?').run(T1);
   if(kind==='wrong hub') transport.endpoint='https://wrong.example';
   await expect(core.resolveDerived(db,transport,args)).rejects.toThrow();

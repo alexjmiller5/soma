@@ -9,11 +9,11 @@ async function fixture(){
  const db=new TestSql();opened.push(db);for(const ddl of schema)await db.run(ddl);
  await db.run('CREATE TABLE catalog_tables(id TEXT PRIMARY KEY,kind TEXT,display TEXT,deleted_at TEXT)');
  await db.run("INSERT INTO catalog_tables VALUES ('items','table','name',NULL)");
- await db.run('ALTER TABLE catalog_properties ADD COLUMN label TEXT');
+ await db.run('ALTER TABLE catalog_columns ADD COLUMN label TEXT');
  await db.run('ALTER TABLE catalog_rules ADD COLUMN scope TEXT');
  await db.run('ALTER TABLE catalog_rules ADD COLUMN cmd TEXT');
  await db.run('CREATE TABLE catalog_log(id TEXT PRIMARY KEY,tbl TEXT,row_id TEXT,action TEXT,payload TEXT,created_at TEXT,updated_at TEXT,deleted_at TEXT,hub_at TEXT)');
- await db.run("INSERT INTO catalog_properties(id,tbl,col,type,updated_at) VALUES ('items.name','items','name','text',?)",[T0]);
+ await db.run("INSERT INTO catalog_columns(id,tbl,col,type,updated_at) VALUES ('items.name','items','name','text',?)",[T0]);
  await db.run("INSERT INTO items(id,name,created_at,updated_at) VALUES ('one','Existing',?,?)",[T0,T0]);return db;
 }
 test('property edit preserves identity, persists option descriptions, logs once and detects stale edits',async()=>{
@@ -21,7 +21,7 @@ test('property edit preserves identity, persists option descriptions, logs once 
  const args={table:'items',column:'name',expectedUpdatedAt:T0,fields:{type:'select',label:'Stage',options:[{v:'Draft',d:'Work in progress',sort:5},{v:'Ready',d:'Reviewed'}]}};
  const row=await edit.saveCatalogProperty(db,args);
  expect(row.id).toBe('items.name');expect(row.updated_at).toBeString();expect(row.options).toEqual(args.fields.options);
- const log=await db.all('SELECT * FROM catalog_log');expect(log).toHaveLength(1);expect(log[0]).toMatchObject({tbl:'catalog_properties',row_id:'items.name',action:'set'});
+ const log=await db.all('SELECT * FROM catalog_log');expect(log).toHaveLength(1);expect(log[0]).toMatchObject({tbl:'catalog_columns',row_id:'items.name',action:'set'});
  expect(JSON.parse(String(log[0].payload))).toMatchObject(args.fields);
  expect(await db.all('SELECT name FROM items')).toEqual([{name:'Existing'}]);
  await expect(edit.saveCatalogProperty(db,args)).rejects.toThrow(/changed/i);
@@ -55,7 +55,7 @@ test('invalid input, protected tables and log failures leave schema and catalog 
  await db.run("CREATE TRIGGER reject_log BEFORE INSERT ON catalog_log BEGIN SELECT RAISE(ABORT,'no log'); END");
  await expect(edit.saveCatalogProperty(db,args)).rejects.toThrow();
  expect((await db.all('PRAGMA table_info(items)')).some(r=>r.name==='score')).toBe(false);
- expect(await db.all("SELECT * FROM catalog_properties WHERE id='items.score'")).toEqual([]);
+ expect(await db.all("SELECT * FROM catalog_columns WHERE id='items.score'")).toEqual([]);
  expect(await db.all('SELECT * FROM catalog_log')).toEqual([]);
 });
 test('an invalid rule can be repaired through the catalog without allowing a record write',async()=>{
@@ -70,7 +70,7 @@ test('failure while logging rolls back physical DDL and metadata together',async
  db.run=async(sql,params)=>{if(sql.startsWith('INSERT INTO main.catalog_log'))throw Error('Synthetic log failure');return run(sql,params);};
  await expect(edit.saveCatalogProperty(db,{table:'items',column:'score',addColumn:true,expectedUpdatedAt:null,fields:{type:'number'}})).rejects.toThrow('Synthetic log failure');
  expect((await db.all('PRAGMA table_info(items)')).some(r=>r.name==='score')).toBe(false);
- expect(await db.all("SELECT * FROM catalog_properties WHERE id='items.score'")).toEqual([]);
+ expect(await db.all("SELECT * FROM catalog_columns WHERE id='items.score'")).toEqual([]);
 });
 test('input getters never run',async()=>{
  const db=await fixture();let invoked=false;
@@ -82,7 +82,7 @@ test('input getters never run',async()=>{
 test('catalog edits and their logs reach the real Worker and another replica through ordinary sync',async()=>{
  const source=await fixture();const {db,remote,hub}=setup();opened.push(db);
  try{
-  for(const table of ['items','catalog_properties','catalog_rules','history'])remote.db.exec('DROP TABLE '+table);
+  for(const table of ['items','catalog_columns','catalog_rules','history'])remote.db.exec('DROP TABLE '+table);
   remote.db.exec('DELETE FROM _schema_log');
   for(const row of await source.all("SELECT sql,name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")){
    remote.db.exec(String(row.sql));remote.db.query('INSERT INTO _schema_log(applied_at,ddl) VALUES (?,?)').run(T0,String(row.sql));
@@ -96,7 +96,7 @@ test('catalog edits and their logs reach the real Worker and another replica thr
   await sync(db,hub);
   const row=await edit.saveCatalogProperty(db,{table:'items',column:'rating',addColumn:true,expectedUpdatedAt:null,fields:{type:'select',options:[{v:'Good',d:'Reviewed positively'}],description:'Synthetic rating'}});
   const result=await sync(db,hub);expect(result.rejected).toEqual([]);
-  expect(remote.db.query("SELECT description FROM catalog_properties WHERE id='items.rating'").get()).toEqual({description:'Synthetic rating'});
+  expect(remote.db.query("SELECT description FROM catalog_columns WHERE id='items.rating'").get()).toEqual({description:'Synthetic rating'});
   expect(remote.db.query("SELECT row_id FROM catalog_log").all()).toEqual([{row_id:row.id}]);
   const second=new TestSql();opened.push(second);await sync(second,hub);
   await writeRow(second,'items',{id:'one',rating:'Good'},{expectedUpdatedAt:T0});
@@ -105,7 +105,7 @@ test('catalog edits and their logs reach the real Worker and another replica thr
 });
 
 test('malformed prior option metadata can be repaired without changing stored records',async()=>{
- const db=await fixture();await db.run("UPDATE catalog_properties SET options='not-json' WHERE id='items.name'");
+ const db=await fixture();await db.run("UPDATE catalog_columns SET options='not-json' WHERE id='items.name'");
  const row=await edit.saveCatalogProperty(db,{table:'items',column:'name',expectedUpdatedAt:T0,fields:{options:[{v:'Fixed',d:'Valid option'}]}});
  expect(row.options).toEqual([{v:'Fixed',d:'Valid option'}]);
  expect(await db.all('SELECT name FROM items')).toEqual([{name:'Existing'}]);
@@ -114,7 +114,7 @@ test('option colors use the Notion palette, normalize case and reject unknown na
  const db=await fixture();
  const row=await edit.saveCatalogProperty(db,{table:'items',column:'name',expectedUpdatedAt:T0,fields:{type:'select',options:[{v:'Draft',color:' Blue '},{v:'Ready',d:'Reviewed',color:'default'},{v:'Plain'}]}});
  expect(row.options).toEqual([{v:'Draft',color:'blue'},{v:'Ready',d:'Reviewed',color:'default'},{v:'Plain'}]);
- const stored=await db.all("SELECT options FROM catalog_properties WHERE id='items.name'");
+ const stored=await db.all("SELECT options FROM catalog_columns WHERE id='items.name'");
  expect(JSON.parse(String(stored[0].options))[0]).toEqual({v:'Draft',color:'blue'});
  expect(JSON.parse(String((await db.all('SELECT payload FROM catalog_log'))[0].payload)).options[0]).toEqual({v:'Draft',color:'blue'});
  for(const color of ['teal','',3])

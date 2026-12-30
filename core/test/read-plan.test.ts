@@ -16,13 +16,13 @@ async function fixture() {
   await db.run("INSERT INTO catalog_tables VALUES ('items','table','name',NULL)");
   await db.run('ALTER TABLE items ADD COLUMN due TEXT');
   await db.run('ALTER TABLE items ADD COLUMN status TEXT');
-  await db.run('ALTER TABLE catalog_properties ADD COLUMN source TEXT');
-  await db.run('ALTER TABLE catalog_properties ADD COLUMN source_ref TEXT');
+  await db.run('ALTER TABLE catalog_columns ADD COLUMN source TEXT');
+  await db.run('ALTER TABLE catalog_columns ADD COLUMN source_ref TEXT');
   for (const [col,type,options] of [['name','text',null],['due','date_or_datetime',null],['status','select','[{"v":"later"},{"v":"first"}]']]) {
-    await db.run('INSERT INTO catalog_properties(id,tbl,col,type,options) VALUES (?,?,?,?,?)',[`items.${col}`,'items',col,type,options]);
+    await db.run('INSERT INTO catalog_columns(id,tbl,col,type,options) VALUES (?,?,?,?,?)',[`items.${col}`,'items',col,type,options]);
   }
   for (const sql of views.ddl) await db.run(sql);
-  for (const [table,rows] of [['catalog_tables',[views.table]],['catalog_properties',views.properties]] as const) for (const row of rows) {
+  for (const [table,rows] of [['catalog_tables',[views.table]],['catalog_columns',views.properties]] as const) for (const row of rows) {
     const keys=Object.keys(row);
     await db.run(`INSERT INTO ${table} (${keys.join(',')}) VALUES (${keys.map(()=>'?').join(',')})`,Object.values(row));
   }
@@ -98,7 +98,7 @@ test('list projection and count have independent bounded limits and option order
 test.each(['schema','catalog','view'] as const)('guards reject %s drift before returning records',async kind=>{
   const db=await fixture(),input=await saved(db,[]),plan=await core.prepareReadPlan(db,input);
   if(kind==='schema')await db.run('ALTER TABLE items ADD COLUMN extra TEXT');
-  if(kind==='catalog')await db.run("UPDATE catalog_properties SET options='[{\"v\":\"first\"},{\"v\":\"later\"}]' WHERE col='status'");
+  if(kind==='catalog')await db.run("UPDATE catalog_columns SET options='[{\"v\":\"first\"},{\"v\":\"later\"}]' WHERE col='status'");
   if(kind==='view')await db.run("UPDATE views SET definition=json_set(definition,'$.dayStartMinutes',181) WHERE id='today-view'");
   await expect(execute(db,plan,context('2026-10-07'))).rejects.toThrow();
 });

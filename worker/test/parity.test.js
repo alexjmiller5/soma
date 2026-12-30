@@ -8,10 +8,10 @@ const T0 = '2025-01-01T00:00:00.000Z', T1 = '2025-01-02T00:00:00.000Z', T2 = '20
 async function fresh(table = 'items') {
   const db = new D1Shim();
   db.db.exec(`CREATE TABLE "${table}" (id TEXT PRIMARY KEY, name TEXT, qty INTEGER, updated_at TEXT, deleted_at TEXT, hub_at TEXT);
-    CREATE TABLE catalog_properties (id TEXT PRIMARY KEY, tbl TEXT, col TEXT, type TEXT, required INTEGER, sort INTEGER, options TEXT, inputs TEXT, deleted_at TEXT);
+    CREATE TABLE catalog_columns (id TEXT PRIMARY KEY, tbl TEXT, col TEXT, type TEXT, required INTEGER, sort INTEGER, options TEXT, inputs TEXT, deleted_at TEXT);
     CREATE TABLE catalog_rules (id TEXT PRIMARY KEY, tbl TEXT, col TEXT, kind TEXT, enforce INTEGER, sql TEXT, text TEXT, deleted_at TEXT);
     CREATE TABLE history (id TEXT PRIMARY KEY, tbl TEXT, row_id TEXT, col TEXT, old TEXT, new TEXT, origin TEXT, created_at TEXT, updated_at TEXT, deleted_at TEXT, hub_at TEXT);
-    INSERT INTO catalog_properties (id,tbl,col,type,required) VALUES ('name','${table}','name','text',1);`);
+    INSERT INTO catalog_columns (id,tbl,col,type,required) VALUES ('name','${table}','name','text',1);`);
   return db;
 }
 const push = (db, rows, table = 'items') => ROUTES['/v1/rows/push']({ table, columns: [...new Set(rows.flatMap(Object.keys))], rows }, db);
@@ -213,7 +213,7 @@ test('500-row invariant pushes stay below 50 SQL statements for inserts and upda
 
 test('a duplicate after an invariant rejection validates from real accepted state', async () => {
   const db = await fresh();
-  db.db.exec('ALTER TABLE catalog_properties ADD COLUMN immutable INTEGER; UPDATE catalog_properties SET immutable=1');
+  db.db.exec('ALTER TABLE catalog_columns ADD COLUMN immutable INTEGER; UPDATE catalog_columns SET immutable=1');
   db.db.query("INSERT INTO catalog_rules (id,tbl,kind,enforce,sql,text) VALUES ('positive','items','invariant',1,?,'positive quantity')")
     .run('SELECT id FROM changed WHERE qty < 0');
   const out = await push(db, [{id:'a', name:'bad', qty:-1, updated_at:T0}, {id:'a', name:'good', qty:1, updated_at:T1}]);
@@ -223,9 +223,9 @@ test('a duplicate after an invariant rejection validates from real accepted stat
 });
 
 test('concurrent catalog and reference changes invalidate validation', async () => {
-  for (const change of ["UPDATE catalog_properties SET required=1 WHERE col='qty'", "UPDATE refs SET deleted_at='gone' WHERE id='r'"]) {
+  for (const change of ["UPDATE catalog_columns SET required=1 WHERE col='qty'", "UPDATE refs SET deleted_at='gone' WHERE id='r'"]) {
     const db = await fresh();
-    db.db.exec("ALTER TABLE catalog_properties ADD COLUMN ref_table TEXT; CREATE TABLE refs (id TEXT, deleted_at TEXT); INSERT INTO refs VALUES ('r',NULL); INSERT INTO catalog_properties (id,tbl,col,type,ref_table) VALUES ('qty','items','qty','ref','refs');");
+    db.db.exec("ALTER TABLE catalog_columns ADD COLUMN ref_table TEXT; CREATE TABLE refs (id TEXT, deleted_at TEXT); INSERT INTO refs VALUES ('r',NULL); INSERT INTO catalog_columns (id,tbl,col,type,ref_table) VALUES ('qty','items','qty','ref','refs');");
     const batch = db.batch.bind(db);
     db.batch = async statements => { if (statements.some(s => s.sql.includes('life_write_conflict'))) db.db.exec(change); return batch(statements); };
     const row = change.includes('refs SET') ? {id:'a', name:'A', qty:'r', updated_at:T0} : {id:'a', name:'A', updated_at:T0};
@@ -324,9 +324,9 @@ test('history IDs cannot be reused to rewrite original facts', async () => {
 
 for (const kind of ['ref','options']) test(`I1: earlier rows change ${kind} dependencies`, async () => {
   const db = await fresh();
-  db.db.exec("ALTER TABLE items ADD COLUMN link TEXT; ALTER TABLE catalog_properties ADD COLUMN ref_table TEXT; ALTER TABLE catalog_properties ADD COLUMN options_sql TEXT;");
+  db.db.exec("ALTER TABLE items ADD COLUMN link TEXT; ALTER TABLE catalog_columns ADD COLUMN ref_table TEXT; ALTER TABLE catalog_columns ADD COLUMN options_sql TEXT;");
   const spec = kind === 'ref' ? "'ref','items',NULL" : "'select',NULL,'SELECT id FROM items WHERE deleted_at IS NULL'";
-  db.db.exec(`INSERT INTO catalog_properties (id,tbl,col,type,ref_table,options_sql) VALUES ('link','items','link',${spec})`);
+  db.db.exec(`INSERT INTO catalog_columns (id,tbl,col,type,ref_table,options_sql) VALUES ('link','items','link',${spec})`);
   await push(db,[{id:'a',name:'A',updated_at:T0},{id:'c',name:'C',updated_at:T0}]);
   const out = await push(db,[{id:'a',deleted_at:T1,updated_at:T1},{id:'b',name:'B',link:'a',updated_at:T1}]);
   expect(out.upserted).toBe(1);
@@ -339,15 +339,15 @@ for (const kind of ['ref','options']) test(`I1: earlier rows change ${kind} depe
 
 for (const derived of [false,true]) test(`I2: omitted defaults are validated, derived=${derived}`, async () => {
   const db = await fresh();
-  db.db.exec("ALTER TABLE items ADD COLUMN choice TEXT DEFAULT 'bad'; ALTER TABLE catalog_properties ADD COLUMN derived_by TEXT;");
-  db.db.exec(`INSERT INTO catalog_properties (id,tbl,col,type,options,derived_by,inputs) VALUES ('choice','items','choice','select','[{"v":"good"}]',${derived?"'http:demo'":"NULL"},'[]')`);
+  db.db.exec("ALTER TABLE items ADD COLUMN choice TEXT DEFAULT 'bad'; ALTER TABLE catalog_columns ADD COLUMN derived_by TEXT;");
+  db.db.exec(`INSERT INTO catalog_columns (id,tbl,col,type,options,derived_by,inputs) VALUES ('choice','items','choice','select','[{"v":"good"}]',${derived?"'http:demo'":"NULL"},'[]')`);
   if (derived) db.db.exec('CREATE TABLE provenance (id TEXT,inputs_hash TEXT,value_hash TEXT,deleted_at TEXT)');
   const out = await push(db,[{id:'a',name:'A',updated_at:T0}]);
   expect(out.upserted).toBe(0);
   expect(out.rejected.some(r=>r.rule===(derived?'provenance':'options'))).toBe(true);
   expect(db.db.query('SELECT * FROM items').all()).toEqual([]);
   if (!derived) {
-    db.db.exec("UPDATE catalog_properties SET options='[{\"v\":\"bad\"}]' WHERE col='choice'");
+    db.db.exec("UPDATE catalog_columns SET options='[{\"v\":\"bad\"}]' WHERE col='choice'");
     expect((await push(db,[{id:'a',name:'A',updated_at:T0}])).rejected).toEqual([]);
     expect(db.db.query('SELECT choice FROM items').get().choice).toBe('bad');
   }
@@ -355,7 +355,7 @@ for (const derived of [false,true]) test(`I2: omitted defaults are validated, de
 
 test('I3: valid numeric strings retain SQLite INTEGER and REAL coercion', async () => {
   const db = await fresh();
-  db.db.exec("ALTER TABLE items ADD COLUMN score REAL; INSERT INTO catalog_properties (id,tbl,col,type) VALUES ('qty','items','qty','int'),('score','items','score','number')");
+  db.db.exec("ALTER TABLE items ADD COLUMN score REAL; INSERT INTO catalog_columns (id,tbl,col,type) VALUES ('qty','items','qty','int'),('score','items','score','number')");
   expect((await push(db,[{id:'a',name:'A',qty:'2',score:'2.5',updated_at:T0}])).rejected).toEqual([]);
   expect((await push(db,[{id:'a',qty:'3',score:'4',updated_at:T1}])).rejected).toEqual([]);
   expect(db.db.query('SELECT qty,score,typeof(qty) AS qt,typeof(score) AS st FROM items').get()).toEqual({qty:3,score:4,qt:'integer',st:'real'});
@@ -372,7 +372,7 @@ test('I4: ordered revisions consume original history without aggregate duplicate
 
 test('I7: schema-derived options do not conflict with our own read guards', async () => {
   const db = await fresh();
-  db.db.exec("ALTER TABLE catalog_properties ADD COLUMN options_sql TEXT; UPDATE catalog_properties SET type='select', options_sql=\"SELECT name FROM sqlite_master WHERE type='table'\" WHERE col='name'");
+  db.db.exec("ALTER TABLE catalog_columns ADD COLUMN options_sql TEXT; UPDATE catalog_columns SET type='select', options_sql=\"SELECT name FROM sqlite_master WHERE type='table'\" WHERE col='name'");
   expect((await push(db,[{id:'a',name:'items',updated_at:T0}])).rejected).toEqual([]);
   expect(db.db.query('SELECT name FROM items').get().name).toBe('items');
 });
@@ -465,7 +465,7 @@ test('I4 a cap after a failed batch cannot leave an earlier isolated sibling com
 
 test('N1 empty multi-column options preserve a permitted static value and first-column checks', async () => {
   const db=await fresh();
-  db.db.exec("ALTER TABLE catalog_properties ADD COLUMN options_sql TEXT; CREATE TABLE option_values (code TEXT,label TEXT); UPDATE catalog_properties SET type='select',options='[{\"v\":\"ok\"}]',options_sql='SELECT code,label FROM option_values' WHERE col='name'");
+  db.db.exec("ALTER TABLE catalog_columns ADD COLUMN options_sql TEXT; CREATE TABLE option_values (code TEXT,label TEXT); UPDATE catalog_columns SET type='select',options='[{\"v\":\"ok\"}]',options_sql='SELECT code,label FROM option_values' WHERE col='name'");
   const out=await push(db,[{id:'a',name:'ok',updated_at:T0}]);
   expect(out.upserted).toBe(1);
   expect(out.rejected).toEqual([]);

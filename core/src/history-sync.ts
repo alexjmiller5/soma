@@ -8,7 +8,7 @@ export async function syncDateEvents(db:SqlDriver,post:(route:string,body:Row)=>
   await db.run('CREATE TABLE IF NOT EXISTS _core_date_events(id TEXT PRIMARY KEY,tbl TEXT,row_id TEXT,col TEXT,old TEXT,new TEXT,created_at TEXT,deleted_at TEXT)');
   await db.run('CREATE INDEX IF NOT EXISTS _core_date_lookup ON _core_date_events(tbl,col,row_id)');
   const sources=await db.all(`SELECT DISTINCT d.tbl,d.source_col AS col FROM catalog_history_dates d
-    JOIN catalog_properties p ON p.tbl=d.tbl AND p.col=d.source_col
+    JOIN catalog_columns p ON p.tbl=d.tbl AND p.col=d.source_col
     WHERE d.deleted_at IS NULL AND p.deleted_at IS NULL AND p.type IN ('bool','select','text')`);
   const active=sources.filter(s=>tables.includes(String(s.tbl)));
   for(const old of await db.all('SELECT tbl,col FROM _core_date_sources')) {

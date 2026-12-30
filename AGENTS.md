@@ -101,6 +101,14 @@ reads never provision either store or rewrite saved definitions.
   (`8cbc9a30-891f-4981-af10-a5f2a6148c8c`, 10 minute period, 90 minute grace,
   project email alerts); the laptop sends none.
 - `src/soma/credentials.py` - native macOS Keychain storage; stdlib only.
+- `src/soma/columns_table.py` (client), `core/src/columns-table.ts` (Iris and the
+  hub) and `worker/src/columns-table.js` - move a database that still names the
+  column definitions `catalog_properties` to `catalog_columns`, once, on open.
+  It copies and drops, because ALTER TABLE RENAME fails beside deeply nested
+  views. Every database does it alone and keeps stored timestamps; only the hub
+  logs it and stamps the rows. Replayed DDL under the old name is translated,
+  and the hub refuses definitions sent under the old name (rule `outdated`).
+  Deploy the hub before the clients. `/v1/catalog` still answers `properties`.
 - `src/soma/legacy.py` - adopts a pre-rename install on first use: the old
   `<data home>/life-data` dir (`life.db` -> `soma.db`, files already in the new dir
   win), the hosted hub's previous hostname in prefs and `_sync_state`, and a
@@ -464,11 +472,11 @@ reads never provision either store or rewrite saved definitions.
   `~/.local/share/soma`; the database is `soma.db`. Nothing else may
   hardcode a path.
 - `soma table create` injects sync columns (`id` hex PK, `created_at`,
-  `updated_at` + trigger, `deleted_at`) and writes a `catalog_properties` row
+  `updated_at` + trigger, `deleted_at`) and writes a `catalog_columns` row
   per column from its typed `col:type[!][(a|b|c)]` syntax. Repeatable
   `--description COLUMN=TEXT` supplies descriptions in the same transaction
   as the table, trigger, catalog rows and DDL log. Explicit enforced table
-  invariants on `catalog_properties` check local setters, raw edits and hub
+  invariants on `catalog_columns` check local setters, raw edits and hub
   pushes; user-specific policies stay in runtime catalog rows. `soma check`
   supplies the full table as `changed` for an estate audit, while mutations
   supply only actual changed identities. DDL through `soma sql` is recorded verbatim in
@@ -664,7 +672,7 @@ reads never provision either store or rewrite saved definitions.
   claim), but its cell changes are still logged.
 - **Deleted tables and columns** are hidden and closed to writes, kept in
   full and restorable; the stored flag is `deprecated` (0/1) on
-  `catalog_properties` and on `catalog_tables`. `soma column delete|restore
+  `catalog_columns` and on `catalog_tables`. `soma column delete|restore
   T.c` (`catalog.delete_property`, same switch as `soma column set T.c
   --deprecated 1|0`) and `soma table delete|restore T` (`catalog.delete_table`,
   which refuses engine tables, `_`/`sqlite_`/`catalog_` names and
@@ -711,7 +719,7 @@ reads never provision either store or rewrite saved definitions.
   reenroll, rename, then retire the old names. A 404 (older hub) skips the check. The verb runs one `catalog.write(ddl=True)`: the ALTER, a
   `DROP TRIGGER IF EXISTS` of the old-named trigger and a CREATE of the
   new-named one (all logged, so they replay), then `catalog.rename_refs`:
-  id-keyed rows whose id embeds the table name (`catalog_properties`
+  id-keyed rows whose id embeds the table name (`catalog_columns`
   `<tbl>.<col>`, `catalog_tables`, derived `provenance` `<tbl>:<ref>:<field>`)
   are REKEYED - copy under the new id, soft-delete the old - because an
   in-place id change would leave the hub's copy alive and pull it straight
@@ -952,7 +960,7 @@ per-request or per-row statement must not scan it. `currentRestrictions`
 (`restricted-tables.js`) remembers which rowids are views and re-reads only those,
 anything newer and the newest `_schema_log` id; the same read guards the request,
 so a remembered list never decides alone. An option list over `sqlite_master` or
-`catalog_properties` (`catalogOptions` in `validate.js`) is read once per batch and
+`catalog_columns` (`catalogOptions` in `validate.js`) is read once per batch and
 guarded; lists over other tables stay per row, since the batch can change them.
 Never copy a list into a helper table to save reads: a written row costs 1,000
 times a read one. `json_each` rows bill as reads too.
@@ -1781,7 +1789,7 @@ The hub's endpoint restrictions also apply to online-only lookups.
 
 ## Mirrored reference pairs
 
-`catalog_properties.inverse` pairs two reference columns: `X.a` has
+`catalog_columns.inverse` pairs two reference columns: `X.a` has
 `ref_table = Y, inverse = b` and `Y.b` has `ref_table = X, inverse = a`. Both are
 ordinary `ref`/`multi_ref` columns, either may be edited, and a table may pair
 two of its own columns. A pair is active only while both columns are live and
@@ -1850,7 +1858,7 @@ existing order. A full list rejects restoration even at `max_items = 1`.
   row naming a row that does not name it back, and for a half-declared pair.
   Column and table renames keep `inverse` and `ref_table` in step. `soma doc`
   shows `mirrors Y.b`.
-- **Ordered lists.** `catalog_properties.ordered` (0/1, `soma column set
+- **Ordered lists.** `catalog_columns.ordered` (0/1, `soma column set
   T.c --ordered 1`, refused unless the column is a `multi_ref`; the core
   contract carries it as `Property.ordered`, `soma doc` shows `ordered`) says
   the order of the ids is data. Cells always keep the order written and no
@@ -1899,7 +1907,7 @@ column.
 SQL view whose rows share the table's ids (`--off` clears it). Core's
 `readCatalog` then lends the table each of the view's cataloged columns the
 table does not already hold: a column with `derived_by` = `view:<view>` and
-`immutable`, never a stored `catalog_properties` row. The view compiler joins
+`immutable`, never a stored `catalog_columns` row. The view compiler joins
 the view by `id` only when a lent column is read, filtered or sorted
 (`historySource`). The view must return at most one row per id. The write path
 reads stored columns only, so a lent column is never writable.

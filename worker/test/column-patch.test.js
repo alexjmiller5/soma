@@ -12,12 +12,12 @@ const ctx={waitUntil(){},access:{aud:'fixture',getIdentity:async()=>({email:'own
 function db(){
  const d=new D1Shim();d.db.exec(`
  CREATE TABLE catalog_tables(id TEXT PRIMARY KEY,kind TEXT,deleted_at TEXT);
- CREATE TABLE catalog_properties(id TEXT PRIMARY KEY,tbl TEXT,col TEXT,type TEXT,sort INTEGER,required INTEGER,options TEXT,options_sql TEXT,ref_table TEXT,default_value TEXT,derived_by TEXT,inputs TEXT,deleted_at TEXT);
+ CREATE TABLE catalog_columns(id TEXT PRIMARY KEY,tbl TEXT,col TEXT,type TEXT,sort INTEGER,required INTEGER,options TEXT,options_sql TEXT,ref_table TEXT,default_value TEXT,derived_by TEXT,inputs TEXT,deleted_at TEXT);
  CREATE TABLE catalog_rules(id TEXT PRIMARY KEY,tbl TEXT,kind TEXT,enforce INTEGER,scope TEXT,sql TEXT,deleted_at TEXT);
  CREATE TABLE contacts(id TEXT PRIMARY KEY,name TEXT,enabled INTEGER,updated_at TEXT,hub_at TEXT,deleted_at TEXT);
  INSERT INTO contacts VALUES ('a','<person-1>',0,'${time}',NULL,NULL);
  INSERT INTO catalog_tables VALUES ('contacts','table',NULL);
- INSERT INTO catalog_properties(id,tbl,col,type,required,options) VALUES
+ INSERT INTO catalog_columns(id,tbl,col,type,required,options) VALUES
  ('contacts.name','contacts','name','text',1,NULL),
  ('contacts.enabled','contacts','enabled','int',0,'[{"v":0},{"v":1}]');
  `);return d;
@@ -131,13 +131,13 @@ test('live-row patch preserves a deletion invariant grouping several tables in o
 });
 
 test('derived tables accept patches that touch neither derived values nor their inputs',async()=>{
- const derived=`INSERT INTO catalog_properties(id,tbl,col,type,required,derived_by,inputs) VALUES ('contacts.name','contacts','name','text',0,'http:lookup','["id"]')`;
+ const derived=`INSERT INTO catalog_columns(id,tbl,col,type,required,derived_by,inputs) VALUES ('contacts.name','contacts','name','text',0,'http:lookup','["id"]')`;
  const {call,data}=await setup([...scopes,'tables:patch:contacts:name']);
- data.db.exec(`DELETE FROM catalog_properties WHERE id='contacts.name';${derived}`);
+ data.db.exec(`DELETE FROM catalog_columns WHERE id='contacts.name';${derived}`);
  expect((await call('/v1/rows/patch',patch())).status).toBe(200);
  const revision=data.db.query('SELECT updated_at,hub_at FROM contacts').get();
  expect((await call('/v1/rows/patch',patch({name:'changed'},{expected_revision:revision}))).status).toBe(403);
- data.db.exec(`UPDATE catalog_properties SET inputs='["id","enabled"]' WHERE id='contacts.name'`);
+ data.db.exec(`UPDATE catalog_columns SET inputs='["id","enabled"]' WHERE id='contacts.name'`);
  expect((await call('/v1/rows/patch',patch({enabled:0},{expected_revision:revision}))).status).toBe(403);
  expect(data.db.query('SELECT name,enabled FROM contacts').get()).toEqual({name:'<person-1>',enabled:1});
 });

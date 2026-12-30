@@ -9,15 +9,15 @@ async function fixture() {
   const db=new TestSql();dbs.push(db);
   for(const ddl of schema)await db.run(ddl);
   await db.run('ALTER TABLE items ADD COLUMN state TEXT');
-  await db.run('ALTER TABLE catalog_properties ADD COLUMN source TEXT');
-  await db.run('ALTER TABLE catalog_properties ADD COLUMN source_ref TEXT');
+  await db.run('ALTER TABLE catalog_columns ADD COLUMN source TEXT');
+  await db.run('ALTER TABLE catalog_columns ADD COLUMN source_ref TEXT');
   await db.run('CREATE TABLE catalog_tables(id TEXT PRIMARY KEY,kind TEXT,display TEXT,deleted_at TEXT)');
   await db.run("INSERT INTO catalog_tables(id,kind,display) VALUES ('items','table','name')");
-  await db.run("INSERT INTO catalog_properties(id,tbl,col,type,options) VALUES ('items.name','items','name','text',NULL),('items.qty','items','qty','int',NULL),('items.state','items','state','select','[{\"v\":\"Open\"},{\"v\":\"Closed\"}]')");
+  await db.run("INSERT INTO catalog_columns(id,tbl,col,type,options) VALUES ('items.name','items','name','text',NULL),('items.qty','items','qty','int',NULL),('items.state','items','state','select','[{\"v\":\"Open\"},{\"v\":\"Closed\"}]')");
   for(const id of ['a','b'])await db.run('INSERT INTO items(id,name,qty,state,created_at,updated_at) VALUES (?,?,?,?,?,?)',[id,'Original',3,'Open',T0,T0]);
   for(const ddl of manifest.ddl)await db.run(ddl);
   await db.run('INSERT INTO catalog_tables(id,kind,display) VALUES (?,?,?)',[manifest.table.id,manifest.table.kind,manifest.table.display]);
-  for(const p of manifest.properties){const keys=Object.keys(p);await db.run(`INSERT INTO catalog_properties(${keys.join(',')}) VALUES (${keys.map(()=>'?').join(',')})`,Object.values(p) as core.Value[]);}
+  for(const p of manifest.properties){const keys=Object.keys(p);await db.run(`INSERT INTO catalog_columns(${keys.join(',')}) VALUES (${keys.map(()=>'?').join(',')})`,Object.values(p) as core.Value[]);}
   const h=core.createCoreHandlers(db,()=>{throw Error('Actions must use local writes');},'fixture');
   const definition:core.SavedViewDefinition={version:2,columns:['state'],actions:[{id:'close',label:'Close',values:{state:'Closed'}}],layout:[{kind:'action',id:'close'},{kind:'column',id:'state'}]};
   const view=await core.saveView(db,{table:'items',name:'Review',definition});
@@ -104,7 +104,7 @@ test.each(['id','created_at','updated_at','hub_at','deleted_at','missing'])('act
 });
 
 test.each(['immutable=1',"derived_by='http:fixture'"])('catalog write restrictions apply to actions: %s',async change=>{
-  const {db,run}=await fixture();await db.run(`UPDATE catalog_properties SET ${change} WHERE col='state'`);
+  const {db,run}=await fixture();await db.run(`UPDATE catalog_columns SET ${change} WHERE col='state'`);
   await expect(run()).rejects.toThrow();expect(await item(db)).toMatchObject({state:'Open'});expect(await history(db)).toEqual([]);
   expect((await core.listViews(db,{table:'items'})).views[0].unavailable).toBeTruthy();
 });

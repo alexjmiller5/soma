@@ -87,7 +87,7 @@ const SCHEMA_STAMP="SELECT count(*) AS n,total(length(sql)) AS l FROM sqlite_mas
 const stampKey=row=>`${row?.n}:${row?.l}`;
 export const schemaStamp=async db=>stampKey(await db.prepare(SCHEMA_STAMP).first());
 const OBJECTS="SELECT name,type,tbl_name,sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY name";
-const CATALOG_SQL=[['catalog_properties',['options_sql','default_value','ref_table','derived_by']],['catalog_rules',['sql']]];
+const CATALOG_SQL=[['catalog_columns',['options_sql','default_value','ref_table','derived_by']],['catalog_rules',['sql']]];
 function checkObjects(objects,schemas){
   for(const object of objects){
     if(!reserved(object.sql))continue;

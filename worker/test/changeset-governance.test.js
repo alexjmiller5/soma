@@ -18,13 +18,13 @@ async function fixture(){
   const mint=await hub.fetch(new Request('https://hub.test/v1/tokens/create',{method:'POST',headers:{Authorization:'Bearer operator'},body:JSON.stringify({name:'agent',scopes:'tables:read'})}),env,ctx);
   const agent=(await mint.json()).token;
   env.DB.db.exec(`CREATE TABLE catalog_tables(id TEXT PRIMARY KEY,kind TEXT,deleted_at TEXT);
-    CREATE TABLE catalog_properties(id TEXT PRIMARY KEY,tbl TEXT,col TEXT,type TEXT,sort INTEGER,required INTEGER,options TEXT,options_sql TEXT,ref_table TEXT,default_value TEXT,derived_by TEXT,inputs TEXT,deleted_at TEXT);
+    CREATE TABLE catalog_columns(id TEXT PRIMARY KEY,tbl TEXT,col TEXT,type TEXT,sort INTEGER,required INTEGER,options TEXT,options_sql TEXT,ref_table TEXT,default_value TEXT,derived_by TEXT,inputs TEXT,deleted_at TEXT);
     CREATE TABLE catalog_rules(id TEXT PRIMARY KEY,tbl TEXT,kind TEXT,enforce INTEGER,scope TEXT,sql TEXT,deleted_at TEXT);
     CREATE TABLE buckets(id TEXT PRIMARY KEY,label TEXT,note TEXT,updated_at TEXT,deleted_at TEXT,hub_at TEXT);
     CREATE TABLE entries(id TEXT PRIMARY KEY,bucket TEXT,qty INTEGER,updated_at TEXT,deleted_at TEXT,hub_at TEXT);
     INSERT INTO buckets VALUES('b','whole','keep','${old}',NULL,NULL);
     INSERT INTO catalog_tables VALUES('buckets','table',NULL),('entries','table',NULL);
-    INSERT INTO catalog_properties(id,tbl,col,type,ref_table) VALUES('label','buckets','label','text',NULL),('bucket','entries','bucket','ref','buckets'),('qty','entries','qty','int',NULL);
+    INSERT INTO catalog_columns(id,tbl,col,type,ref_table) VALUES('label','buckets','label','text',NULL),('bucket','entries','bucket','ref','buckets'),('qty','entries','qty','int',NULL);
     INSERT INTO catalog_rules VALUES('entry-xor','entries','invariant',1,'table',
       'SELECT c.id FROM changed c JOIN buckets b ON b.id=c.bucket WHERE c.deleted_at IS NULL AND b.label IS NOT NULL',NULL);
     INSERT INTO catalog_rules VALUES('bucket-xor','buckets','invariant',1,'table',
@@ -160,7 +160,7 @@ test('insert-only evidence joins the approval and an existing edge can never be 
   const f=await fixture(),db=f.env.DB;
   db.db.exec(`CREATE TABLE provenance(id TEXT PRIMARY KEY,detail TEXT,updated_at TEXT,deleted_at TEXT,hub_at TEXT);
     INSERT INTO catalog_tables VALUES('provenance','table',NULL);
-    INSERT INTO catalog_properties(id,tbl,col,type) VALUES('evidence-detail','provenance','detail','text');`);
+    INSERT INTO catalog_columns(id,tbl,col,type) VALUES('evidence-detail','provenance','detail','text');`);
   const withEvidence={...input,operations:[...input.operations,{kind:'create',table:'provenance',id:'edge',expected_revision:null,values:{detail:'retained-proof'}}]};
   const p=await f.call(prefix+'preview',withEvidence,f.agent);expect(p.body.kind).toBe('success');
   const created=await f.call(prefix+'proposals/create',{previewToken:p.body.value.previewToken,idempotencyKey:'evidence-create'},f.agent);
@@ -245,7 +245,7 @@ test('caller-supplied identity permits a native random ID default without evalua
   const f=await fixture();
   f.env.DB.db.exec(`CREATE TABLE items(id TEXT PRIMARY KEY DEFAULT(lower(hex(randomblob(16)))),value TEXT,updated_at TEXT,deleted_at TEXT,hub_at TEXT);
     INSERT INTO catalog_tables VALUES('items','table',NULL);
-    INSERT INTO catalog_properties(id,tbl,col,type) VALUES('item-value','items','value','text');`);
+    INSERT INTO catalog_columns(id,tbl,col,type) VALUES('item-value','items','value','text');`);
   await f.call('schema/pull');
   const request={operations:[{kind:'create',table:'items',id:'fixed',expected_revision:null,values:{value:'retained'}}],reads:[]};
   const r=await f.call(prefix+'preview',request,f.agent);

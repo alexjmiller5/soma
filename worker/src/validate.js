@@ -8,7 +8,7 @@ import {assertPublicSql} from './governance-isolation.js';
 export { allowed, ident, qident, validEditTimestamp, validateRow };
 
 // provenance is engine-created but validated like a user table: clients write edges into it.
-const ENGINE_TABLES = new Set(["catalog_tables", "catalog_properties", "catalog_rules", "catalog_log", "history"]);
+const ENGINE_TABLES = new Set(["catalog_tables", "catalog_columns", "catalog_rules", "catalog_log", "history"]);
 
 export async function sha256hex(text) {
   const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
@@ -16,8 +16,8 @@ export async function sha256hex(text) {
 }
 
 const TABLE_EXISTS = "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?";
-const PUSH_TABLES = "SELECT name FROM sqlite_master WHERE type='table' AND name IN (?,'catalog_properties','catalog_tables')";
-const PROPERTIES = "SELECT * FROM catalog_properties WHERE deleted_at IS NULL AND tbl = ? ORDER BY sort, col";
+const PUSH_TABLES = "SELECT name FROM sqlite_master WHERE type='table' AND name IN (?,'catalog_columns','catalog_tables')";
+const PROPERTIES = "SELECT * FROM catalog_columns WHERE deleted_at IS NULL AND tbl = ? ORDER BY sort, col";
 const CATALOG_TABLE = 'SELECT * FROM catalog_tables WHERE id=? AND deleted_at IS NULL';
 // Every table and trigger a write can meet, read once per attempt.
 export const SCHEMA = "SELECT name, sql, type FROM sqlite_master WHERE type IN ('table','trigger') AND name NOT LIKE '_cf_%' AND name NOT GLOB '_life_write_*' ORDER BY name";
@@ -30,13 +30,13 @@ export const TABLE_INFO = 'SELECT * FROM pragma_table_info(?) ORDER BY cid';
 // An update also asks propertiesFor on its own, before validation.
 export const pushSchemaReads = (table, insertOnly) => [
   [PUSH_TABLES, [table], false], [TABLE_INFO, [table], false],
-  ...(insertOnly ? [] : [[TABLE_EXISTS, ['catalog_properties'], true]]),
+  ...(insertOnly ? [] : [[TABLE_EXISTS, ['catalog_columns'], true]]),
 ];
 export function pushRowReads(table, names, ids) {
   const list = [];
   if (names.has(table)) for (let i = 0; i < ids.length; i += 90) list.push([storedRows(table, ids.slice(i, i + 90)), ids.slice(i, i + 90), false]);
   if (ENGINE_TABLES.has(table)) return list;
-  if (names.has('catalog_properties')) list.push([PROPERTIES, [table], false]);
+  if (names.has('catalog_columns')) list.push([PROPERTIES, [table], false]);
   if (names.has('catalog_tables')) list.push([CATALOG_TABLE, [table], true]);
   return list;
 }
@@ -46,7 +46,7 @@ export const propertyReads = (tables) => tables.filter((t) => !ENGINE_TABLES.has
 // Option lists read only from the schema or the property catalog, which no row
 // write changes, so the guarded read before a batch holds for all its rows. One
 // plain SELECT: any other table, subquery, join or comment is judged per row.
-export const catalogOptions = (sql) => /^\s*SELECT\s+(?:DISTINCT\s+)?\w+\s+FROM\s+(?:sqlite_master|catalog_properties)(?:\s+WHERE\s(?:(?!--|\/\*|\b(?:SELECT|FROM|JOIN|UNION|INTERSECT|EXCEPT)\b|\bIN\b(?!\s*\())[^])*)?$/i.test(sql);
+export const catalogOptions = (sql) => /^\s*SELECT\s+(?:DISTINCT\s+)?\w+\s+FROM\s+(?:sqlite_master|catalog_columns)(?:\s+WHERE\s(?:(?!--|\/\*|\b(?:SELECT|FROM|JOIN|UNION|INTERSECT|EXCEPT)\b|\bIN\b(?!\s*\())[^])*)?$/i.test(sql);
 const REF_TARGET = "SELECT 1 FROM sqlite_master WHERE type IN ('table','view') AND name=?";
 const liveRefs = (p) => `SELECT value AS id FROM json_each(?) AS j WHERE ${liveRef(p.ref_table, 'j.value')}`;
 
@@ -84,7 +84,7 @@ export const dependencyReads = (props, rows) => [
 ];
 
 export async function propertiesFor(db, table, cataloged = null) {
-  if (ENGINE_TABLES.has(table) || !(cataloged ?? await tableExists(db, "catalog_properties"))) return [];
+  if (ENGINE_TABLES.has(table) || !(cataloged ?? await tableExists(db, "catalog_columns"))) return [];
   const { results } = await db
     .prepare(PROPERTIES)
     .bind(table).all();
@@ -157,7 +157,7 @@ export async function validatePush(db, table, rows, storageDb = null, insertOnly
     // Ignored content must not reach catalog lookups, validation or defaults.
     if (!rows.length) return {accepted:[],rejected,existing,expected:[],transitions:[],props:[]};
   }
-  const props = await propertiesFor(db, table, names.has("catalog_properties"));
+  const props = await propertiesFor(db, table, names.has("catalog_columns"));
   // Read as scopes.js reads it, so a scoped write shares the guarded read.
   const deleted = !ENGINE_TABLES.has(table) && names.has("catalog_tables")
     && (await db.prepare(CATALOG_TABLE).bind(table).first());

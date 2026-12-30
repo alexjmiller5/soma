@@ -53,9 +53,9 @@ export async function planPreview(db,tenant,args,{actor=null,operationId=null}={
   await assertGenericState(view);
   await view.prepare('SELECT version FROM _governance_invalidations WHERE tbl=? AND row_id=?').bind(target.table,target.rowId).all();
   // Check every declared reference grant before following a reference table.
-  const propsExist=await view.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='catalog_properties'").first();
+  const propsExist=await view.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='catalog_columns'").first();
   if(!propsExist)throw new ScopeDenied();
-  const {results:props}=await view.prepare('SELECT * FROM catalog_properties WHERE tbl=? AND deleted_at IS NULL ORDER BY id').bind(target.table).all();
+  const {results:props}=await view.prepare('SELECT * FROM catalog_columns WHERE tbl=? AND deleted_at IS NULL ORDER BY id').bind(target.table).all();
   for(const p of props)if(p.ref_table && !permits(tenant,{table:p.ref_table,rowId:target.rowId}))throw new ScopeDenied();
   const schema=await scopedTable(view,target.table,true,[target.rowId]);
   if(!await hasContinuityGuards(view,target.table))throw new ScopeDenied();

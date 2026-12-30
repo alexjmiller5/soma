@@ -15,14 +15,14 @@ function hub() {
   const db = new D1Shim();
   db.db.exec(`
     CREATE TABLE catalog_tables (id TEXT PRIMARY KEY, kind TEXT, deleted_at TEXT);
-    CREATE TABLE catalog_properties (id TEXT PRIMARY KEY, tbl TEXT, col TEXT, label TEXT, sort INTEGER, type TEXT, required INTEGER, default_value TEXT, options TEXT, options_sql TEXT, min_items INTEGER, max_items INTEGER, pattern TEXT, ref_table TEXT, inverse TEXT, derived_by TEXT, inputs TEXT, immutable INTEGER, deprecated INTEGER, ${sync});
+    CREATE TABLE catalog_columns (id TEXT PRIMARY KEY, tbl TEXT, col TEXT, label TEXT, sort INTEGER, type TEXT, required INTEGER, default_value TEXT, options TEXT, options_sql TEXT, min_items INTEGER, max_items INTEGER, pattern TEXT, ref_table TEXT, inverse TEXT, derived_by TEXT, inputs TEXT, immutable INTEGER, deprecated INTEGER, ${sync});
     CREATE TABLE history (id TEXT PRIMARY KEY, tbl TEXT, row_id TEXT, col TEXT, old TEXT, new TEXT, origin TEXT, ${sync});
     CREATE TABLE groups (id TEXT PRIMARY KEY, name TEXT, item_ids TEXT, task_ids TEXT, ${sync});
     CREATE TABLE items (id TEXT PRIMARY KEY, name TEXT, group_ids TEXT, plain_ids TEXT, ${sync});
     CREATE TABLE tasks (id TEXT PRIMARY KEY, group_id TEXT, ${sync});
     CREATE TABLE nodes (id TEXT PRIMARY KEY, up TEXT, down TEXT, ${sync});
     INSERT INTO catalog_tables(id,kind) VALUES ('groups','table'),('items','table'),('tasks','table'),('nodes','table');
-    INSERT INTO catalog_properties(id,tbl,col,type,ref_table,inverse) VALUES
+    INSERT INTO catalog_columns(id,tbl,col,type,ref_table,inverse) VALUES
       ('groups.name','groups','name','text',NULL,NULL),
       ('groups.item_ids','groups','item_ids','multi_ref','items','group_ids'),
       ('groups.task_ids','groups','task_ids','multi_ref','tasks','group_id'),
@@ -187,7 +187,7 @@ test("new rows that name each other land in either order", async () => {
 
 test("a full counterpart list rejects that row alone", async () => {
   const db = hub();
-  db.db.exec("UPDATE catalog_properties SET max_items=1 WHERE id='groups.item_ids'; UPDATE catalog_properties SET max_items=2 WHERE id='groups.task_ids'");
+  db.db.exec("UPDATE catalog_columns SET max_items=1 WHERE id='groups.item_ids'; UPDATE catalog_columns SET max_items=2 WHERE id='groups.task_ids'");
   await accepted(db, "tasks", [{ id: "t1", group_id: "g1", updated_at: at(1) }, { id: "t2", group_id: "g1", updated_at: at(1) }]);
   const out = await push(db, "tasks", [{ id: "t3", group_id: "g1", updated_at: at(2) }, { id: "t4", group_id: "g2", updated_at: at(2) }]);
   expect(out.upserted).toBe(1);
@@ -209,7 +209,7 @@ test("a conditional patch is a claim and mirrors like a push", async () => {
 test("unpaired and half-declared columns write nothing else", async () => {
   const db = hub();
   await accepted(db, "items", [{ id: "i1", plain_ids: list(["g1"]), updated_at: at(1) }]);
-  db.db.exec("UPDATE catalog_properties SET inverse=NULL WHERE id='groups.item_ids'");
+  db.db.exec("UPDATE catalog_columns SET inverse=NULL WHERE id='groups.item_ids'");
   await accepted(db, "items", [{ id: "i1", group_ids: list(["g1"]), updated_at: at(2) }]);
   expect(row(db, "items", "i1").group_ids).toBe('["g1"]'); // an ordinary column again: a plain claim
   expect(db.db.query("SELECT id FROM groups WHERE item_ids IS NOT NULL OR updated_at<>? OR hub_at<>?").all(T0, T0)).toEqual([]);
@@ -234,10 +234,10 @@ test("a wide push mirrors within D1's statement, parameter and compound limits",
   const db = new LimitedD1();
   try {
     for (const sql of [
-      `CREATE TABLE catalog_properties (id TEXT PRIMARY KEY, tbl TEXT, col TEXT, sort INTEGER, type TEXT, options TEXT, options_sql TEXT, max_items INTEGER, ref_table TEXT, inverse TEXT, derived_by TEXT, default_value TEXT, inputs TEXT, ${sync})`,
+      `CREATE TABLE catalog_columns (id TEXT PRIMARY KEY, tbl TEXT, col TEXT, sort INTEGER, type TEXT, options TEXT, options_sql TEXT, max_items INTEGER, ref_table TEXT, inverse TEXT, derived_by TEXT, default_value TEXT, inputs TEXT, ${sync})`,
       `CREATE TABLE groups (id TEXT PRIMARY KEY, item_ids TEXT, ${sync})`,
       `CREATE TABLE items (id TEXT PRIMARY KEY, group_ids TEXT, ${sync})`,
-      "INSERT INTO catalog_properties(id,tbl,col,type,ref_table,inverse) VALUES ('groups.item_ids','groups','item_ids','multi_ref','items','group_ids'),('items.group_ids','items','group_ids','multi_ref','groups','item_ids')",
+      "INSERT INTO catalog_columns(id,tbl,col,type,ref_table,inverse) VALUES ('groups.item_ids','groups','item_ids','multi_ref','items','group_ids'),('items.group_ids','items','group_ids','multi_ref','groups','item_ids')",
       `INSERT INTO groups(id,updated_at,hub_at) SELECT 'g' || value,'${T0}','${T0}' FROM json_each('${JSON.stringify([...Array(120).keys()])}')`,
     ]) await db.prepare(sql).run();
     const rows = [...Array(300).keys()].map((i) => ({ id: `i${i}`, group_ids: list([`g${i % 120}`, `g${(i + 1) % 120}`, `g${(i + 7) % 120}`]), updated_at: at(1) }));
@@ -254,10 +254,10 @@ test("a counterpart list far past one JSON chunk still takes a link, up to the c
   const db = new LimitedD1();
   try {
     for (const sql of [
-      `CREATE TABLE catalog_properties (id TEXT PRIMARY KEY, tbl TEXT, col TEXT, sort INTEGER, type TEXT, options TEXT, options_sql TEXT, max_items INTEGER, ref_table TEXT, inverse TEXT, derived_by TEXT, default_value TEXT, inputs TEXT, ${sync})`,
+      `CREATE TABLE catalog_columns (id TEXT PRIMARY KEY, tbl TEXT, col TEXT, sort INTEGER, type TEXT, options TEXT, options_sql TEXT, max_items INTEGER, ref_table TEXT, inverse TEXT, derived_by TEXT, default_value TEXT, inputs TEXT, ${sync})`,
       `CREATE TABLE groups (id TEXT PRIMARY KEY, item_ids TEXT, ${sync})`,
       `CREATE TABLE items (id TEXT PRIMARY KEY, group_ids TEXT, ${sync})`,
-      "INSERT INTO catalog_properties(id,tbl,col,type,ref_table,inverse) VALUES ('groups.item_ids','groups','item_ids','multi_ref','items','group_ids'),('items.group_ids','items','group_ids','multi_ref','groups','item_ids')",
+      "INSERT INTO catalog_columns(id,tbl,col,type,ref_table,inverse) VALUES ('groups.item_ids','groups','item_ids','multi_ref','items','group_ids'),('items.group_ids','items','group_ids','multi_ref','groups','item_ids')",
     ]) await db.prepare(sql).run();
     const held = (n) => list([...Array(n).keys()].map((i) => String(i).padStart(32, "0")));
     await db.prepare(`INSERT INTO groups(id,item_ids,updated_at,hub_at) VALUES ('g0',?,'${T0}','${T0}'),('g1',?,'${T0}','${T0}')`).bind(held(20000), held(31500)).run();
@@ -286,7 +286,7 @@ test("a push whose links span too many rows asks for a smaller batch, and one lo
 // An ordered list: the order of its ids is the owner's data.
 function ordered() {
   const db = hub();
-  db.db.exec("ALTER TABLE catalog_properties ADD COLUMN ordered INTEGER; UPDATE catalog_properties SET ordered=1 WHERE id='items.group_ids'");
+  db.db.exec("ALTER TABLE catalog_columns ADD COLUMN ordered INTEGER; UPDATE catalog_columns SET ordered=1 WHERE id='items.group_ids'");
   return db;
 }
 const reorder = (stamp) => [[{ id: "i1", group_ids: list(["g2", "g1"]), updated_at: stamp }],
@@ -340,11 +340,11 @@ test("a new task mirrors its project and parent in one D1 push", async () => {
   const db = new LimitedD1();
   try {
     for (const sql of [
-      `CREATE TABLE catalog_properties (id TEXT PRIMARY KEY, tbl TEXT, col TEXT, sort INTEGER, type TEXT, options TEXT, options_sql TEXT, max_items INTEGER, ref_table TEXT, inverse TEXT, derived_by TEXT, default_value TEXT, inputs TEXT, ${sync})`,
+      `CREATE TABLE catalog_columns (id TEXT PRIMARY KEY, tbl TEXT, col TEXT, sort INTEGER, type TEXT, options TEXT, options_sql TEXT, max_items INTEGER, ref_table TEXT, inverse TEXT, derived_by TEXT, default_value TEXT, inputs TEXT, ${sync})`,
       `CREATE TABLE projects (id TEXT PRIMARY KEY, task_ids TEXT, ${sync})`,
       `CREATE TABLE tasks (id TEXT PRIMARY KEY, project_ids TEXT, parent_task_ids TEXT, child_task_ids TEXT, ${sync})`,
       `CREATE TABLE history (id TEXT PRIMARY KEY, tbl TEXT, row_id TEXT, col TEXT, old TEXT, new TEXT, origin TEXT, ${sync})`,
-      "INSERT INTO catalog_properties(id,tbl,col,type,ref_table,inverse) VALUES ('projects.task_ids','projects','task_ids','multi_ref','tasks','project_ids'),('tasks.project_ids','tasks','project_ids','multi_ref','projects','task_ids'),('tasks.parent_task_ids','tasks','parent_task_ids','multi_ref','tasks','child_task_ids'),('tasks.child_task_ids','tasks','child_task_ids','multi_ref','tasks','parent_task_ids')",
+      "INSERT INTO catalog_columns(id,tbl,col,type,ref_table,inverse) VALUES ('projects.task_ids','projects','task_ids','multi_ref','tasks','project_ids'),('tasks.project_ids','tasks','project_ids','multi_ref','projects','task_ids'),('tasks.parent_task_ids','tasks','parent_task_ids','multi_ref','tasks','child_task_ids'),('tasks.child_task_ids','tasks','child_task_ids','multi_ref','tasks','parent_task_ids')",
       `INSERT INTO projects(id,updated_at,hub_at) VALUES ('p','${T0}','${T0}')`,
       `INSERT INTO tasks(id,updated_at,hub_at) VALUES ('parent','${T0}','${T0}')`,
     ]) await db.prepare(sql).run();
@@ -392,7 +392,7 @@ test("a D1 compound limit leaves the failed push retryable and the mirrors untou
 
 test("restoring a deleted link cannot evict the new holder of a full list", async () => {
   const db = hub();
-  db.db.exec("UPDATE catalog_properties SET max_items=1 WHERE id='groups.task_ids'");
+  db.db.exec("UPDATE catalog_columns SET max_items=1 WHERE id='groups.task_ids'");
   const send = (id, n, deleted_at) => ROUTES["/v1/rows/push"]({
     table: "tasks", columns: ["id", "group_id", "deleted_at", "updated_at"],
     rows: [{ id, group_id: "g1", deleted_at, updated_at: at(n) }],

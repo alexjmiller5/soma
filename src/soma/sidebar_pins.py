@@ -20,15 +20,13 @@ def recognized(conn):
     normalize = lambda sql: re.sub(r"\s+", " ", sql).strip()
     if [normalize(row["sql"]) for row in schema] != [normalize(sql) for sql in expected["ddl"]]:
         return False
-    if not all(
-        catalog._table_exists(conn, name) for name in ("catalog_tables", "catalog_properties")
-    ):
+    if not all(catalog._table_exists(conn, name) for name in ("catalog_tables", "catalog_columns")):
         return False
     table = conn.execute(
         "SELECT * FROM catalog_tables WHERE id='sidebar_pins' AND deleted_at IS NULL"
     ).fetchone()
     props = conn.execute(
-        "SELECT * FROM catalog_properties WHERE tbl='sidebar_pins' AND deleted_at IS NULL"
+        "SELECT * FROM catalog_columns WHERE tbl='sidebar_pins' AND deleted_at IS NULL"
     ).fetchall()
     if not table or any(table[key] != value for key, value in expected["table"].items()):
         return False
@@ -58,14 +56,14 @@ def provision(path):
             conn.execute("INSERT INTO _schema_log(ddl) VALUES (?)", (sql,))
         for table, rows in [
             ("catalog_tables", [expected["table"]]),
-            ("catalog_properties", expected["properties"]),
+            ("catalog_columns", expected["properties"]),
         ]:
             for row in rows:
                 catalog._upsert_in(
                     conn, table, row["id"], {k: v for k, v in row.items() if k != "id"}
                 )
 
-    catalog.write(path, run, ddl=True, only={"catalog_properties"})
+    catalog.write(path, run, ddl=True, only={"catalog_columns"})
 
 
 def rename(conn, old, new):

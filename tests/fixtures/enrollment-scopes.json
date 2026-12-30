@@ -15,7 +15,7 @@
     {"name": "whole-table read and write", "scopes": ["tables:read:flights", "tables:write:flights"], "valid": true},
     {"name": "whole-table grant on history", "scopes": ["tables:read:history"], "valid": false},
     {"name": "whole-table grant on provenance", "scopes": ["tables:write:Provenance"], "valid": false},
-    {"name": "whole-table grant on catalog table", "scopes": ["tables:read:catalog_properties"], "valid": false},
+    {"name": "whole-table grant on catalog table", "scopes": ["tables:read:catalog_columns"], "valid": false},
     {"name": "whole-table grant on sqlite table", "scopes": ["tables:read:sqlite_master"], "valid": false},
     {"name": "whole-table grant on internal table", "scopes": ["tables:read:_tokens"], "valid": false},
     {"name": "delete with revision reads", "scopes": ["tables:delete:events", "tables:read:events:id", "tables:read:events:updated_at", "tables:read:events:hub_at"], "valid": true},

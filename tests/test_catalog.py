@@ -90,15 +90,15 @@ def test_ensure_catalog_creates_logged_tables(db):
     }
     assert {
         "catalog_tables",
-        "catalog_properties",
+        "catalog_columns",
         "catalog_rules",
         "provenance",
         "catalog_log",
     } <= names
     ddls = [r["ddl"] for r in execute_sql(db, "SELECT ddl FROM _schema_log")]
-    assert any("catalog_properties" in d for d in ddls)
+    assert any("catalog_columns" in d for d in ddls)
     ensure_catalog(db)  # idempotent
-    assert len([d for d in ddls if 'CREATE TABLE "catalog_properties"' in d]) == 1
+    assert len([d for d in ddls if 'CREATE TABLE "catalog_columns"' in d]) == 1
 
 
 def test_ensure_catalog_creates_engine_indexes_unlogged(db):
@@ -155,7 +155,7 @@ def test_rm_property_soft_deletes(db):
     rm_property(db, "places", "status")
     with connect(db) as conn:
         assert properties(conn, "places") == []
-    row = execute_sql(db, "SELECT deleted_at FROM catalog_properties WHERE id='places.status'")[0]
+    row = execute_sql(db, "SELECT deleted_at FROM catalog_columns WHERE id='places.status'")[0]
     assert row["deleted_at"] is not None
 
 
@@ -186,7 +186,7 @@ def test_catalog_writes_are_logged(db):
         db,
         "SELECT tbl, row_id, action FROM catalog_log WHERE row_id IN ('places.status', 'r1') ORDER BY created_at",
     )
-    assert log[0] == {"tbl": "catalog_properties", "row_id": "places.status", "action": "set"}
+    assert log[0] == {"tbl": "catalog_columns", "row_id": "places.status", "action": "set"}
     assert log[1] == {"tbl": "catalog_rules", "row_id": "r1", "action": "set"}
 
 
@@ -415,10 +415,8 @@ def test_uncataloged_table_is_unconstrained(db):
 
 def test_engine_tables_are_never_validated_against_themselves(db):
     _places(db)
-    set_property(db, "catalog_properties", "type", type="select", options=[{"v": "text"}])
-    set_property(
-        db, "places", "extra", type="url"
-    )  # would fail if catalog_properties were validated
+    set_property(db, "catalog_columns", "type", type="select", options=[{"v": "text"}])
+    set_property(db, "places", "extra", type="url")  # would fail if catalog_columns were validated
 
 
 # --- invariants -----------------------------------------------------------

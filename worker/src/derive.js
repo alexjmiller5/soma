@@ -525,11 +525,11 @@ export async function sweep(db, env, { limit = 50, fetchImpl = fetch, page = CHU
   const out = { derived: 0, failed: [] };
   const targets = loadDerivations(env);
   const catalog = await db
-    .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='catalog_properties'")
+    .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='catalog_columns'")
     .first();
   if (!catalog) return out; // a hub with no catalog yet
   const { results: tables } = await db
-    .prepare("SELECT DISTINCT tbl FROM catalog_properties WHERE deleted_at IS NULL AND derived_by LIKE 'http:%' ORDER BY tbl")
+    .prepare("SELECT DISTINCT tbl FROM catalog_columns WHERE deleted_at IS NULL AND derived_by LIKE 'http:%' ORDER BY tbl")
     .all();
   if (!tables?.length) return out;
   await db.prepare(CURSORS).run();

@@ -9,14 +9,14 @@ afterEach(() => { for (const db of databases.splice(0)) db.close(); });
 async function films() {
   const db = new TestSql(); databases.push(db.db);
   for (const ddl of schema.slice(1)) await db.run(ddl);
-  await db.run('ALTER TABLE catalog_properties ADD COLUMN source TEXT');
-  await db.run('ALTER TABLE catalog_properties ADD COLUMN source_ref TEXT');
+  await db.run('ALTER TABLE catalog_columns ADD COLUMN source TEXT');
+  await db.run('ALTER TABLE catalog_columns ADD COLUMN source_ref TEXT');
   await db.run('CREATE TABLE catalog_tables(id TEXT PRIMARY KEY,kind TEXT,display TEXT,deleted_at TEXT)');
   await db.run('CREATE TABLE films(id TEXT PRIMARY KEY,title TEXT,seen TEXT,at TEXT,minutes INTEGER,price REAL,genre TEXT,liked INTEGER,text TEXT,created_at TEXT,updated_at TEXT,deleted_at TEXT,hub_at TEXT)');
   await db.run("INSERT INTO catalog_tables(id,kind,display) VALUES ('films','table','title')");
   for (const [col, type, options] of [['title', 'text'], ['seen', 'date'], ['at', 'datetime'], ['minutes', 'int'], ['price', 'number'],
     ['genre', 'select', '[{"v":"Drama"},{"v":"Action"}]'], ['liked', 'bool'], ['text', 'text']])
-    await db.run('INSERT INTO catalog_properties(id,tbl,col,type,options) VALUES (?,?,?,?,?)', [`films.${col}`, 'films', col!, type!, options ?? null]);
+    await db.run('INSERT INTO catalog_columns(id,tbl,col,type,options) VALUES (?,?,?,?,?)', [`films.${col}`, 'films', col!, type!, options ?? null]);
   const rows: Value[][] = [
     ['a', 'Alpha', '2026-01-31', '2026-02-01T04:59:00.000Z', 100, 0.1, 'Drama', 1, null],
     ['b', 'Beta', '2026-01-02', '2026-02-01T05:00:00.000Z', 90, 0.3, 'Action', 0, null],
@@ -136,7 +136,7 @@ test('a saved view keeps its grouping, refuses a broken one, and names the colum
   const db = await films();
   for (const ddl of fixture.ddl) await db.run(ddl);
   await db.run('INSERT INTO catalog_tables(id,kind,display) VALUES (?,?,?)', [fixture.table.id, fixture.table.kind, fixture.table.display]);
-  for (const p of fixture.properties) await db.run(`INSERT INTO catalog_properties(${Object.keys(p).join(',')}) VALUES (${Object.keys(p).map(() => '?').join(',')})`, Object.values(p) as Value[]);
+  for (const p of fixture.properties) await db.run(`INSERT INTO catalog_columns(${Object.keys(p).join(',')}) VALUES (${Object.keys(p).map(() => '?').join(',')})`, Object.values(p) as Value[]);
   const save = (grouping: unknown) => saveView(db, { table: 'films', name: 'By month', definition: { version: 2, presentation: { kind: 'table', grouping: grouping as TableGrouping } } });
   const grouping: TableGrouping = { levels: [{ column: 'seen', bucket: 'month', order: { direction: 'desc' } }], totals: [{ column: 'title', sql: 'count(distinct title)' }] };
   for (const bad of [

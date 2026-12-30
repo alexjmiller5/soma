@@ -33,7 +33,7 @@ CATALOG_TABLES = {
         # a view whose rows share this table's ids: clients show its columns beside them
         "extends:text",
     ],
-    "catalog_properties": [
+    "catalog_columns": [
         "tbl:text",
         "col:text",
         "label:text",
@@ -150,7 +150,7 @@ HISTORY_TABLE = {
 # The parts of the provenance contract the `col:type` spec cannot say.
 PROVENANCE_PROPERTIES = {
     "from_kind": {
-        "options_sql": "SELECT DISTINCT derived_by FROM catalog_properties WHERE derived_by IS NOT NULL AND deleted_at IS NULL",
+        "options_sql": "SELECT DISTINCT derived_by FROM catalog_columns WHERE derived_by IS NOT NULL AND deleted_at IS NULL",
         "description": "What kind of thing this came from: an observation kind (photo, imessage, email, manual, or any option you add) or a hub derivation `http:<name>` - every derived_by in the catalog is allowed automatically.",
     },
     "from_ref": {
@@ -254,7 +254,7 @@ def _is_view(conn: sqlite3.Connection, name: str) -> bool:
 
 
 def has_catalog(conn: sqlite3.Connection) -> bool:
-    return _table_exists(conn, "catalog_properties")
+    return _table_exists(conn, "catalog_columns")
 
 
 _ensuring = False
@@ -324,7 +324,7 @@ def _parse(row: dict) -> dict:
 def properties(conn: sqlite3.Connection, tbl: str | None = None) -> list[dict]:
     if not has_catalog(conn):
         return []
-    sql = "SELECT * FROM catalog_properties WHERE deleted_at IS NULL"
+    sql = "SELECT * FROM catalog_columns WHERE deleted_at IS NULL"
     args: tuple = ()
     if tbl:
         sql += " AND tbl = ?"
@@ -352,7 +352,7 @@ def cataloged_tables(conn: sqlite3.Connection) -> list[str]:
     if not has_catalog(conn):
         return []
     rows = conn.execute(
-        "SELECT DISTINCT tbl FROM catalog_properties WHERE deleted_at IS NULL ORDER BY tbl"
+        "SELECT DISTINCT tbl FROM catalog_columns WHERE deleted_at IS NULL ORDER BY tbl"
     ).fetchall()
     return [r[0] for r in rows if r[0] not in ENGINE_TABLES]
 
@@ -374,7 +374,7 @@ def _upsert_in(conn, table: str, row_id: str, fields: dict) -> dict:
             [*enc.values(), row_id],
         )
     else:
-        if table == "catalog_properties":
+        if table == "catalog_columns":
             enc.setdefault("type", "text")  # a bare `--immutable 1` still yields a typed column
         cols = ["id", *enc]
         conn.execute(
@@ -472,7 +472,7 @@ def set_property(path: Path, tbl: str, col: str, *, add: bool = False, **fields)
     ref = f"{tbl}.{col}"
     definition = {"tbl": tbl, "col": col, **fields}
     if not add:
-        return _upsert(path, "catalog_properties", ref, definition)
+        return _upsert(path, "catalog_columns", ref, definition)
     if not fields.get("type") or not fields.get("description", "").strip():
         raise ValueError("soma column add requires --type and a nonblank --description")
     ddl = f"ALTER TABLE {qi(tbl)} ADD COLUMN {qi(col)} {STORAGE[fields['type']]}"
@@ -483,18 +483,18 @@ def set_property(path: Path, tbl: str, col: str, *, add: bool = False, **fields)
             raise ValueError(f"unknown table: {tbl}")
         if (
             col.lower() in {name.lower() for name in physical_columns(conn, tbl)}
-            or conn.execute("SELECT 1 FROM catalog_properties WHERE id=?", (ref,)).fetchone()
+            or conn.execute("SELECT 1 FROM catalog_columns WHERE id=?", (ref,)).fetchone()
         ):
             raise ValueError(f"{ref} already exists")
         conn.execute(ddl)
         conn.execute("INSERT INTO _schema_log (ddl) VALUES (?)", (ddl,))
-        return _upsert_in(conn, "catalog_properties", ref, definition)
+        return _upsert_in(conn, "catalog_columns", ref, definition)
 
-    return write(path, run, ddl=True, only={"catalog_properties"})
+    return write(path, run, ddl=True, only={"catalog_columns"})
 
 
 def rm_property(path: Path, tbl: str, col: str) -> None:
-    _soft_delete(path, "catalog_properties", f"{tbl}.{col}")
+    _soft_delete(path, "catalog_columns", f"{tbl}.{col}")
 
 
 def delete_property(path: Path, tbl: str, col: str, deleted: bool = True) -> dict:
@@ -1012,7 +1012,7 @@ def _validated_tables(conn: sqlite3.Connection) -> list[str]:
         }
     # Catalog properties are editable definitions, so explicit table invariants
     # must cover their changes too. Other engine-managed rows stay excluded.
-    return sorted(named - (ENGINE_TABLES - {"catalog_properties"}))
+    return sorted(named - (ENGINE_TABLES - {"catalog_columns"}))
 
 
 def _statement_write_tables(conn: sqlite3.Connection, statement: str) -> set[str] | None:
@@ -1393,7 +1393,7 @@ def _pairs(conn) -> dict:
     """Every live paired property by (table, column); empty in an estate without pairs."""
     try:
         rows = conn.execute(
-            "SELECT * FROM catalog_properties WHERE inverse IS NOT NULL AND deleted_at IS NULL"
+            "SELECT * FROM catalog_columns WHERE inverse IS NOT NULL AND deleted_at IS NULL"
         ).fetchall()
     except sqlite3.OperationalError:  # no catalog, or one from before pairs
         return {}
@@ -1599,12 +1599,12 @@ def pair(
         )
 
     def run(conn):
-        _upsert_in(conn, "catalog_properties", f"{tbl}.{col}", {"inverse": other_col})
-        _upsert_in(conn, "catalog_properties", f"{other_tbl}.{other_col}", {"inverse": col})
+        _upsert_in(conn, "catalog_columns", f"{tbl}.{col}", {"inverse": other_col})
+        _upsert_in(conn, "catalog_columns", f"{other_tbl}.{other_col}", {"inverse": col})
         pairs = _pairs(conn)
         return _rebuild(conn, pairs[(tbl, col)], pairs[(other_tbl, other_col)])
 
-    rebuilt = write(path, run, only={tbl, other_tbl, "catalog_properties"})
+    rebuilt = write(path, run, only={tbl, other_tbl, "catalog_columns"})
     return {"pair": [f"{tbl}.{col}", f"{other_tbl}.{other_col}"], "rebuilt": rebuilt}
 
 
@@ -1619,11 +1619,11 @@ def unpair(path: Path, tbl: str, col: str) -> dict:
         raise ValueError(f"{tbl}.{col} is not paired")
 
     def run(conn):
-        _upsert_in(conn, "catalog_properties", f"{tbl}.{col}", {"inverse": None})
+        _upsert_in(conn, "catalog_columns", f"{tbl}.{col}", {"inverse": None})
         if other and other.get("inverse") == col:
-            _upsert_in(conn, "catalog_properties", other["id"], {"inverse": None})
+            _upsert_in(conn, "catalog_columns", other["id"], {"inverse": None})
 
-    write(path, run, only={"catalog_properties"})
+    write(path, run, only={"catalog_columns"})
     return {"unpaired": [f"{tbl}.{col}", f"{mate[0]}.{mate[1]}"]}
 
 
@@ -1705,7 +1705,7 @@ def _has_shared_views(conn) -> bool:
         "SELECT kind,display FROM catalog_tables WHERE id='views' AND deleted_at IS NULL"
     ).fetchone()
     props = conn.execute(
-        "SELECT * FROM catalog_properties WHERE tbl='views' AND deleted_at IS NULL"
+        "SELECT * FROM catalog_columns WHERE tbl='views' AND deleted_at IS NULL"
     ).fetchall()
     required = {"name": "text", "tbl": "ref", "definition": "json"}
     if not entry or dict(entry) != {"kind": "table", "display": "name"} or len(props) != 3:
@@ -1739,7 +1739,7 @@ def _has_view_defaults(conn, table="view_defaults", marker="view-defaults/v1") -
         "SELECT kind,display FROM catalog_tables WHERE id=? AND deleted_at IS NULL", (table,)
     ).fetchone()
     props = conn.execute(
-        "SELECT * FROM catalog_properties WHERE tbl=? AND deleted_at IS NULL", (table,)
+        "SELECT * FROM catalog_columns WHERE tbl=? AND deleted_at IS NULL", (table,)
     ).fetchall()
     if not entry or dict(entry) != {"kind": "table", "display": "tbl"} or len(props) != 2:
         return False
@@ -1795,18 +1795,18 @@ def rename_refs(conn, old: str, new: str) -> None:
     # recompile in `write` rejects the rename if anything still fails to compile
     word = re.compile(rf"\b{re.escape(old)}\b")
     for p in conn.execute(
-        "SELECT id, col FROM catalog_properties WHERE tbl = ? AND deleted_at IS NULL", (old,)
+        "SELECT id, col FROM catalog_columns WHERE tbl = ? AND deleted_at IS NULL", (old,)
     ).fetchall():
-        _rekey(conn, "catalog_properties", p["id"], f"{new}.{p['col']}", tbl=new)
+        _rekey(conn, "catalog_columns", p["id"], f"{new}.{p['col']}", tbl=new)
     conn.execute(
-        "UPDATE catalog_properties SET ref_table = ? WHERE ref_table = ? AND deleted_at IS NULL",
+        "UPDATE catalog_columns SET ref_table = ? WHERE ref_table = ? AND deleted_at IS NULL",
         (new, old),
     )
     for p in conn.execute(
-        "SELECT id, options_sql FROM catalog_properties WHERE options_sql IS NOT NULL AND deleted_at IS NULL"
+        "SELECT id, options_sql FROM catalog_columns WHERE options_sql IS NOT NULL AND deleted_at IS NULL"
     ).fetchall():
         conn.execute(
-            "UPDATE catalog_properties SET options_sql = ? WHERE id = ?",
+            "UPDATE catalog_columns SET options_sql = ? WHERE id = ?",
             (word.sub(new, p["options_sql"]), p["id"]),
         )
     if conn.execute("SELECT 1 FROM catalog_tables WHERE id = ?", (old,)).fetchone():
@@ -1930,26 +1930,26 @@ def rename_column_refs(conn, table: str, old: str, new: str) -> None:
     # in `write`, which rejects the rename until that rule is changed by hand
     word = re.compile(rf"\b{re.escape(old)}\b")
     if conn.execute(
-        "SELECT 1 FROM catalog_properties WHERE id = ? AND deleted_at IS NULL", (f"{table}.{old}",)
+        "SELECT 1 FROM catalog_columns WHERE id = ? AND deleted_at IS NULL", (f"{table}.{old}",)
     ).fetchone():
-        _rekey(conn, "catalog_properties", f"{table}.{old}", f"{table}.{new}", col=new)
+        _rekey(conn, "catalog_columns", f"{table}.{old}", f"{table}.{new}", col=new)
     for p in conn.execute(
-        "SELECT id, options_sql, inputs FROM catalog_properties WHERE tbl = ? AND deleted_at IS NULL",
+        "SELECT id, options_sql, inputs FROM catalog_columns WHERE tbl = ? AND deleted_at IS NULL",
         (table,),
     ).fetchall():
         if p["options_sql"]:
             conn.execute(
-                "UPDATE catalog_properties SET options_sql = ? WHERE id = ?",
+                "UPDATE catalog_columns SET options_sql = ? WHERE id = ?",
                 (word.sub(new, p["options_sql"]), p["id"]),
             )
         inputs = json.loads(p["inputs"]) if p["inputs"] else None
         if isinstance(inputs, list) and old in inputs:
             conn.execute(
-                "UPDATE catalog_properties SET inputs = ? WHERE id = ?",
+                "UPDATE catalog_columns SET inputs = ? WHERE id = ?",
                 (json.dumps([new if c == old else c for c in inputs]), p["id"]),
             )
     conn.execute(
-        "UPDATE catalog_properties SET inverse = ? WHERE ref_table = ? AND inverse = ? "
+        "UPDATE catalog_columns SET inverse = ? WHERE ref_table = ? AND inverse = ? "
         "AND deleted_at IS NULL",
         (new, table, old),
     )
@@ -2848,7 +2848,7 @@ def compile_all(conn: sqlite3.Connection) -> list[str]:
     bad = []
     # ponytail: catalog tables come up one CREATE TABLE at a time during
     # ensure_catalog's own bootstrap DDL, so a sibling catalog table (e.g.
-    # catalog_rules) may not exist yet even though catalog_properties does.
+    # catalog_rules) may not exist yet even though catalog_columns does.
     if _table_exists(conn, "catalog_rules"):
         for r in rules(conn, kind="invariant"):
             try:

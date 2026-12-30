@@ -54,7 +54,7 @@ PLUMBING_STMTS = [
 ]
 PLUMBING = ";\n".join(PLUMBING_STMTS) + ";"
 
-from soma import catalog, changes, legacy
+from soma import catalog, changes, columns_table, legacy
 from soma.live_views import live_view_ddl
 
 # --- local database ----------------------------------------------------------
@@ -97,6 +97,14 @@ class _Connection(sqlite3.Connection):
 
 
 def connect(path: Path, manual_tx: bool = False) -> sqlite3.Connection:
+    conn = _open(path, manual_tx)
+    if columns_table.pending(conn):
+        with _open(path, manual_tx=True) as own:  # its edit tracking must not outlive it
+            columns_table.adopt(own)
+    return conn
+
+
+def _open(path: Path, manual_tx: bool) -> sqlite3.Connection:
     # Bulk sync and validation can hold the writer beyond SQLite's five-second default.
     conn = sqlite3.connect(
         path, timeout=60, isolation_level=None if manual_tx else "", factory=_Connection
@@ -242,7 +250,7 @@ EXACT_TABLES = {"views", "view_defaults", "related_view_defaults", "sidebar_pins
 def create_table(
     path: Path, name: str, columns: list[str], *, descriptions: dict[str, str] | None = None
 ) -> None:
-    """Create a table plus a `catalog_properties` row per column.
+    """Create a table plus a `catalog_columns` row per column.
 
     Each column is `col:type[!][(a|b|c)]`: `type` is a catalog type (mapped
     to its SQLite storage via `catalog.STORAGE`) or a raw SQLite type used
@@ -269,10 +277,10 @@ def create_table(
                 if col in descriptions:
                     fields["description"] = descriptions[col]
                 catalog._upsert_in(
-                    conn, "catalog_properties", f"{name}.{col}", {"tbl": name, "col": col, **fields}
+                    conn, "catalog_columns", f"{name}.{col}", {"tbl": name, "col": col, **fields}
                 )
 
-    catalog.write(path, run, ddl=True, only={"catalog_properties"})
+    catalog.write(path, run, ddl=True, only={"catalog_columns"})
 
 
 def _column_properties(columns: list[str]):
@@ -593,8 +601,8 @@ def _ensure_purges(path: Path) -> None:
             "SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = ?",
             (f"{PURGES}_updated_at",),
         ).fetchone()
-        cataloged = catalog._table_exists(conn, "catalog_properties") and conn.execute(
-            "SELECT count(*) FROM catalog_properties WHERE tbl = ? AND deleted_at IS NULL",
+        cataloged = catalog._table_exists(conn, "catalog_columns") and conn.execute(
+            "SELECT count(*) FROM catalog_columns WHERE tbl = ? AND deleted_at IS NULL",
             (PURGES,),
         ).fetchone()[0] == len(PURGE_COLUMNS)
         documented = (
@@ -702,7 +710,8 @@ class LocalHub:
             if _schema_key(e) in known:
                 continue
             try:
-                self._query(e["ddl"])
+                with connect(self.path) as conn:
+                    conn.execute(columns_table.current_ddl(conn, e["ddl"]))
             except Exception as exc:  # replay skips DDL the hub already has
                 if not _already_applied(exc, e["ddl"]):
                     raise
@@ -1645,9 +1654,9 @@ def _push_order(conn: sqlite3.Connection, tables: list[str]) -> list[str]:
     cycle falls back to name order, as core's sync does."""
     first = [t for t in tables if t.startswith("catalog_") or t == "provenance"]
     needs = {t: set() for t in tables if t not in first}
-    if "catalog_properties" in tables:
+    if "catalog_columns" in tables:
         for tbl, target in conn.execute(
-            "SELECT tbl, ref_table FROM catalog_properties WHERE deleted_at IS NULL "
+            "SELECT tbl, ref_table FROM catalog_columns WHERE deleted_at IS NULL "
             "AND type IN ('ref', 'multi_ref') AND ref_table IS NOT NULL"
         ):
             if tbl in needs and target in needs:
@@ -1672,7 +1681,7 @@ def _apply_local_ddl(path: Path, entry: dict) -> None:
     with connect(path) as conn:
         conn.execute("BEGIN IMMEDIATE")
         try:
-            conn.execute(entry["ddl"])
+            conn.execute(columns_table.current_ddl(conn, entry["ddl"]))
         except sqlite3.Error as exc:
             if not _already_applied(exc, entry["ddl"]):
                 raise

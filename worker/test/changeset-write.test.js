@@ -10,9 +10,9 @@ function fixture(){
   db.db.exec(`CREATE TABLE buckets(id TEXT PRIMARY KEY,label TEXT,note TEXT,updated_at TEXT,deleted_at TEXT,hub_at TEXT);
     CREATE TABLE entries(id TEXT PRIMARY KEY,bucket TEXT,qty INTEGER,updated_at TEXT,deleted_at TEXT,hub_at TEXT);
     CREATE TABLE history(id TEXT PRIMARY KEY,tbl TEXT,row_id TEXT,col TEXT,old TEXT,new TEXT,origin TEXT,created_at TEXT,updated_at TEXT,deleted_at TEXT,hub_at TEXT);
-    CREATE TABLE catalog_properties(id TEXT PRIMARY KEY,tbl TEXT,col TEXT,type TEXT,sort INTEGER,required INTEGER,options TEXT,options_sql TEXT,ref_table TEXT,deleted_at TEXT);
+    CREATE TABLE catalog_columns(id TEXT PRIMARY KEY,tbl TEXT,col TEXT,type TEXT,sort INTEGER,required INTEGER,options TEXT,options_sql TEXT,ref_table TEXT,deleted_at TEXT);
     INSERT INTO buckets VALUES('b','whole','preserve','${old}',NULL,NULL);
-    INSERT INTO catalog_properties VALUES('entry-bucket','entries','bucket','ref',0,1,NULL,NULL,'buckets',NULL);`);
+    INSERT INTO catalog_columns VALUES('entry-bucket','entries','bucket','ref',0,1,NULL,NULL,'buckets',NULL);`);
   return db;
 }
 const bucketRule={sql:`SELECT c.id FROM changed c WHERE c.deleted_at IS NULL AND c.label IS NOT NULL

@@ -31,7 +31,7 @@ class Counting extends D1Shim {
 async function hub() {
   const env = { HUB_TOKEN: "root", DB: new Counting(), AUTH_DB: new Counting() };
   env.DB.db.exec("CREATE TABLE people (id TEXT PRIMARY KEY, name TEXT, updated_at TEXT, deleted_at TEXT, hub_at TEXT)");
-  env.DB.db.exec("CREATE TABLE catalog_properties (id TEXT PRIMARY KEY, tbl TEXT, col TEXT, type TEXT, required INTEGER, sort INTEGER, options TEXT, inputs TEXT, default_value TEXT, options_sql TEXT, ref_table TEXT, derived_by TEXT, immutable INTEGER, deprecated INTEGER, created_at TEXT, updated_at TEXT, deleted_at TEXT, hub_at TEXT)");
+  env.DB.db.exec("CREATE TABLE catalog_columns (id TEXT PRIMARY KEY, tbl TEXT, col TEXT, type TEXT, required INTEGER, sort INTEGER, options TEXT, inputs TEXT, default_value TEXT, options_sql TEXT, ref_table TEXT, derived_by TEXT, immutable INTEGER, deprecated INTEGER, created_at TEXT, updated_at TEXT, deleted_at TEXT, hub_at TEXT)");
   await ensureAuthReady(env.AUTH_DB);
   await env.AUTH_DB.prepare("INSERT INTO _tokens (hash, name, scopes) VALUES (?, ?, ?)").bind(await hashToken("t-device"), "device", "full").run();
   const call = async (path, body) => {
@@ -85,7 +85,7 @@ test("a write's failed audit makes the next read audit afresh too", async () => 
   for (const [p, b] of reads) await call(p, b);
   // Catalog contents are data, so the schema stamp reads check does not move,
   // and reads execute no catalog SQL...
-  env.DB.db.exec("INSERT INTO catalog_properties (id, tbl, col, type, options_sql) VALUES ('people.x', 'people', 'x', 'select', 'SELECT * FROM _governance_heads')");
+  env.DB.db.exec("INSERT INTO catalog_columns (id, tbl, col, type, options_sql) VALUES ('people.x', 'people', 'x', 'select', 'SELECT * FROM _governance_heads')");
   expect((await rawCall(env, "/v1/stats", {})).status).toBe(200);
   // ...but every write audits them, and its denial drops the isolate's verification.
   expect((await rawCall(env, "/v1/rows/push", { table: "people", columns, rows: [] })).status).toBe(403);
@@ -132,9 +132,9 @@ test("a warm write on a full estate reads its schema, catalog, rows and referenc
     CREATE TABLE purges (id TEXT PRIMARY KEY, tbl TEXT, row_id TEXT, col TEXT, purged_at TEXT, updated_at TEXT, deleted_at TEXT, hub_at TEXT);
     ALTER TABLE people ADD COLUMN boss TEXT; ALTER TABLE people ADD COLUMN peer TEXT; ALTER TABLE people ADD COLUMN teams TEXT;
     CREATE TABLE teams (id TEXT PRIMARY KEY, name TEXT, members TEXT, updated_at TEXT, deleted_at TEXT, hub_at TEXT);
-    ALTER TABLE catalog_properties ADD COLUMN inverse TEXT;
+    ALTER TABLE catalog_columns ADD COLUMN inverse TEXT;
     INSERT INTO people (id, name) VALUES ('z', 'Zed'); INSERT INTO teams (id, name) VALUES ('t', 'Team'), ('u', 'Other');
-    INSERT INTO catalog_properties (id, tbl, col, type, ref_table, inverse) VALUES ('people.name', 'people', 'name', 'text', NULL, NULL),
+    INSERT INTO catalog_columns (id, tbl, col, type, ref_table, inverse) VALUES ('people.name', 'people', 'name', 'text', NULL, NULL),
       ('people.boss', 'people', 'boss', 'ref', 'people', NULL), ('people.peer', 'people', 'peer', 'ref', 'people', NULL),
       ('people.teams', 'people', 'teams', 'multi_ref', 'teams', 'members'), ('teams.members', 'teams', 'members', 'multi_ref', 'people', 'teams');
     INSERT INTO catalog_rules (id, tbl, kind, enforce, sql, text) VALUES ('named', 'people', 'invariant', 1, 'SELECT id FROM changed WHERE name IS NULL', 'A person has a name');`);
@@ -163,10 +163,10 @@ test("a warm write on a full estate reads its schema, catalog, rows and referenc
 
 test("a push that edits a mirrored link still lands both sides", async () => {
   const { env, call } = await hub();
-  env.DB.db.exec(`ALTER TABLE people ADD COLUMN teams TEXT; ALTER TABLE catalog_properties ADD COLUMN inverse TEXT;
+  env.DB.db.exec(`ALTER TABLE people ADD COLUMN teams TEXT; ALTER TABLE catalog_columns ADD COLUMN inverse TEXT;
     CREATE TABLE teams (id TEXT PRIMARY KEY, name TEXT, members TEXT, updated_at TEXT, deleted_at TEXT, hub_at TEXT);
     INSERT INTO teams (id, name) VALUES ('t', 'Team'), ('u', 'Other');
-    INSERT INTO catalog_properties (id, tbl, col, type, ref_table, inverse) VALUES ('people.name', 'people', 'name', 'text', NULL, NULL),
+    INSERT INTO catalog_columns (id, tbl, col, type, ref_table, inverse) VALUES ('people.name', 'people', 'name', 'text', NULL, NULL),
       ('people.teams', 'people', 'teams', 'multi_ref', 'teams', 'members'), ('teams.members', 'teams', 'members', 'multi_ref', 'people', 'teams');`);
   for (const [p, b] of reads) await call(p, b);
   const push = (old, teams, at) => call("/v1/rows/push", { table: "people", columns: ["id", "name", "teams", "updated_at"], rows: [{ id: "a", name: "A", teams, updated_at: at }],
@@ -217,7 +217,8 @@ test("a new isolate's governance setup costs a handful of round trips", async ()
   // read was its own round trip, plus a second audit. A warm audit is one
   // batch (it knows which catalog reads to send along) and so are its schema,
   // row and catalog reads (it knows the tables); a new isolate needs two of each.
-  expect(first - env.DB.calls).toBeLessThanOrEqual(10);
+  // One more checks that column definitions have their current table name.
+  expect(first - env.DB.calls).toBeLessThanOrEqual(11);
 });
 
 test("a write after out-of-band DDL runs governance setup again", async () => {
@@ -528,7 +529,7 @@ test("the hub indexes the catalog by table, so a write's catalog reads seek inst
   env.DB.db.exec("CREATE TABLE catalog_rules (id TEXT PRIMARY KEY, tbl TEXT, col TEXT, kind TEXT, enforce INTEGER, sql TEXT, text TEXT, updated_at TEXT, deleted_at TEXT, hub_at TEXT)");
   for (const [p, b] of reads) await call(p, b);
   const plan = (sql) => env.DB.db.query(`EXPLAIN QUERY PLAN ${sql}`).all("people").map((r) => r.detail).join("; ");
-  expect(plan("SELECT * FROM catalog_properties WHERE deleted_at IS NULL AND tbl = ? ORDER BY sort, col")).toContain("USING INDEX catalog_properties_tbl");
+  expect(plan("SELECT * FROM catalog_columns WHERE deleted_at IS NULL AND tbl = ? ORDER BY sort, col")).toContain("USING INDEX catalog_columns_tbl");
   expect(plan("SELECT * FROM catalog_rules WHERE deleted_at IS NULL AND tbl=? AND kind='invariant' AND enforce=1 ORDER BY id")).toContain("USING INDEX catalog_rules_tbl");
 });
 

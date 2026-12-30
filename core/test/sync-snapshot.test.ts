@@ -55,7 +55,7 @@ test('snapshot SQL copies bounded batches inside one transaction with collated k
 test('later candidate batches retain frozen payload and history after a concurrent edit', async () => {
   const {db,hub,remote}=setup();
   try {
-    remote.db.query('INSERT INTO catalog_properties(id,tbl,col,type,updated_at,hub_at) VALUES (?,?,?,?,?,?)').run('items.name','items','name','text',T0,T1);
+    remote.db.query('INSERT INTO catalog_columns(id,tbl,col,type,updated_at,hub_at) VALUES (?,?,?,?,?,?)').run('items.name','items','name','text',T0,T1);
     await sync(db,hub);
     const stamp=new Date(Date.now()+10).toISOString();
     for(let i=0;i<601;i++) await db.run('INSERT INTO items(id,name,created_at,updated_at) VALUES (?,?,?,?)',[String(i).padStart(3,'0'),'Frozen',stamp,stamp]);

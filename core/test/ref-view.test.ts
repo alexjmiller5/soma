@@ -17,12 +17,12 @@ async function local() {
     "CREATE VIEW all_txns AS SELECT 'bank:' || source_id AS id, deleted_at FROM txns_bank",
     'CREATE VIEW totals AS SELECT count(*) AS total FROM txns_bank',
     `CREATE TABLE notes (id TEXT PRIMARY KEY, txn TEXT, txns TEXT, any_txn TEXT, total TEXT, gone TEXT, ${stamps})`,
-    `CREATE TABLE catalog_properties (id TEXT PRIMARY KEY, tbl TEXT, col TEXT, type TEXT, required INTEGER, sort INTEGER, options TEXT, inputs TEXT, default_value TEXT, options_sql TEXT, max_items INTEGER, ref_table TEXT, inverse TEXT, derived_by TEXT, immutable INTEGER, deprecated INTEGER, ${stamps})`,
+    `CREATE TABLE catalog_columns (id TEXT PRIMARY KEY, tbl TEXT, col TEXT, type TEXT, required INTEGER, sort INTEGER, options TEXT, inputs TEXT, default_value TEXT, options_sql TEXT, max_items INTEGER, ref_table TEXT, inverse TEXT, derived_by TEXT, immutable INTEGER, deprecated INTEGER, ${stamps})`,
     `CREATE TABLE catalog_rules (id TEXT PRIMARY KEY, tbl TEXT, col TEXT, kind TEXT, enforce INTEGER, sql TEXT, text TEXT, ${stamps})`,
     `CREATE TABLE history (id TEXT PRIMARY KEY, tbl TEXT, row_id TEXT, col TEXT, old TEXT, new TEXT, origin TEXT, ${stamps})`,
   ]) await db.run(ddl);
   for (const [col, type, ref] of [['txn', 'ref', 'finance_txns'], ['txns', 'multi_ref', 'finance_txns'], ['any_txn', 'ref', 'all_txns'], ['total', 'ref', 'totals'], ['gone', 'ref', 'missing']]) {
-    await db.run('INSERT INTO catalog_properties(id,tbl,col,type,ref_table) VALUES (?,?,?,?,?)', [`notes.${col}`, 'notes', col, type, ref]);
+    await db.run('INSERT INTO catalog_columns(id,tbl,col,type,ref_table) VALUES (?,?,?,?,?)', [`notes.${col}`, 'notes', col, type, ref]);
   }
   for (const [id, source, deleted] of [['r1', '1', null], ['r2', '2', null], ['r3', '3', T0]]) {
     await db.run('INSERT INTO txns_bank(id,source_id,created_at,updated_at,deleted_at) VALUES (?,?,?,?,?)', [id, source, T0, T0, deleted]);

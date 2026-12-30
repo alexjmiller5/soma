@@ -194,7 +194,7 @@ def test_check_reports_a_broken_pair_and_rebuild_repairs_it(db):
     assert cell(db, "groups", "g2", "item_ids") == ["i2"]
     assert check(db) == []
     # a half-declared pair is reported too
-    raw(db, "UPDATE catalog_properties SET inverse = NULL WHERE id = 'groups.item_ids'")
+    raw(db, "UPDATE catalog_columns SET inverse = NULL WHERE id = 'groups.item_ids'")
     assert [(v["tbl"], v["col"], v["rule"]) for v in check(db)] == [
         ("items", "group_ids", "inverse")
     ]

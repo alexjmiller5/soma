@@ -29,7 +29,7 @@ function rowDb() {
   const db = new Counting();
   db.db.exec(`
     CREATE TABLE catalog_tables(id TEXT PRIMARY KEY,kind TEXT,deleted_at TEXT);
-    CREATE TABLE catalog_properties(id TEXT PRIMARY KEY,tbl TEXT,col TEXT,type TEXT,sort INTEGER,required INTEGER,options TEXT,options_sql TEXT,ref_table TEXT,default_value TEXT,derived_by TEXT,inputs TEXT,deleted_at TEXT);
+    CREATE TABLE catalog_columns(id TEXT PRIMARY KEY,tbl TEXT,col TEXT,type TEXT,sort INTEGER,required INTEGER,options TEXT,options_sql TEXT,ref_table TEXT,default_value TEXT,derived_by TEXT,inputs TEXT,deleted_at TEXT);
     CREATE TABLE articles(id TEXT PRIMARY KEY,url TEXT,updated_at TEXT,deleted_at TEXT,hub_at TEXT);
     CREATE TABLE notes(id TEXT PRIMARY KEY,body TEXT,updated_at TEXT,deleted_at TEXT,hub_at TEXT);
     CREATE TABLE secrets(id TEXT PRIMARY KEY,value TEXT,updated_at TEXT,deleted_at TEXT,hub_at TEXT);
@@ -40,7 +40,7 @@ function rowDb() {
     INSERT INTO secrets VALUES ('s','denied-value','${at(1)}',NULL,'${at(9)}');
     INSERT INTO legacy VALUES ('l','v','${at(1)}',NULL);
     INSERT INTO catalog_tables VALUES ('articles','table',NULL),('notes','table',NULL),('secrets','table',NULL),('legacy','table',NULL),('visible','table',NULL);
-    INSERT INTO catalog_properties(id,tbl,col,type) VALUES ('articles.url','articles','url','url'),('notes.body','notes','body','text'),('secrets.value','secrets','value','text'),('legacy.value','legacy','value','text');
+    INSERT INTO catalog_columns(id,tbl,col,type) VALUES ('articles.url','articles','url','url'),('notes.body','notes','body','text'),('secrets.value','secrets','value','text'),('legacy.value','legacy','value','text');
   `);
   return db;
 }

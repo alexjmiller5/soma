@@ -1,3 +1,4 @@
+import { outdatedDefinitions, ensureColumnsTable, replayDDL } from './columns-table.js';
 import { editBases } from './replica-edits.js';
 import faviconPng from '../public/favicon.png';
 import faviconSvg from '../public/favicon.svg';
@@ -341,6 +342,7 @@ async function ready(db) {
     reason = state ? "schema changed" : "audit failed";
   }
   console.log(JSON.stringify({ governance_setup: reason }));
+  await ensureColumnsTable(db);
   await ensureReady(db);
   prepared.set(db, (await audit(db)).objects);
   return true; // setup ran: reads taken before it may predate its DDL
@@ -351,6 +353,7 @@ async function ready(db) {
 // re-checks the catalog contents.
 async function readReady(db) {
   await ensurePlumbing(db);
+  await ensureColumnsTable(db);
   if ((await schemaStamp(db)) !== verified.get(db)?.stamp) await audit(db);
 }
 
@@ -414,7 +417,7 @@ async function ensureHubAtIndexes(db) {
     });
     // A write reads one table's properties and rules, then guards each read in
     // its commit: unindexed, every one of those scanned the whole catalog.
-    for (const n of ["catalog_properties", "catalog_rules"]) {
+    for (const n of ["catalog_columns", "catalog_rules"]) {
       const at = names.indexOf(n);
       if (at >= 0 && (infos[at].results ?? []).some((c) => c.name === "tbl")) statements.push(...index(`${n}_tbl`, `${n} (tbl)`));
     }
@@ -679,7 +682,7 @@ const ROUTES = {
       assertGenericDDL(entry.ddl);
       if (known.has(schemaKey(entry))) continue;
       try {
-        await applySubscriptionSchema(db,entry.ddl);
+        await applySubscriptionSchema(db,replayDDL(db,entry.ddl));
       } catch (e) {
         if (e.code === 'subscription-schema-conflict') return json({error:'subscription_schema_conflict',message:'Retire affected subscriptions before changing watched schema.'},409);
         const msg = String(e).toLowerCase();
@@ -697,6 +700,7 @@ const ROUTES = {
       applied++;
     }
     if (applied) {
+      await ensureColumnsTable(db);
       indexed.delete(db); // a replayed CREATE TABLE needs its index
       arrivalKinds.delete(db);
       markChanged(["_schema_log"]);
@@ -718,6 +722,8 @@ const ROUTES = {
   },
 
   "/v1/rows/push": async (body, db, env, ctx, policy, tenant, _restricted, _policyReads, ahead = null) => {
+    const outdated = outdatedDefinitions(body);
+    if (outdated) return outdated;
     const { table, columns, incoming } = pushInput(body);
     const bases = editBases(body.edits, incoming);
     if (!bases || (bases.size && (policy || /^(?:_|catalog_|history$|provenance$|purges$)/i.test(table))))
@@ -1258,7 +1264,7 @@ export default {
           ctx.waitUntil(intakeHealthy(env, event.scheduledTime).catch(() => false).then(healthy =>
             pingHealthcheck(env.CAPTURE_HEALTHCHECK_URL, "capture intake", healthy ? "" : "/fail")));
         }
-        ctx.waitUntil(logDerive(sweep(env.DB, env)));
+        ctx.waitUntil(ensureColumnsTable(env.DB).then(() => logDerive(sweep(env.DB, env))));
         ctx.waitUntil(repairStreamIndexes(env).catch(()=>console.warn('stream index maintenance pending')));
       }
       // Awaited, not waitUntil: a failed backup fails the cron run, so the
@@ -1501,10 +1507,10 @@ async function handle(request, env, ctx, url) {
     if (url.pathname === "/v1/catalog" && request.method === "GET") {
       await ready(tenant.db);
       const out = {};
-      for (const t of ["catalog_tables", "catalog_properties", "catalog_rules"]) {
+      for (const [key, t] of [["tables", "catalog_tables"], ["properties", "catalog_columns"], ["rules", "catalog_rules"]]) {
         const exists = await tenant.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").bind(t).first();
         const { results } = exists ? await tenant.db.prepare(`SELECT * FROM ${qident(t)} WHERE deleted_at IS NULL ORDER BY id`).all() : { results: [] };
-        out[t.replace("catalog_", "")] = (results ?? []).filter(row=>
+        out[key] = (results ?? []).filter(row=>
           !restrictedColumns(restricted,t==="catalog_tables" ? row.id : row.tbl)
           && !restrictedColumns(restricted,row.ref_table)
           && !['sql','options_sql','default_value','derived_by'].some(key=>

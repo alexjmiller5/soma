@@ -7,9 +7,9 @@ async function fixture(){
  const DB=new D1Shim(),AUTH_DB=new D1Shim();
  DB.db.exec(`CREATE TABLE usage(id TEXT PRIMARY KEY,day TEXT,at TEXT,app TEXT,minutes REAL,counted INTEGER,updated_at TEXT,deleted_at TEXT);
  CREATE TABLE catalog_tables(id TEXT PRIMARY KEY,kind TEXT,deleted_at TEXT);
- CREATE TABLE catalog_properties(id TEXT PRIMARY KEY,tbl TEXT,col TEXT,type TEXT,options TEXT,inputs TEXT,deleted_at TEXT);
+ CREATE TABLE catalog_columns(id TEXT PRIMARY KEY,tbl TEXT,col TEXT,type TEXT,options TEXT,inputs TEXT,deleted_at TEXT);
  INSERT INTO catalog_tables VALUES ('usage','table',NULL);
- INSERT INTO catalog_properties(id,tbl,col,type) VALUES ('1','usage','day','date'),('2','usage','app','text'),('3','usage','minutes','number'),('4','usage','counted','bool'),('5','usage','at','datetime');
+ INSERT INTO catalog_columns(id,tbl,col,type) VALUES ('1','usage','day','date'),('2','usage','app','text'),('3','usage','minutes','number'),('4','usage','counted','bool'),('5','usage','at','datetime');
  INSERT INTO usage VALUES ('a','2026-01-01','2026-01-01T05:10:00.000Z','Maps',10,1,'r',NULL),('b','2026-01-01','2026-01-01T05:50:00.000Z','Maps',5.5,1,'r',NULL),
   ('c','2026-01-01','2026-01-01T06:00:00.000Z','Mail',NULL,1,'r',NULL),('d','2026-01-02','2026-01-02','Maps',7,1,'r',NULL),
   ('e','2026-01-02',NULL,'Maps',90,0,'r',NULL),('f','2026-01-02',NULL,'Maps',90,1,'r','gone');`);

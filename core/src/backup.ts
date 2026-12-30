@@ -1,5 +1,6 @@
 import type { SqlDriver } from './driver.ts';
 import type { ServiceHub } from './services.ts';
+import { adoptReplica } from './columns-table.ts';
 import { initCore } from './sync.ts';
 import { qident, validEditTimestamp, type Row } from './validate.ts';
 import type { BackupSummary, BackupTableSummary, HubBackup, HubBackupList, RestorePreview, RestoreResult, RestoreArgs } from './contract.generated.ts';
@@ -552,6 +553,7 @@ export async function restoreReplica(db: SqlDriver, files: BackupFiles, args: Re
     await db.run("INSERT OR REPLACE INTO _core_state(key,value) VALUES ('coverage_phase','refreshing')");
     const search = (await db.all("SELECT name FROM main.sqlite_master WHERE type='table' AND name IN ('_core_search_fts','_core_search_docs','_core_search_dirty','_core_search_state')")).map(r => String(r.name));
     for (const table of search) await db.run(`DELETE FROM ${table}`);
+    await adoptReplica(db);
     return read.summary;
   });
   return { restored, recovery };

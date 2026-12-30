@@ -8,7 +8,7 @@ import {trustedEvidenceTrigger} from './governance-evidence.js';
 import { EVIDENCE_TRIGGERS, evidenceHistorySql } from './governance-evidence.js';
 
 const FIELDS = ['id','tbl','row_id','col','old','new','origin','created_at','updated_at'];
-const ENGINE = new Set(['catalog_tables','catalog_properties','catalog_rules','catalog_log','history','provenance']);
+const ENGINE = new Set(['catalog_tables','catalog_columns','catalog_rules','catalog_log','history','provenance']);
 
 export function historyTrail(events, old, value) {
   const degree = new Map(), neighbors = new Map();

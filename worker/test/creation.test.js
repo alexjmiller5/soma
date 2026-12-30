@@ -21,10 +21,10 @@ function database() {
     CREATE TABLE history(id TEXT PRIMARY KEY,tbl TEXT,row_id TEXT,col TEXT,old TEXT,new TEXT,origin TEXT,created_at TEXT,updated_at TEXT,deleted_at TEXT,hub_at TEXT);
     CREATE TABLE purges(id TEXT PRIMARY KEY,tbl TEXT,row_id TEXT,col TEXT,deleted_at TEXT);
     CREATE TABLE catalog_tables(id TEXT PRIMARY KEY,kind TEXT,deleted_at TEXT);
-    CREATE TABLE catalog_properties(id TEXT PRIMARY KEY,tbl TEXT,col TEXT,type TEXT,sort INTEGER,required INTEGER,options TEXT,options_sql TEXT,ref_table TEXT,default_value TEXT,derived_by TEXT,inputs TEXT,deleted_at TEXT);
+    CREATE TABLE catalog_columns(id TEXT PRIMARY KEY,tbl TEXT,col TEXT,type TEXT,sort INTEGER,required INTEGER,options TEXT,options_sql TEXT,ref_table TEXT,default_value TEXT,derived_by TEXT,inputs TEXT,deleted_at TEXT);
     CREATE TABLE catalog_rules(id TEXT PRIMARY KEY,tbl TEXT,col TEXT,kind TEXT,enforce INTEGER,scope TEXT,sql TEXT,text TEXT,deleted_at TEXT);
     INSERT INTO catalog_tables VALUES ('items','table',NULL),('sources','table',NULL),('provenance','table',NULL);
-    INSERT INTO catalog_properties(id,tbl,col,type,required) VALUES
+    INSERT INTO catalog_columns(id,tbl,col,type,required) VALUES
       ('title','items','title','text',1),('source-title','sources','title','text',0),
       ('from-kind','provenance','from_kind','text',1),('from-ref','provenance','from_ref','text',1),
       ('to-kind','provenance','to_kind','text',1),('to-ref','provenance','to_ref','text',1),
@@ -61,12 +61,12 @@ for(const state of ['valid','invalid','concurrent'])test('HTTP atomic origin hon
   env.DB.db.exec(`
     CREATE TABLE records(id TEXT PRIMARY KEY,state TEXT,updated_at TEXT,deleted_at TEXT);
     INSERT INTO catalog_tables VALUES('records','table',NULL);
-    INSERT INTO catalog_properties(id,tbl,col,type) VALUES('record-state','records','state','text');
+    INSERT INTO catalog_columns(id,tbl,col,type) VALUES('record-state','records','state','text');
   `);
-  env.DB.db.query("UPDATE catalog_properties SET type='select',options=?,options_sql=? WHERE id='from-kind'").run(
+  env.DB.db.query("UPDATE catalog_columns SET type='select',options=?,options_sql=? WHERE id='from-kind'").run(
     JSON.stringify([{v:'fixture-source',d:'Fixture'}]),
-    'SELECT DISTINCT derived_by FROM catalog_properties WHERE derived_by IS NOT NULL AND deleted_at IS NULL');
-  env.DB.db.query("UPDATE catalog_properties SET type='select',options_sql=? WHERE id='to-kind'").run(
+    'SELECT DISTINCT derived_by FROM catalog_columns WHERE derived_by IS NOT NULL AND deleted_at IS NULL');
+  env.DB.db.query("UPDATE catalog_columns SET type='select',options_sql=? WHERE id='to-kind'").run(
     "SELECT name FROM sqlite_master WHERE type = 'table' AND substr(name, 1, 1) != '_' AND name NOT LIKE 'catalog!_%' ESCAPE '!' AND name NOT LIKE 'sqlite%' AND name != 'provenance'");
   env.DB.db.query('INSERT INTO catalog_rules(id,tbl,kind,enforce,scope,sql) VALUES(?,?,?,?,?,?)').run('proof','provenance','invariant',1,'table',
     "SELECT p.id FROM records p WHERE p.deleted_at IS NULL AND p.state='kept' AND NOT EXISTS (SELECT 1 FROM provenance v WHERE v.deleted_at IS NULL AND v.to_kind='records' AND v.to_ref=p.id AND v.rel='evidence_of')");
@@ -128,7 +128,7 @@ for (const hasDefault of [false,true]) test('scoped creation checks only applica
     INSERT INTO catalog_tables VALUES ('documents','entity',NULL);
     INSERT INTO documents VALUES ('fixture-document',NULL,NULL);
     ALTER TABLE items ADD COLUMN document_id TEXT ${hasDefault ? "DEFAULT 'fixture-document'" : ''};
-    INSERT INTO catalog_properties(id,tbl,col,type,ref_table)
+    INSERT INTO catalog_columns(id,tbl,col,type,ref_table)
       VALUES ('document-ref','items','document_id','ref','documents');
   `);
   const result=await call();
@@ -345,7 +345,7 @@ test('identity policy changes revoke old grants and invalid encodings fail close
 test('URL identity creation preserves the source ID with no arbitrary insert or adoption', async()=>{
  const {env,request}=await setup();
  const url='https://media.example/episodes/one?a=2&b=3';
- env.DB.db.exec("ALTER TABLE items ADD COLUMN url TEXT; INSERT INTO catalog_properties(id,tbl,col,type,required) VALUES('item-url','items','url','url',1);");
+ env.DB.db.exec("ALTER TABLE items ADD COLUMN url TEXT; INSERT INTO catalog_columns(id,tbl,col,type,required) VALUES('item-url','items','url','url',1);");
  const configured={...singleton,columns:['title','url'],identity:{encoding:'https-source-v1',hosts:['media.example'],column:'url'}};
  env.ROW_CREATION_POLICIES=JSON.stringify({fixture:configured});
  const [p]=await creationPolicies(env);expect(p).toBeDefined();

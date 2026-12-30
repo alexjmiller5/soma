@@ -131,11 +131,11 @@ def test_rename_column_moves_every_reference_in_one_transaction(db):
     assert "full_name" in cols and "name" not in cols
     assert execute_sql(db, "SELECT full_name FROM people") == [{"full_name": "Ada L"}]
     # catalog: the property is rekeyed with its definition, the old id tombstoned
-    prop = _live(db, "catalog_properties", id="people.full_name")[0]
+    prop = _live(db, "catalog_columns", id="people.full_name")[0]
     assert (prop["col"], prop["label"], prop["required"]) == ("full_name", "Name", 1)
     assert prop["description"] == "Display name."
-    assert _live(db, "catalog_properties", id="people.name") == []
-    assert json.loads(_live(db, "catalog_properties", id="people.slug")[0]["inputs"]) == [
+    assert _live(db, "catalog_columns", id="people.name") == []
+    assert json.loads(_live(db, "catalog_columns", id="people.slug")[0]["inputs"]) == [
         "full_name",
         "status",
     ]
@@ -144,7 +144,7 @@ def test_rename_column_moves_every_reference_in_one_transaction(db):
     assert rule["col"] == "full_name" and "WHERE full_name = ''" in rule["sql"]
     # provenance: the field follows; the other table is untouched
     assert _live(db, "provenance", id="imessage:G1:a1")[0]["field"] == "full_name"
-    assert _live(db, "catalog_properties", id="pets.name")[0]["col"] == "name"
+    assert _live(db, "catalog_columns", id="pets.name")[0]["col"] == "name"
     assert _live(db, "catalog_tables", id="pets")[0]["display"] == "name"
     # history follows the column, and only that table's column
     assert execute_sql(
@@ -181,7 +181,7 @@ def test_rename_column_rekeys_derivation_proofs(db):
     assert _live(db, "provenance", id="people:a1:slug") == []
     proof = _live(db, "provenance", id="people:a1:handle")[0]
     assert (proof["field"], proof["from_kind"]) == ("handle", "http:slug")
-    assert _live(db, "catalog_properties", id="people.handle")[0]["derived_by"] == "http:slug"
+    assert _live(db, "catalog_columns", id="people.handle")[0]["derived_by"] == "http:slug"
 
 
 def test_rename_column_refuses_bad_targets(db):
@@ -216,7 +216,7 @@ def test_rename_column_rolls_back_when_another_table_rule_still_names_it(db):
     with pytest.raises(catalog.ValidationError):
         rename_column(db, "people", "name", "full_name")
     assert execute_sql(db, "SELECT name FROM people") == [{"name": "Ada L"}]
-    assert _live(db, "catalog_properties", id="people.name")
+    assert _live(db, "catalog_columns", id="people.name")
 
 
 def test_sql_rename_column_is_refused(db):
@@ -235,8 +235,8 @@ def test_rename_column_replays_to_the_hub_and_every_replica(db, tmp_path):
     sync(db, hub)
     sync(other, hub)
     assert execute_sql(other, "SELECT full_name FROM people") == [{"full_name": "Ada L"}]
-    assert _live(other, "catalog_properties", id="people.name") == []
-    assert _live(other, "catalog_properties", id="people.full_name")[0]["required"] == 1
+    assert _live(other, "catalog_columns", id="people.name") == []
+    assert _live(other, "catalog_columns", id="people.full_name")[0]["required"] == 1
     assert {r["col"] for r in execute_sql(other, "SELECT col FROM history WHERE tbl='people'")} == {
         "full_name"
     }
@@ -263,8 +263,8 @@ def test_cli_property_rename(monkeypatch, tmp_path, capsys):
 def test_rename_column_back_to_former_name_revives_tombstones(db):
     rename_column(db, "people", "name", "full_name")
     rename_column(db, "people", "full_name", "name")
-    assert _live(db, "catalog_properties", id="people.full_name") == []
-    assert _live(db, "catalog_properties", id="people.name")[0]["label"] == "Name"
+    assert _live(db, "catalog_columns", id="people.full_name") == []
+    assert _live(db, "catalog_columns", id="people.name")[0]["label"] == "Name"
     rename_column(db, "people", "slug", "handle")
     rename_column(db, "people", "handle", "slug")
     assert _live(db, "provenance", id="people:a1:slug")[0]["field"] == "slug"

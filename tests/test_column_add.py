@@ -38,7 +38,7 @@ def test_definition_failure_rolls_back_ddl_and_logs(items):
         items,
         "blocked",
         scope="table",
-        tbl="catalog_properties",
+        tbl="catalog_columns",
         kind="invariant",
         enforce=1,
         text="Reserved.",
@@ -55,7 +55,7 @@ def test_definition_failure_rolls_back_ddl_and_logs(items):
             "SELECT 1 FROM catalog_log WHERE row_id='items.reserved'"
         ).fetchone()
         assert not conn.execute(
-            "SELECT 1 FROM catalog_properties WHERE id='items.reserved'"
+            "SELECT 1 FROM catalog_columns WHERE id='items.reserved'"
         ).fetchone()
 
 

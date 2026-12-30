@@ -17,12 +17,12 @@ async function setup(config=policy){
  CREATE TABLE history(id TEXT PRIMARY KEY,tbl TEXT,row_id TEXT,col TEXT,old TEXT,new TEXT,origin TEXT,created_at TEXT,updated_at TEXT,deleted_at TEXT,hub_at TEXT);
  CREATE TABLE purges(id TEXT PRIMARY KEY,tbl TEXT,row_id TEXT,col TEXT,deleted_at TEXT);
  CREATE TABLE catalog_tables(id TEXT PRIMARY KEY,kind TEXT,deleted_at TEXT);
- CREATE TABLE catalog_properties(id TEXT PRIMARY KEY,tbl TEXT,col TEXT,type TEXT,sort INTEGER,required INTEGER,options TEXT,options_sql TEXT,ref_table TEXT,default_value TEXT,derived_by TEXT,inputs TEXT,deleted_at TEXT);
+ CREATE TABLE catalog_columns(id TEXT PRIMARY KEY,tbl TEXT,col TEXT,type TEXT,sort INTEGER,required INTEGER,options TEXT,options_sql TEXT,ref_table TEXT,default_value TEXT,derived_by TEXT,inputs TEXT,deleted_at TEXT);
  CREATE TABLE catalog_rules(id TEXT PRIMARY KEY,tbl TEXT,col TEXT,kind TEXT,enforce INTEGER,scope TEXT,sql TEXT,text TEXT,deleted_at TEXT);
  INSERT INTO catalog_tables VALUES('work_items','table',NULL),('capture_logs','table',NULL);
  `);
  for(const [table,cols] of Object.entries({work_items:['label','details','dispatch','status'],capture_logs:['input','surface','target','result']}))
-  for(const col of cols)db.db.query('INSERT INTO catalog_properties(id,tbl,col,type,required) VALUES(?,?,?,?,?)').run(table+col,table,col,'text',Number(['label','details','input','target'].includes(col)));
+  for(const col of cols)db.db.query('INSERT INTO catalog_columns(id,tbl,col,type,required) VALUES(?,?,?,?,?)').run(table+col,table,col,'text',Number(['label','details','input','target'].includes(col)));
  await ensureAuthReady(authDb);
  for(const [token,scopes] of [['capture-secret',['intake:submit:fixture','intake:read:fixture']],['other-secret',['intake:submit:fixture','intake:read:fixture']],['operator-secret',['intake:finalize:fixture']],['reader-secret',['intake:read:fixture']],['full-secret',['full']]])
   await authDb.prepare('INSERT INTO _tokens(hash,name,scopes) VALUES(?,?,?)').bind(await hashToken(token),token,scopes.join(',')).run();
@@ -49,7 +49,7 @@ test('capture and dispatch ignore an unused entity reference but cannot write it
    INSERT INTO catalog_tables VALUES('documents','entity',NULL);
    INSERT INTO documents VALUES('fixture-document',NULL,NULL);
    ALTER TABLE work_items ADD COLUMN document_id TEXT;
-   INSERT INTO catalog_properties(id,tbl,col,type,ref_table)
+   INSERT INTO catalog_columns(id,tbl,col,type,ref_table)
      VALUES('work_items-document_id','work_items','document_id','ref','documents');
  `);
  expect((await call(input)).status).toBe(200);
@@ -111,7 +111,7 @@ test('DATA commit followed by lost ledger response reconciles the frozen rows wi
 });
 
 test('catalog rejection rolls back both outputs and does not acknowledge acceptance',async()=>{
- const {call,db}=await setup();db.db.query("UPDATE catalog_properties SET type='select',options='[\"Different\"]' WHERE tbl='capture_logs' AND col='result'").run();
+ const {call,db}=await setup();db.db.query("UPDATE catalog_columns SET type='select',options='[\"Different\"]' WHERE tbl='capture_logs' AND col='result'").run();
  expect((await call(input)).status).toBe(503);expect(db.db.query('SELECT count(*) n FROM work_items').get().n).toBe(0);expect(db.db.query('SELECT count(*) n FROM capture_logs').get().n).toBe(0);
 });
 
@@ -132,7 +132,7 @@ test('malformed requests, source override, excess text and unrelated policy are 
 });
 
 test('null caller label remains compatible and policy calendar freezes original task day',async()=>{
- const {call,env,db}=await setup();const p=structuredClone(policy);p.tasks.columns.due_date='due';db.db.exec('ALTER TABLE work_items ADD COLUMN due TEXT');db.db.query("INSERT INTO catalog_properties(id,tbl,col,type) VALUES('due','work_items','due','text')").run();
+ const {call,env,db}=await setup();const p=structuredClone(policy);p.tasks.columns.due_date='due';db.db.exec('ALTER TABLE work_items ADD COLUMN due TEXT');db.db.query("INSERT INTO catalog_columns(id,tbl,col,type) VALUES('due','work_items','due','text')").run();
  env.CAPTURE_INBOX_POLICIES=JSON.stringify({fixture:p});expect((await call({...input,source:null})).status).toBe(200);
  expect(db.db.query('SELECT due FROM work_items').get().due).toMatch(/^\d{4}-\d{2}-\d{2}$/);
 });
@@ -199,7 +199,7 @@ test('migration will not bind history to a credential whose enrollment profile i
 });
 
 test('boolean defaults survive uncertain DATA commits without becoming unreconcilable',async()=>{
- const {call,env,db,authDb}=await setup();db.db.exec('ALTER TABLE work_items ADD COLUMN acknowledged INTEGER');db.db.query("INSERT INTO catalog_properties(id,tbl,col,type) VALUES('ack','work_items','acknowledged','bool')").run();
+ const {call,env,db,authDb}=await setup();db.db.exec('ALTER TABLE work_items ADD COLUMN acknowledged INTEGER');db.db.query("INSERT INTO catalog_columns(id,tbl,col,type) VALUES('ack','work_items','acknowledged','bool')").run();
  const p=structuredClone(policy);p.tasks.defaults.acknowledged=false;env.CAPTURE_INBOX_POLICIES=JSON.stringify({fixture:p});
  const prepare=authDb.prepare.bind(authDb);let lost=false;
  authDb.prepare=sql=>{const s=prepare(sql);if(sql.startsWith('UPDATE _capture_inbox SET complete=1')){const run=s.run;s.run=async()=>{if(!lost){lost=true;throw Error('lost after DATA');}return run();};}return s;};

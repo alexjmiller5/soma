@@ -13,11 +13,11 @@ async function hub(scopes = ['tables:read:bookmarks', 'tables:read:notes']) {
   const db = new D1Shim(), env = { DB: db, AUTH_DB: new D1Shim(), HUB_TOKEN: 'operator' };
   db.db.exec(`
     CREATE TABLE catalog_tables(id TEXT PRIMARY KEY,kind TEXT,deleted_at TEXT);
-    CREATE TABLE catalog_properties(id TEXT PRIMARY KEY,tbl TEXT,col TEXT,type TEXT,sort INTEGER,required INTEGER,options TEXT,options_sql TEXT,ref_table TEXT,default_value TEXT,derived_by TEXT,inputs TEXT,deleted_at TEXT);
+    CREATE TABLE catalog_columns(id TEXT PRIMARY KEY,tbl TEXT,col TEXT,type TEXT,sort INTEGER,required INTEGER,options TEXT,options_sql TEXT,ref_table TEXT,default_value TEXT,derived_by TEXT,inputs TEXT,deleted_at TEXT);
     CREATE TABLE bookmarks(id TEXT PRIMARY KEY,url TEXT,title TEXT,updated_at TEXT,deleted_at TEXT,hub_at TEXT);
     CREATE TABLE notes(id TEXT PRIMARY KEY,body TEXT,updated_at TEXT,deleted_at TEXT,hub_at TEXT);
     INSERT INTO catalog_tables VALUES ('bookmarks','table',NULL),('notes','table',NULL);
-    INSERT INTO catalog_properties(id,tbl,col,type) VALUES ('bookmarks.url','bookmarks','url','url'),('bookmarks.title','bookmarks','title','text'),('notes.body','notes','body','text');
+    INSERT INTO catalog_columns(id,tbl,col,type) VALUES ('bookmarks.url','bookmarks','url','url'),('bookmarks.title','bookmarks','title','text'),('notes.body','notes','body','text');
   `);
   const routes: string[] = [];
   const fetch = async (url: string, init: RequestInit) => {

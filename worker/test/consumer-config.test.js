@@ -11,8 +11,8 @@ async function fixture(){
  DB.db.exec(`CREATE TABLE items(id TEXT PRIMARY KEY,status TEXT,updated_at TEXT);
  CREATE TABLE catalog_tables(id TEXT PRIMARY KEY,kind TEXT,deleted_at TEXT);
  INSERT INTO catalog_tables VALUES ('items','table',NULL);
- CREATE TABLE catalog_properties(id TEXT PRIMARY KEY,tbl TEXT,col TEXT,type TEXT,description TEXT,required INTEGER,options TEXT,options_sql TEXT,derived_by TEXT,immutable INTEGER,deleted_at TEXT);
- INSERT INTO catalog_properties VALUES ('items.status','items','status','select','Progress',1,'[{"v":"open","private":"hidden"},{"v":"done"}]','SELECT secret FROM hidden',NULL,0,NULL);`);
+ CREATE TABLE catalog_columns(id TEXT PRIMARY KEY,tbl TEXT,col TEXT,type TEXT,description TEXT,required INTEGER,options TEXT,options_sql TEXT,derived_by TEXT,immutable INTEGER,deleted_at TEXT);
+ INSERT INTO catalog_columns VALUES ('items.status','items','status','select','Progress',1,'[{"v":"open","private":"hidden"},{"v":"done"}]','SELECT secret FROM hidden',NULL,0,NULL);`);
  const env={HUB_TOKEN:'root',DB,AUTH_DB,ENROLLMENT_PROFILES:JSON.stringify({library:{label:'Library',scopes,config}})};
  const profile=await enrollmentProfile(env,'library');
  await ensureAuthReady(AUTH_DB);
@@ -61,7 +61,7 @@ test('metadata projection requires every grant and discloses only static propert
 
 test('metadata projection carries palette option colors and drops unknown ones',async()=>{
  const env=await fixture();
- env.DB.db.exec(`UPDATE catalog_properties SET options='[{"v":"open","color":"green"},{"v":"done","color":"Teal"}]'`);
+ env.DB.db.exec(`UPDATE catalog_columns SET options='[{"v":"open","color":"green"},{"v":"done","color":"Teal"}]'`);
  const data=await (await call(env,'/v1/catalog/projection',{table:'items',columns:['status']})).json();
  expect(data.properties[0].options).toEqual([{v:'open',color:'green'},{v:'done'}]);
 });
@@ -83,18 +83,18 @@ test('metadata edits are enabled only for checked writable properties and never 
  env.AUTH_DB.db.exec("UPDATE _tokens SET scopes=scopes||',tables:patch:items:status'");
  const read=async()=>await (await call(env,'/v1/catalog/projection',{table:'items',columns:['status']})).json();
  expect((await read()).properties[0].readOnly).toBe(true);
- env.DB.db.exec('UPDATE catalog_properties SET options_sql=NULL');
+ env.DB.db.exec('UPDATE catalog_columns SET options_sql=NULL');
  expect((await read()).properties[0].readOnly).toBe(false);
- env.DB.db.exec('UPDATE catalog_properties SET immutable=1');
+ env.DB.db.exec('UPDATE catalog_columns SET immutable=1');
  expect((await read()).properties[0].readOnly).toBe(true);
- env.DB.db.exec("UPDATE catalog_properties SET immutable=0,derived_by='provider'");
+ env.DB.db.exec("UPDATE catalog_columns SET immutable=0,derived_by='provider'");
  expect((await read()).properties[0].readOnly).toBe(true);
 });
 
 test('metadata changes between authorization and disclosure reject the entire response',async()=>{
  const env=await fixture(),batch=env.DB.batch.bind(env.DB);
  env.DB.batch=async statements=>{
-  env.DB.db.exec("UPDATE catalog_properties SET description='changed'");
+  env.DB.db.exec("UPDATE catalog_columns SET description='changed'");
   return batch(statements);
  };
  const response=await call(env,'/v1/catalog/projection',{table:'items',columns:['status']});
@@ -117,7 +117,7 @@ test('metadata projection discloses static defaults and enforced rule texts, nev
  expect(await read()).toEqual({table:'items',properties:[{column:'status',type:'select',description:'Progress',required:true,readOnly:true,options:[{v:'open'},{v:'done'}]}],rules:[]});
  // A fresh hub: bun:sqlite keeps a cached statement's original column list.
  env=await fixture();
- env.DB.db.exec(`ALTER TABLE catalog_properties ADD COLUMN default_value TEXT;UPDATE catalog_properties SET default_value='open';
+ env.DB.db.exec(`ALTER TABLE catalog_columns ADD COLUMN default_value TEXT;UPDATE catalog_columns SET default_value='open';
  CREATE TABLE catalog_rules(id TEXT PRIMARY KEY,tbl TEXT,scope TEXT,kind TEXT,enforce INTEGER,sql TEXT,text TEXT,deleted_at TEXT);
  INSERT INTO catalog_rules VALUES
   ('b','items','table','invariant',1,'SELECT id FROM changed WHERE secret_b','Second rule.',NULL),
@@ -131,6 +131,6 @@ test('metadata projection discloses static defaults and enforced rule texts, nev
  expect(data.properties[0].default).toBe('open');
  expect(data.rules).toEqual(['First rule.','Second rule.']);
  expect(JSON.stringify(data)).not.toContain('secret');
- env.DB.db.exec("UPDATE catalog_properties SET default_value='sql:SELECT secret FROM hidden'");
+ env.DB.db.exec("UPDATE catalog_columns SET default_value='sql:SELECT secret FROM hidden'");
  expect((await read()).properties[0]).not.toHaveProperty('default');
 });

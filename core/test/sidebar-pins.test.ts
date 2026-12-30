@@ -13,16 +13,16 @@ async function local(provision = true, path?: string) {
   const db = new TestSql(); databases.push(db);
   if (path) { db.db.close(); db.db = new Database(path); }
   for (const ddl of schema) await db.run(ddl);
-  await db.run('ALTER TABLE catalog_properties ADD COLUMN source TEXT');
-  await db.run('ALTER TABLE catalog_properties ADD COLUMN source_ref TEXT');
+  await db.run('ALTER TABLE catalog_columns ADD COLUMN source TEXT');
+  await db.run('ALTER TABLE catalog_columns ADD COLUMN source_ref TEXT');
   await db.run('CREATE TABLE catalog_tables(id TEXT PRIMARY KEY,kind TEXT,display TEXT,deleted_at TEXT)');
   await db.run("INSERT INTO catalog_tables(id,kind,display) VALUES ('items','table','name')");
-  await db.run("INSERT INTO catalog_properties(id,tbl,col,type) VALUES ('items.name','items','name','text')");
+  await db.run("INSERT INTO catalog_columns(id,tbl,col,type) VALUES ('items.name','items','name','text')");
   await db.run('CREATE TABLE projects(id TEXT PRIMARY KEY,deleted_at TEXT)');
   await db.run("INSERT INTO catalog_tables(id,kind,display) VALUES ('projects','table','id')");
   if (provision) {
     for (const ddl of manifest.ddl) await db.run(ddl);
-    for (const [table, records] of [['catalog_tables', [manifest.table]], ['catalog_properties', manifest.properties]] as const) {
+    for (const [table, records] of [['catalog_tables', [manifest.table]], ['catalog_columns', manifest.properties]] as const) {
       for (const row of records) {
         const cols = Object.keys(row);
         await db.run(`INSERT INTO ${table} (${cols.join(',')}) VALUES (${cols.map(() => '?').join(',')})`, Object.values(row));
@@ -120,7 +120,7 @@ test('a failed second reorder write rolls back rows, history and pending receipt
 test.each([
   'DROP TRIGGER sidebar_pins_updated_at',
   'ALTER TABLE sidebar_pins ADD COLUMN foreign_data TEXT',
-  "UPDATE catalog_properties SET source_ref=NULL WHERE id='sidebar_pins.tbl'",
+  "UPDATE catalog_columns SET source_ref=NULL WHERE id='sidebar_pins.tbl'",
   "UPDATE catalog_tables SET kind='system' WHERE id='sidebar_pins'",
 ])('foreign or changed pin storage is preserved: %s',async sql=>{
   const db=await local(); await pin(db,'items'); await db.run(sql);
@@ -147,8 +147,8 @@ test('pins converge through the real Worker and restore on a fresh replica', asy
   const {db,remote,hub,requests}=setup(); databases.push(db);
   try {
     const ddl=[
-      'ALTER TABLE catalog_properties ADD COLUMN source TEXT',
-      'ALTER TABLE catalog_properties ADD COLUMN source_ref TEXT',
+      'ALTER TABLE catalog_columns ADD COLUMN source TEXT',
+      'ALTER TABLE catalog_columns ADD COLUMN source_ref TEXT',
       'CREATE TABLE catalog_tables(id TEXT PRIMARY KEY,kind TEXT,display TEXT,created_at TEXT,updated_at TEXT,deleted_at TEXT,hub_at TEXT)',
       'CREATE TABLE projects(id TEXT PRIMARY KEY,created_at TEXT,updated_at TEXT,deleted_at TEXT,hub_at TEXT)',
       ...manifest.ddl,
@@ -156,7 +156,7 @@ test('pins converge through the real Worker and restore on a fresh replica', asy
     for(const sql of ddl){remote.db.exec(sql);remote.db.query('INSERT INTO _schema_log(applied_at,ddl) VALUES (?,?)').run(T0,sql);}
     for(const [table,rows] of [
       ['catalog_tables',[{id:'items',kind:'table',display:'name'},{id:'projects',kind:'table',display:'id'},manifest.table]],
-      ['catalog_properties',manifest.properties],
+      ['catalog_columns',manifest.properties],
     ] as const){
       for(const row of rows){
         const stored={...row,updated_at:T0,hub_at:T1}; const keys=Object.keys(stored);

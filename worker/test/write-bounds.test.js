@@ -90,8 +90,8 @@ test('large native approval cells still enforce touched dynamic options',async()
     await db.prepare('ALTER TABLE items ADD COLUMN choice TEXT').run();
     await db.prepare('ALTER TABLE items ADD COLUMN alias TEXT').run();
     await db.prepare("UPDATE items SET alias='r'").run();
-    await db.prepare('CREATE TABLE catalog_properties(id TEXT,tbl TEXT,col TEXT,type TEXT,sort INTEGER,options_sql TEXT,deleted_at TEXT)').run();
-    await db.prepare("INSERT INTO catalog_properties VALUES('choice','items','choice','select',0,?,NULL)").bind("SELECT 'allowed' AS choice").run();
+    await db.prepare('CREATE TABLE catalog_columns(id TEXT,tbl TEXT,col TEXT,type TEXT,sort INTEGER,options_sql TEXT,deleted_at TEXT)').run();
+    await db.prepare("INSERT INTO catalog_columns VALUES('choice','items','choice','select',0,?,NULL)").bind("SELECT 'allowed' AS choice").run();
     const response=await push({table:'items',columns:['id','updated_at','choice'],rows:[{id:'r',updated_at:stamp,choice:'forbidden'}]});
     expect(await response.json()).toMatchObject({upserted:0,rejected:[{id:'r',col:'choice',rule:'options'}]});
     expect(response.status).toBe(200);

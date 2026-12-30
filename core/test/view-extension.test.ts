@@ -9,7 +9,7 @@ test('a table reads, filters and sorts by the columns of a view that extends it'
   const {db}=setup();
   for (const ddl of [
     'CREATE TABLE catalog_tables(id TEXT PRIMARY KEY,display TEXT,extends TEXT,updated_at TEXT,deleted_at TEXT,hub_at TEXT)',
-    'CREATE TABLE catalog_properties(id TEXT PRIMARY KEY,tbl TEXT,col TEXT,label TEXT,type TEXT,options TEXT,inputs TEXT,derived_by TEXT,immutable INTEGER,deprecated INTEGER,updated_at TEXT,deleted_at TEXT,hub_at TEXT)',
+    'CREATE TABLE catalog_columns(id TEXT PRIMARY KEY,tbl TEXT,col TEXT,label TEXT,type TEXT,options TEXT,inputs TEXT,derived_by TEXT,immutable INTEGER,deprecated INTEGER,updated_at TEXT,deleted_at TEXT,hub_at TEXT)',
     'CREATE TABLE gifts(id TEXT PRIMARY KEY,name TEXT,price REAL,deleted_at TEXT)',
     'CREATE VIEW gift_costs AS SELECT id,name,price*2 AS doubled,deleted_at FROM gifts WHERE price IS NOT NULL',
     'CREATE VIEW orphan AS SELECT id,1 AS one FROM gifts',
@@ -19,7 +19,7 @@ test('a table reads, filters and sorts by the columns of a view that extends it'
     await db.run('INSERT INTO catalog_tables(id,extends,updated_at) VALUES (?,?,?)',[id,ext,T0]);
   for (const [tbl,col,type,label] of [['gifts','name','text',null],['gifts','price','number',null],
     ['gift_costs','name','text',null],['gift_costs','doubled','number','Doubled'],['orphan','one','int',null]])
-    await db.run('INSERT INTO catalog_properties(id,tbl,col,type,label,updated_at) VALUES (?,?,?,?,?,?)',[`${tbl}.${col}`,tbl,col,type,label,T0]);
+    await db.run('INSERT INTO catalog_columns(id,tbl,col,type,label,updated_at) VALUES (?,?,?,?,?,?)',[`${tbl}.${col}`,tbl,col,type,label,T0]);
 
   const catalog=await readCatalog(db);
   const lent=catalog.properties.filter(p=>p.tbl==='gifts').map(p=>[p.col,p.derived_by??null,p.immutable??null]);

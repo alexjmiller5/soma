@@ -23,7 +23,7 @@ test('a cold start downloads every table in a few batched requests and matches a
   for (const s of [batched, paged]) estate(s.remote);
   await sync(batched.db, batched.hub);
   await sync(paged.db, paged.hub);
-  for (const table of ['items', 'history', 'catalog_properties', 'catalog_rules']) {
+  for (const table of ['items', 'history', 'catalog_columns', 'catalog_rules']) {
     expect(await local(batched.db, table)).toEqual(await local(paged.db, table));
     expect((await local(batched.db, table)).length).toBe(remoteRows(batched.remote, table).length);
   }
@@ -78,7 +78,7 @@ test('a failed batch keeps finished tables and resumes the interrupted one at it
   } };
   await expect(sync(db, failing)).rejects.toThrow('offline');
   // The first request finished the catalog and fetched the first items page.
-  expect(await db.all("SELECT tbl FROM _core_sync WHERE tbl GLOB 'catalog_*' ORDER BY tbl")).toEqual([{ tbl: 'catalog_properties' }, { tbl: 'catalog_rules' }]);
+  expect(await db.all("SELECT tbl FROM _core_sync WHERE tbl GLOB 'catalog_*' ORDER BY tbl")).toEqual([{ tbl: 'catalog_columns' }, { tbl: 'catalog_rules' }]);
   const [{ after }] = await db.all("SELECT after FROM _core_pull_progress WHERE tbl='items'");
   expect(after).toBeTruthy();
   requests.length = 0;

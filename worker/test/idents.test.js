@@ -10,12 +10,12 @@ const ENV = { DERIVATIONS: JSON.stringify({ blurb: { url: "https://derivations.e
 
 async function seed(db) {
   for (const sql of [
-    `CREATE TABLE catalog_properties (id TEXT PRIMARY KEY, tbl TEXT, col TEXT, label TEXT, sort INTEGER, type TEXT, required INTEGER, default_value TEXT, options TEXT, options_sql TEXT, min_items INTEGER, max_items INTEGER, pattern TEXT, ref_table TEXT, derived_by TEXT, inputs TEXT, immutable INTEGER, deprecated INTEGER, description TEXT, source TEXT, source_ref TEXT, created_at TEXT DEFAULT (${NOW}), updated_at TEXT DEFAULT (${NOW}), deleted_at TEXT)`,
+    `CREATE TABLE catalog_columns (id TEXT PRIMARY KEY, tbl TEXT, col TEXT, label TEXT, sort INTEGER, type TEXT, required INTEGER, default_value TEXT, options TEXT, options_sql TEXT, min_items INTEGER, max_items INTEGER, pattern TEXT, ref_table TEXT, derived_by TEXT, inputs TEXT, immutable INTEGER, deprecated INTEGER, description TEXT, source TEXT, source_ref TEXT, created_at TEXT DEFAULT (${NOW}), updated_at TEXT DEFAULT (${NOW}), deleted_at TEXT)`,
     `CREATE TABLE provenance (id TEXT PRIMARY KEY, from_kind TEXT, from_ref TEXT, to_kind TEXT, to_ref TEXT, rel TEXT, field TEXT, detail TEXT, asserted_by TEXT, inputs_hash TEXT, value_hash TEXT, produced_at TEXT, created_at TEXT DEFAULT (${NOW}), updated_at TEXT DEFAULT (${NOW}), deleted_at TEXT, hub_at TEXT)`,
     `CREATE TABLE movies (id TEXT PRIMARY KEY, "cast" TEXT, "order" INTEGER, blurb TEXT, created_at TEXT DEFAULT (${NOW}), updated_at TEXT DEFAULT (${NOW}), deleted_at TEXT, hub_at TEXT)`,
-    `INSERT INTO catalog_properties (id, tbl, col, sort, type) VALUES ('movies.cast','movies','cast',1,'text')`,
-    `INSERT INTO catalog_properties (id, tbl, col, sort, type) VALUES ('movies.order','movies','order',2,'int')`,
-    `INSERT INTO catalog_properties (id, tbl, col, sort, type, derived_by, inputs) VALUES ('movies.blurb','movies','blurb',3,'text','http:blurb','["cast"]')`,
+    `INSERT INTO catalog_columns (id, tbl, col, sort, type) VALUES ('movies.cast','movies','cast',1,'text')`,
+    `INSERT INTO catalog_columns (id, tbl, col, sort, type) VALUES ('movies.order','movies','order',2,'int')`,
+    `INSERT INTO catalog_columns (id, tbl, col, sort, type, derived_by, inputs) VALUES ('movies.blurb','movies','blurb',3,'text','http:blurb','["cast"]')`,
   ])
     await db.prepare(sql).run();
   return db;

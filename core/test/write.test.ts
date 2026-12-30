@@ -17,9 +17,9 @@ async function local() {
   return db;
 }
 async function property(db: TestSql, col: string, fields: Row) {
-  await db.run('INSERT OR IGNORE INTO catalog_properties(id,tbl,col) VALUES (?,?,?)', [`items.${col}`, 'items', col]);
+  await db.run('INSERT OR IGNORE INTO catalog_columns(id,tbl,col) VALUES (?,?,?)', [`items.${col}`, 'items', col]);
   for (const [key, value] of Object.entries(fields)) {
-    await db.run(`UPDATE catalog_properties SET ${qident(key)}=? WHERE id=?`, [value as string | number | null, `items.${col}`]);
+    await db.run(`UPDATE catalog_columns SET ${qident(key)}=? WHERE id=?`, [value as string | number | null, `items.${col}`]);
   }
 }
 async function rejects(action: Promise<unknown>, rule: string, col?: string) {
@@ -127,8 +127,8 @@ test('SQLite affinity precedes validation and history uses exact SQLite text cas
 test('original cell events survive a real worker round trip and repeated sync without duplicates', async () => {
   const { db, remote, hub, requests } = setup();
   databases.push(db.db, remote.db);
-  remote.db.query('INSERT INTO catalog_properties(id,tbl,col,type,required,updated_at,hub_at) VALUES (?,?,?,?,?,?,?)').run('items.name', 'items', 'name', 'text', 1, T0, T1);
-  remote.db.query('INSERT INTO catalog_properties(id,tbl,col,type,updated_at,hub_at) VALUES (?,?,?,?,?,?)').run('items.qty', 'items', 'qty', 'int', T0, T1);
+  remote.db.query('INSERT INTO catalog_columns(id,tbl,col,type,required,updated_at,hub_at) VALUES (?,?,?,?,?,?,?)').run('items.name', 'items', 'name', 'text', 1, T0, T1);
+  remote.db.query('INSERT INTO catalog_columns(id,tbl,col,type,updated_at,hub_at) VALUES (?,?,?,?,?,?)').run('items.qty', 'items', 'qty', 'int', T0, T1);
   remote.db.query('INSERT INTO items(id,name,qty,created_at,updated_at,hub_at) VALUES (?,?,?,?,?,?)').run('a', 'Before', 1, T0, T0, T1);
   await sync(db, hub);
   const future = new Date(Date.now() + 20);
@@ -162,7 +162,7 @@ test('missing ids create with SQLite randomness; explicit ids only select existi
 
 test('system tables and timestamps, uncataloged columns, unsafe identifiers and non-data input are rejected', async () => {
   const db = await local();
-  for (const table of ['catalog_properties', 'CATALOG_RULES', 'history', 'provenance', '_core_state', 'sqlite_master']) {
+  for (const table of ['catalog_columns', 'CATALOG_RULES', 'history', 'provenance', '_core_state', 'sqlite_master']) {
     await rejects(writeRow(db, table, {}, clock), 'read_only');
   }
   for (const table of ['missing', 'items; DELETE FROM items']) {
@@ -224,7 +224,7 @@ test('unbound enforced invariants require coverage, even for soft deletion', asy
 
 test('missing catalog or history never silently skips validation or loses events', async () => {
   const db = await local();
-  await db.run('DELETE FROM catalog_properties');
+  await db.run('DELETE FROM catalog_columns');
   await rejects(writeRow(db, 'items', { name: 'Unknown' }, clock), 'catalog');
   await property(db, 'name', { type: 'text' });
   await writeRow(db, 'items', { name: 'Before' }, clock);
@@ -281,7 +281,7 @@ test('table and column keywords and prototype-shaped columns remain ordinary par
   const created = await writeRow(db, 'items', JSON.parse('{"name":"Before","__proto__":"initial"}'), clock);
   expect(created.__proto__).toBe('initial');
   await db.run('ALTER TABLE items RENAME TO "order"');
-  await db.run("UPDATE catalog_properties SET tbl='order'");
+  await db.run("UPDATE catalog_columns SET tbl='order'");
   expect((await writeRow(db, 'order', { id: 'item-1', name: 'After' }, clock)).name).toBe('After');
 });
 
@@ -316,7 +316,7 @@ for (const destination of ['items', 'peers']) test(`trigger effects on immutable
   await writeRow(db, 'items', { name: 'Before', qty: 2 }, clock);
   if (destination === 'peers') {
     await db.run('CREATE TABLE peers AS SELECT * FROM items WHERE 0');
-    await db.run("INSERT INTO catalog_properties(id,tbl,col,type,immutable) VALUES ('peers.qty','peers','qty','int',1)");
+    await db.run("INSERT INTO catalog_columns(id,tbl,col,type,immutable) VALUES ('peers.qty','peers','qty','int',1)");
     await db.run("INSERT INTO catalog_rules(id,tbl,kind,enforce,sql,text) VALUES ('peer-rule','peers','invariant',1,'SELECT id FROM changed WHERE qty!=2','Immutable quantity')");
   } else await property(db, 'qty', { immutable: 1 });
   await db.run(`INSERT INTO ${qident(destination)} (id,name,qty,created_at,updated_at) VALUES (?,?,?,?,?)`, ['item-2', 'Unchanged', 2, T1, T1]);
@@ -379,7 +379,7 @@ for (const quoted of [true, false]) test(`canonical Python timestamp triggers pr
   await db.run('ALTER TABLE items RENAME TO "order"');
   await db.run('DROP TRIGGER items_updated_at');
   await db.run(timestampTrigger('order'));
-  await db.run("UPDATE catalog_properties SET tbl='order'");
+  await db.run("UPDATE catalog_columns SET tbl='order'");
   expect((await writeRow(db, 'order', { id: created.id, name: 'Keyword table' }, clock)).name).toBe('Keyword table');
 });
 
@@ -390,7 +390,7 @@ for (const quoted of [true, false]) for (const triggerQuoted of [true, false]) f
     quoted ? qident('items_updated_at') : 'items_updated_at', triggerQuoted ? qident(name) : name));
   const created = await writeRow(db, 'items', { name: 'Before' }, clock);
   await db.run('ALTER TABLE items RENAME TO renamed_items');
-  await db.run("UPDATE catalog_properties SET tbl='renamed_items'");
+  await db.run("UPDATE catalog_columns SET tbl='renamed_items'");
   expect(await db.all("SELECT name,tbl_name FROM sqlite_master WHERE type='trigger'")).toEqual([
     { name, tbl_name: 'renamed_items' },
   ]);
@@ -409,7 +409,7 @@ for (const quoted of [true, false]) test(`legacy rename with stale timestamp tar
   await db.run('PRAGMA legacy_alter_table=ON');
   await db.run('ALTER TABLE items RENAME TO renamed_items');
   await db.run('PRAGMA legacy_alter_table=OFF');
-  await db.run("UPDATE catalog_properties SET tbl='renamed_items'");
+  await db.run("UPDATE catalog_columns SET tbl='renamed_items'");
   const before = await db.all('SELECT * FROM renamed_items');
   await rejects(writeRow(db, 'renamed_items', { id: 'item-1', name: 'After' }, clock), 'trigger');
   expect(await db.all('SELECT * FROM renamed_items')).toEqual(before);

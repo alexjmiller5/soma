@@ -91,9 +91,7 @@ def test_rename_does_not_adopt_colliding_storage(db):
     provision(db)
     client(db, "setViewDefault", {"table": "items", "viewId": "shared", "expectedUpdatedAt": None})
     with connect(db) as conn:
-        conn.execute(
-            "UPDATE catalog_properties SET source_ref=NULL WHERE id='view_defaults.view_id'"
-        )
+        conn.execute("UPDATE catalog_columns SET source_ref=NULL WHERE id='view_defaults.view_id'")
     before = execute_sql(db, "SELECT * FROM view_defaults")
     rename_table(db, "items", "records")
     assert execute_sql(db, "SELECT * FROM view_defaults") == before

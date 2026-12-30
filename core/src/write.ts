@@ -110,7 +110,7 @@ export async function prepareWriteStorage(db: SqlDriver, table: string, fail: Fa
   quote(table);
   if (isReadOnlyTable(table)) fail('', 'read_only', 'This table is read-only.');
   const exists = async (name: string) => (await db.all("SELECT 1 FROM main.sqlite_master WHERE type='table' AND name=?", [name])).length > 0;
-  for (const name of [table, 'catalog_properties', 'catalog_rules', 'history']) {
+  for (const name of [table, 'catalog_columns', 'catalog_rules', 'history']) {
     if (!await exists(name)) fail('', 'schema', `Missing ${name} in this replica; sync its schema before writing.`);
   }
   if (await exists('catalog_tables')) {
@@ -162,7 +162,7 @@ async function prepareWrite(db: SqlDriver, table: string, fail: Fail) {
   try { skipped = await skippedTableNames(db); }
   catch (error) { return fail('', 'not_synced', (error as Error).message); }
   if (skipped.includes(table)) fail('', 'not_synced', 'Not synced on this device. Download this table to edit it.');
-  const props = (await db.all('SELECT * FROM main.catalog_properties WHERE tbl=? AND deleted_at IS NULL ORDER BY sort,col', [table])).map(row => {
+  const props = (await db.all('SELECT * FROM main.catalog_columns WHERE tbl=? AND deleted_at IS NULL ORDER BY sort,col', [table])).map(row => {
     try { return decodeProperty(row); }
     catch { return fail(String(row.col ?? ''), 'catalog', 'Invalid catalog entry; repair options/inputs before writing.'); }
   });
@@ -227,7 +227,7 @@ async function mirrorLinks(db: SqlDriver, props: Property[], rowId: string, befo
     },
   };
   for (const p of sides) {
-    const [row] = await db.all('SELECT * FROM main.catalog_properties WHERE tbl=? AND col=? AND deleted_at IS NULL', [p.ref_table!, p.inverse!]);
+    const [row] = await db.all('SELECT * FROM main.catalog_columns WHERE tbl=? AND col=? AND deleted_at IS NULL', [p.ref_table!, p.inverse!]);
     let q: Property | null = null;
     try { q = row ? decodeProperty(row) : null; } catch { fail(p.col, 'catalog', 'Invalid catalog entry; repair options/inputs before writing.'); }
     if (!partners(p, q)) continue;

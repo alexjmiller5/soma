@@ -8,13 +8,13 @@ function fresh() {
   db.db.exec(`
     CREATE TABLE items(id TEXT PRIMARY KEY,name TEXT,status TEXT,qty INTEGER,updated_at TEXT,deleted_at TEXT,hub_at TEXT);
     CREATE TABLE catalog_tables(id TEXT PRIMARY KEY,kind TEXT,deleted_at TEXT);
-    CREATE TABLE catalog_properties(id TEXT PRIMARY KEY,tbl TEXT,col TEXT,type TEXT,required INTEGER,sort INTEGER,options TEXT,options_sql TEXT,ref_table TEXT,default_value TEXT,derived_by TEXT,inputs TEXT,deleted_at TEXT);
+    CREATE TABLE catalog_columns(id TEXT PRIMARY KEY,tbl TEXT,col TEXT,type TEXT,required INTEGER,sort INTEGER,options TEXT,options_sql TEXT,ref_table TEXT,default_value TEXT,derived_by TEXT,inputs TEXT,deleted_at TEXT);
     CREATE TABLE catalog_rules(id TEXT PRIMARY KEY,tbl TEXT,col TEXT,kind TEXT,enforce INTEGER,scope TEXT,sql TEXT,text TEXT,deleted_at TEXT);
     CREATE TABLE history(id TEXT PRIMARY KEY,tbl TEXT,row_id TEXT,col TEXT,old TEXT,new TEXT,origin TEXT,created_at TEXT,updated_at TEXT,deleted_at TEXT,hub_at TEXT);
     INSERT INTO catalog_tables VALUES ('items','table',NULL);
-    INSERT INTO catalog_properties(id,tbl,col,type,required) VALUES ('name','items','name','text',1);
-    INSERT INTO catalog_properties(id,tbl,col,type,options) VALUES ('status','items','status','select','[{"v":"open"},{"v":"closed"}]');
-    INSERT INTO catalog_properties(id,tbl,col,type) VALUES ('qty','items','qty','int');
+    INSERT INTO catalog_columns(id,tbl,col,type,required) VALUES ('name','items','name','text',1);
+    INSERT INTO catalog_columns(id,tbl,col,type,options) VALUES ('status','items','status','select','[{"v":"open"},{"v":"closed"}]');
+    INSERT INTO catalog_columns(id,tbl,col,type) VALUES ('qty','items','qty','int');
     INSERT INTO items VALUES ('a','Original','open',1,'${T0}',NULL,'${T0}'),('b','Other','open',2,'${T0}',NULL,'${T0}');
   `);
   const env = {DB:db, AUTH_DB:new D1Shim(), HUB_TOKEN:'operator-fixture'};
@@ -184,7 +184,7 @@ test('table policy changed before commit cannot redirect a narrow edit',async()=
 for(const value of [{value:'test'},['a','b'],true,false])test('conditional patch preserves JSON and boolean serialization: '+JSON.stringify(value),async()=>{
   const {db,patch}=fresh();
   const boolean=typeof value==='boolean';
-  db.db.exec(`ALTER TABLE items ADD COLUMN doc ${boolean?'INTEGER':'TEXT'}; INSERT INTO catalog_properties(id,tbl,col,type) VALUES ('doc','items','doc','${boolean?'bool':'json'}')`);
+  db.db.exec(`ALTER TABLE items ADD COLUMN doc ${boolean?'INTEGER':'TEXT'}; INSERT INTO catalog_columns(id,tbl,col,type) VALUES ('doc','items','doc','${boolean?'bool':'json'}')`);
   const result=await patch({values:{doc:value}});
   expect(result.status).toBe(200);
   expect(row(db).doc).toBe(typeof value==='boolean'?Number(value):JSON.stringify(value));

@@ -14,12 +14,12 @@ async function fixture(){
   const mint=await hub.fetch(new Request('https://hub.test/v1/tokens/create',{method:'POST',headers:{Authorization:'Bearer operator'},body:JSON.stringify({name:'agent',scopes:'tables:read:items'})}),env,ctx);
   const agent=(await mint.json()).token;
   env.DB.db.exec(`CREATE TABLE catalog_tables(id TEXT PRIMARY KEY,kind TEXT,deleted_at TEXT);
-    CREATE TABLE catalog_properties(id TEXT PRIMARY KEY,tbl TEXT,col TEXT,type TEXT,sort INTEGER,required INTEGER,options TEXT,options_sql TEXT,ref_table TEXT,default_value TEXT,derived_by TEXT,inputs TEXT,deleted_at TEXT);
+    CREATE TABLE catalog_columns(id TEXT PRIMARY KEY,tbl TEXT,col TEXT,type TEXT,sort INTEGER,required INTEGER,options TEXT,options_sql TEXT,ref_table TEXT,default_value TEXT,derived_by TEXT,inputs TEXT,deleted_at TEXT);
     CREATE TABLE catalog_rules(id TEXT PRIMARY KEY,tbl TEXT,kind TEXT,enforce INTEGER,scope TEXT,sql TEXT,deleted_at TEXT);
     CREATE TABLE items(id TEXT PRIMARY KEY,label TEXT,qty INTEGER,other TEXT,updated_at TEXT,deleted_at TEXT,hub_at TEXT);
     INSERT INTO items VALUES ('r','first',1,'keep','2025-01-01T00:00:00.000Z',NULL,NULL);
     INSERT INTO catalog_tables VALUES ('items','table',NULL);
-    INSERT INTO catalog_properties(id,tbl,col,type) VALUES ('label','items','label','text'),('qty','items','qty','int'),('other','items','other','text');`);
+    INSERT INTO catalog_columns(id,tbl,col,type) VALUES ('label','items','label','text'),('qty','items','qty','int'),('other','items','other','text');`);
   const call=async(path,body={},token='user')=>{
     const pending=[];
     const response=await worker.fetch(new Request('https://hub.test/v1/'+path,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body)}),env,{waitUntil:p=>pending.push(p)});
@@ -47,7 +47,7 @@ test('actual wrapped preview validates without persistent effects and issues an 
 });
 test('preview refuses unsupported SQL/reference scope before returning cell values',async()=>{
   const {call,env,agent}=await fixture();
-  env.DB.db.exec("CREATE TABLE hidden(id TEXT PRIMARY KEY,updated_at TEXT); INSERT INTO catalog_tables VALUES ('hidden','table',NULL); UPDATE catalog_properties SET type='ref',ref_table='hidden' WHERE id='label'");
+  env.DB.db.exec("CREATE TABLE hidden(id TEXT PRIMARY KEY,updated_at TEXT); INSERT INTO catalog_tables VALUES ('hidden','table',NULL); UPDATE catalog_columns SET type='ref',ref_table='hidden' WHERE id='label'");
   const r=await call('governance/preview',patch({label:'secret'}),agent);
   expect(r.status).toBe(200);expect(r.body).toEqual({kind:'unavailable'});
 });
@@ -188,7 +188,7 @@ test('a concurrent proposal rejection rolls back every approval field, history e
 test('completed approval replays before newer catalog/history validation but current read/write grants still govern disclosure',async()=>{
   const f=await fixture(),{proposal}=await propose(f),a=await approval(f,proposal);
   const done=await f.call('governance/proposals/approve',a);expect(done.body.kind).toBe('success');
-  f.env.DB.db.exec("UPDATE catalog_properties SET required=1; DELETE FROM history;");
+  f.env.DB.db.exec("UPDATE catalog_columns SET required=1; DELETE FROM history;");
   expect((await f.call('governance/proposals/approve',a)).body).toEqual(done.body);
   f.env.AUTH_DB.db.query("UPDATE _tokens SET scopes='tables:read:items' WHERE hash=?").run(await hashToken('user'));
   const denied=await f.call('governance/proposals/approve',a);
@@ -276,7 +276,7 @@ test('another principal cannot use or inspect an issued preview, and inaccessibl
 });
 test('changed reference row and catalog invalidate exact preview dependencies',async()=>{
   const f=await fixture();
-  f.env.DB.db.exec("CREATE TABLE refs(id TEXT PRIMARY KEY,updated_at TEXT,deleted_at TEXT); INSERT INTO refs VALUES ('first','2025',NULL); INSERT INTO catalog_tables VALUES ('refs','table',NULL); UPDATE catalog_properties SET type='ref',ref_table='refs' WHERE id='label'");
+  f.env.DB.db.exec("CREATE TABLE refs(id TEXT PRIMARY KEY,updated_at TEXT,deleted_at TEXT); INSERT INTO refs VALUES ('first','2025',NULL); INSERT INTO catalog_tables VALUES ('refs','table',NULL); UPDATE catalog_columns SET type='ref',ref_table='refs' WHERE id='label'");
   const p=await f.call('governance/preview',patch({qty:2}));expect(p.body.value.previewToken).toBeString();
   f.env.DB.db.exec("UPDATE refs SET updated_at='newer'");
   const r=await f.call('governance/proposals/create',{previewToken:p.body.value.previewToken,idempotencyKey:'changed-dep'});
@@ -387,7 +387,7 @@ test('object key order does not change sealed proposal identity or approval',asy
 test('selected inverse restores the exact stored REAL through preview, proposal and approval',async()=>{
   const f=await fixture(),before=1.2345678901234567,after=2.345678901234567;
   expect((await f.call('schema/push',{entries:[{ddl:'ALTER TABLE items ADD COLUMN precise REAL',applied_at:'2025-01-01'}]})).status).toBe(200);
-  f.env.DB.db.exec("INSERT INTO catalog_properties(id,tbl,col,type) VALUES ('precise','items','precise','float')");
+  f.env.DB.db.exec("INSERT INTO catalog_columns(id,tbl,col,type) VALUES ('precise','items','precise','float')");
   expect((await f.update({precise:before})).status).toBe(200);
   expect((await f.update({precise:after})).status).toBe(200);
   const id=f.env.DB.db.query("SELECT event_id AS id FROM _governance_history WHERE col='precise' ORDER BY seq DESC LIMIT 1").get().id;
@@ -423,7 +423,7 @@ for(const removeTrigger of [false,true])test('indirect untracked value cycle inv
 for(const value of [1e-300,-1e300,Number.MIN_VALUE,Number.MAX_VALUE])
 test('approved REAL patch stores the exact previewed native value: '+value,async()=>{
   const f=await fixture();
-  f.env.DB.db.exec("ALTER TABLE items ADD COLUMN precise REAL; INSERT INTO catalog_properties(id,tbl,col,type) VALUES ('precise','items','precise','float')");
+  f.env.DB.db.exec("ALTER TABLE items ADD COLUMN precise REAL; INSERT INTO catalog_columns(id,tbl,col,type) VALUES ('precise','items','precise','float')");
   await f.call('schema/pull');
   const p=await f.call('governance/preview',{target,intent:{kind:'patch',changes:[{column:'precise',after:{type:'real',value}}]}},f.agent);
   expect(p.body.value.previewToken).toBeString();

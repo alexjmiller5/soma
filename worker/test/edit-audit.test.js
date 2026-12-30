@@ -10,9 +10,9 @@ function fixture() {
   const DB=new D1Shim();
   DB.db.exec(`CREATE TABLE items(id TEXT PRIMARY KEY,title TEXT,updated_at TEXT,deleted_at TEXT,hub_at TEXT);
     CREATE TABLE catalog_tables(id TEXT PRIMARY KEY,kind TEXT,deleted_at TEXT);
-    CREATE TABLE catalog_properties(id TEXT PRIMARY KEY,tbl TEXT,col TEXT,type TEXT,required INTEGER,sort INTEGER,options TEXT,options_sql TEXT,ref_table TEXT,default_value TEXT,derived_by TEXT,inputs TEXT,deleted_at TEXT);
+    CREATE TABLE catalog_columns(id TEXT PRIMARY KEY,tbl TEXT,col TEXT,type TEXT,required INTEGER,sort INTEGER,options TEXT,options_sql TEXT,ref_table TEXT,default_value TEXT,derived_by TEXT,inputs TEXT,deleted_at TEXT);
     INSERT INTO catalog_tables VALUES('items','table',NULL);
-    INSERT INTO catalog_properties(id,tbl,col,type,required) VALUES('title','items','title','text',1);
+    INSERT INTO catalog_columns(id,tbl,col,type,required) VALUES('title','items','title','text',1);
     INSERT INTO items VALUES('existing-record','fixture-before','${stamp}',NULL,'${stamp}');
   `);
   const env={DB,AUTH_DB:new D1Shim(),HUB_TOKEN:'operator-fixture',LOGIN_ACCESS_AUD:'owner-browser',EDIT_AUDIT_KEYS:keyring('first',{first:key(1)})};
@@ -115,7 +115,7 @@ test('policy-bound direct creation records the original writer and does not attr
   env.ROW_CREATION_POLICIES=JSON.stringify({fixture:config});
   DB.db.exec(`CREATE TABLE provenance(id TEXT PRIMARY KEY,from_kind TEXT,from_ref TEXT,to_kind TEXT,to_ref TEXT,field TEXT,rel TEXT,asserted_by TEXT,updated_at TEXT,deleted_at TEXT,hub_at TEXT);
     INSERT INTO catalog_tables VALUES('provenance','table',NULL);
-    INSERT INTO catalog_properties(id,tbl,col,type,required) VALUES ('origin-ref','provenance','from_ref','text',1);`);
+    INSERT INTO catalog_columns(id,tbl,col,type,required) VALUES ('origin-ref','provenance','from_ref','text',1);`);
   const [policy]=await creationPolicies(env);
   const mint=async name=>(await (await request('/v1/tokens/create',{name,scopes:creationGrant(policy)})).json()).token;
   const first=await mint('first-create-token'), second=await mint('second-create-token');

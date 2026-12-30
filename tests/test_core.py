@@ -290,11 +290,11 @@ def test_watch_prints_check_findings_to_stderr(db, hub, monkeypatch, capsys):
 
 def _catalog_rows(path):
     """Rows the catalog itself contributes to a sync: create_table catalogs each
-    column (a catalog_properties + catalog_log row), and the engine's own
+    column (a catalog_columns + catalog_log row), and the engine's own
     provenance contract is cataloged the first time the catalog exists."""
     return sum(
         len(execute_sql(path, f"SELECT id FROM {t}"))
-        for t in ("catalog_tables", "catalog_properties", "catalog_rules", "catalog_log")
+        for t in ("catalog_tables", "catalog_columns", "catalog_rules", "catalog_log")
     )
 
 
@@ -691,7 +691,7 @@ def test_sync_pushes_catalog_and_provenance_before_data(db, hub, monkeypatch):
     ensure_catalog(db)
     order = _user_tables(db)
     assert order.index("provenance") < order.index("people")
-    assert order.index("catalog_properties") < order.index("people")
+    assert order.index("catalog_columns") < order.index("people")
 
 
 def test_sync_pushes_rows_before_rows_whose_invariants_need_them(db, hub):
@@ -1284,15 +1284,15 @@ def test_rename_table_moves_every_reference_in_one_transaction(db):
     }
     assert "humans_updated_at" in trig and "people_updated_at" not in trig
     # catalog: properties and the table row rekeyed, old ids soft-deleted, refs repointed
-    assert {p["id"] for p in _live(db, "catalog_properties", tbl="humans")} == {
+    assert {p["id"] for p in _live(db, "catalog_columns", tbl="humans")} == {
         "humans.name",
         "humans.slug",
         "humans.status",
     }
-    assert _live(db, "catalog_properties", tbl="people") == []
+    assert _live(db, "catalog_columns", tbl="people") == []
     assert _live(db, "catalog_tables", id="humans")[0]["purpose"] == "everyone"
     assert _live(db, "catalog_tables", id="people") == []
-    assert _live(db, "catalog_properties", id="pets.owner")[0]["ref_table"] == "humans"
+    assert _live(db, "catalog_columns", id="pets.owner")[0]["ref_table"] == "humans"
     rule = _live(db, "catalog_rules", id="people-named")[0]
     assert rule["tbl"] == "humans" and "FROM humans WHERE" in rule["sql"]
     # provenance: derived ids rekeyed, edges repointed
@@ -1342,8 +1342,8 @@ def test_rename_table_replays_to_the_hub_and_every_replica(db, hub, tmp_path):
     }
     assert "humans" in names and "people" not in names
     assert execute_sql(other, "SELECT name FROM humans") == [{"name": "Ada"}]
-    assert _live(other, "catalog_properties", tbl="people") == []
-    assert {p["id"] for p in _live(other, "catalog_properties", tbl="humans")} == {
+    assert _live(other, "catalog_columns", tbl="people") == []
+    assert {p["id"] for p in _live(other, "catalog_columns", tbl="humans")} == {
         "humans.name",
         "humans.slug",
         "humans.status",

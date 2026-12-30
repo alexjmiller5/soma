@@ -110,7 +110,7 @@ def test_purging_again_keeps_one_marker_and_removes_a_recreated_row(db, monkeypa
     assert marker["purged_at"] == ticks[0]
 
 
-@pytest.mark.parametrize("table", ["history", "purges", "catalog_properties", "_sync_state"])
+@pytest.mark.parametrize("table", ["history", "purges", "catalog_columns", "_sync_state"])
 def test_purge_refuses_engine_tables(db, table):
     with pytest.raises(ValueError, match="engine table"):
         purge(db, table, "r1")
@@ -259,7 +259,7 @@ def test_purge_repairs_an_interrupted_setup(db):
     logged = [r["ddl"] for r in execute_sql(db, "SELECT ddl FROM _schema_log")]
     assert trigger in logged, "the trigger must replay to the hub and replicas"
     assert execute_sql(db, "SELECT 1 FROM catalog_tables WHERE id = 'purges'")
-    assert len(execute_sql(db, "SELECT 1 FROM catalog_properties WHERE tbl = 'purges'")) == 4
+    assert len(execute_sql(db, "SELECT 1 FROM catalog_columns WHERE tbl = 'purges'")) == 4
 
 
 def test_a_redaction_synced_with_its_marker_leaves_no_old_value_anywhere(pair):

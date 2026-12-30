@@ -81,7 +81,7 @@ async function guard(db:SqlDriver,table:string):Promise<void>{
  const fail=(col:string,rule:string,message:string):never=>{throw new ValidationError([{tbl:table,row_id:null,col,rule,message}]);};
  await prepareWriteStorage(db,table,fail);
  await assertCatalogCoverage(db,fail);
- for(const name of ['catalog_properties','catalog_rules','catalog_log']){
+ for(const name of ['catalog_columns','catalog_rules','catalog_log']){
   const cols=await db.all(`PRAGMA main.table_info(${qident(name)})`);
   if(['id','created_at','updated_at','deleted_at'].some(key=>!cols.some(c=>c.name===key)))throw Error(`Sync the complete ${name} schema before editing the catalog.`);
  }
@@ -114,7 +114,7 @@ export async function saveCatalogProperty(db:SqlDriver,value:CatalogPropertyEdit
  if(args.addColumn!==undefined&&typeof args.addColumn!=='boolean')throw Error('Invalid add-column request.');
  return db.transaction(async()=>{
   await guard(db,args.table);
-  const matches=await db.all('SELECT * FROM main.catalog_properties WHERE tbl=? AND col=?',[args.table,args.column]);
+  const matches=await db.all('SELECT * FROM main.catalog_columns WHERE tbl=? AND col=?',[args.table,args.column]);
   if(matches.length>1)throw Error('Column identity is ambiguous. Repair the catalog first.');
   const before=matches[0];revision(before,args.expectedUpdatedAt);
   const merged:Row=decodeProperty({...(!before?{type:'text'}:before),...args.fields,col:args.column});property(merged);
@@ -129,7 +129,7 @@ export async function saveCatalogProperty(db:SqlDriver,value:CatalogPropertyEdit
   if(typeof merged.default_value==='string'&&merged.default_value.startsWith('sql:'))await db.all(`SELECT (${merged.default_value.slice(4)}) LIMIT 0`);
   const id=before?String(before.id):`${args.table}.${args.column}`;
   const values={tbl:args.table,col:args.column,...(!before?{type:'text'}:{}),...args.fields};
-  return decodeProperty(await persist(db,'catalog_properties',id,before,values,values));
+  return decodeProperty(await persist(db,'catalog_columns',id,before,values,values));
  });
 }
 export async function saveCatalogRule(db:SqlDriver,value:CatalogRuleEdit):Promise<Row>{

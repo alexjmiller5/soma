@@ -8,12 +8,12 @@ const NOW = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
 
 async function seed(db) {
   for (const sql of [
-    `CREATE TABLE catalog_properties (id TEXT PRIMARY KEY, tbl TEXT, col TEXT, label TEXT, sort INTEGER, type TEXT, required INTEGER, default_value TEXT, options TEXT, options_sql TEXT, min_items INTEGER, max_items INTEGER, pattern TEXT, ref_table TEXT, derived_by TEXT, inputs TEXT, immutable INTEGER, deprecated INTEGER, description TEXT, source TEXT, source_ref TEXT, created_at TEXT DEFAULT (${NOW}), updated_at TEXT DEFAULT (${NOW}), deleted_at TEXT)`,
+    `CREATE TABLE catalog_columns (id TEXT PRIMARY KEY, tbl TEXT, col TEXT, label TEXT, sort INTEGER, type TEXT, required INTEGER, default_value TEXT, options TEXT, options_sql TEXT, min_items INTEGER, max_items INTEGER, pattern TEXT, ref_table TEXT, derived_by TEXT, inputs TEXT, immutable INTEGER, deprecated INTEGER, description TEXT, source TEXT, source_ref TEXT, created_at TEXT DEFAULT (${NOW}), updated_at TEXT DEFAULT (${NOW}), deleted_at TEXT)`,
     `CREATE TABLE provenance (id TEXT PRIMARY KEY, from_kind TEXT, from_ref TEXT, to_kind TEXT, to_ref TEXT, rel TEXT, field TEXT, detail TEXT, asserted_by TEXT, inputs_hash TEXT, value_hash TEXT, produced_at TEXT, created_at TEXT DEFAULT (${NOW}), updated_at TEXT DEFAULT (${NOW}), deleted_at TEXT, hub_at TEXT)`,
     `CREATE TABLE places (id TEXT PRIMARY KEY, status TEXT, slug TEXT, name TEXT, created_at TEXT DEFAULT (${NOW}), updated_at TEXT DEFAULT (${NOW}), deleted_at TEXT)`,
-    `INSERT INTO catalog_properties (id, tbl, col, type, options) VALUES ('places.status','places','status','select','[{"v":"want"}]')`,
-    `INSERT INTO catalog_properties (id, tbl, col, type, derived_by, inputs) VALUES ('places.slug','places','slug','text','http:slug','["name"]')`,
-    `INSERT INTO catalog_properties (id, tbl, col, type, required) VALUES ('places.name','places','name','text',1)`,
+    `INSERT INTO catalog_columns (id, tbl, col, type, options) VALUES ('places.status','places','status','select','[{"v":"want"}]')`,
+    `INSERT INTO catalog_columns (id, tbl, col, type, derived_by, inputs) VALUES ('places.slug','places','slug','text','http:slug','["name"]')`,
+    `INSERT INTO catalog_columns (id, tbl, col, type, required) VALUES ('places.name','places','name','text',1)`,
   ]) await db.prepare(sql).run();
 }
 
@@ -56,8 +56,8 @@ test("integral number columns hash as REAL, the way SQLite stored them", async (
   for (const sql of [
     "ALTER TABLE places ADD COLUMN qty REAL",
     "ALTER TABLE places ADD COLUMN double REAL",
-    `INSERT INTO catalog_properties (id, tbl, col, type) VALUES ('places.qty','places','qty','number')`,
-    `INSERT INTO catalog_properties (id, tbl, col, type, derived_by, inputs) VALUES ('places.double','places','double','number','http:double','["qty"]')`,
+    `INSERT INTO catalog_columns (id, tbl, col, type) VALUES ('places.qty','places','qty','number')`,
+    `INSERT INTO catalog_columns (id, tbl, col, type, derived_by, inputs) VALUES ('places.double','places','double','number','http:double','["qty"]')`,
   ]) await db.prepare(sql).run();
   // provenance as the Python client writes it: SQLite renders REAL 4 as "4.0"
   await db.prepare(
@@ -104,8 +104,8 @@ test("a pushed provenance edge is validated like any user row", async () => {
   const db = new D1Shim();
   await seed(db);
   for (const sql of [
-    `INSERT INTO catalog_properties (id, tbl, col, type, required, options) VALUES ('provenance.rel','provenance','rel','select',1,'[{"v":"evidence_of"},{"v":"mentions"}]')`,
-    `INSERT INTO catalog_properties (id, tbl, col, type, required) VALUES ('provenance.asserted_by','provenance','asserted_by','text',1)`,
+    `INSERT INTO catalog_columns (id, tbl, col, type, required, options) VALUES ('provenance.rel','provenance','rel','select',1,'[{"v":"evidence_of"},{"v":"mentions"}]')`,
+    `INSERT INTO catalog_columns (id, tbl, col, type, required) VALUES ('provenance.asserted_by','provenance','asserted_by','text',1)`,
   ]) await db.prepare(sql).run();
   const pcols = ["id", "from_kind", "from_ref", "to_kind", "to_ref", "rel", "asserted_by", "updated_at"];
   const edge = (o) => ({ id: "imessage:G1:a", from_kind: "imessage", from_ref: "G1", to_kind: "places", to_ref: "a", rel: "evidence_of", asserted_by: "agent:s1", updated_at: "2026-09-07T00:00:00.000Z", ...o });
@@ -155,7 +155,7 @@ for (const stamp of [{}, { updated_at: null }]) {
     for (const sql of [
       `CREATE TABLE stamped (id TEXT PRIMARY KEY, name TEXT, created_at TEXT NOT NULL DEFAULT (${NOW}), updated_at TEXT NOT NULL DEFAULT (${NOW}), deleted_at TEXT, hub_at TEXT)`,
       `CREATE TRIGGER stamped_updated_at AFTER UPDATE ON stamped FOR EACH ROW WHEN NEW.updated_at = OLD.updated_at BEGIN UPDATE stamped SET updated_at = (${NOW}) WHERE rowid = NEW.rowid; END`,
-      `INSERT INTO catalog_properties (id, tbl, col, type, required) VALUES ('stamped.name','stamped','name','text',1)`,
+      `INSERT INTO catalog_columns (id, tbl, col, type, required) VALUES ('stamped.name','stamped','name','text',1)`,
       `INSERT INTO stamped (id, name, updated_at) VALUES ('a','stored','2000-01-01T00:00:00.000Z')`,
     ]) await db.prepare(sql).run();
     const out = await push({ table: "stamped", columns: ["id", "name", "updated_at"], rows: [
@@ -313,9 +313,9 @@ test("existing rows are read in one query, not one per row", async () => {
 test('200 provenance edges with schema options and target refs remain one bulk write', async () => {
   const db = new D1Shim();
   await seed(db);
-  db.db.exec(`INSERT INTO catalog_properties (id,tbl,col,type,options_sql) VALUES
+  db.db.exec(`INSERT INTO catalog_columns (id,tbl,col,type,options_sql) VALUES
     ('provenance.to_kind','provenance','to_kind','select','SELECT name FROM sqlite_master WHERE type=''table''');
-    INSERT INTO catalog_properties (id,tbl,col,type,ref_table) VALUES
+    INSERT INTO catalog_columns (id,tbl,col,type,ref_table) VALUES
     ('provenance.to_ref','provenance','to_ref','ref','places');`);
   for (let i=0;i<200;i++) db.db.query('INSERT INTO places (id,name) VALUES (?,?)').run(String(i),'Target');
   let queries=0;
@@ -344,7 +344,7 @@ test("a preserved deprecated value rides along with whole-row and sparse pushes;
   await seed(db);
   for (const sql of [
     "ALTER TABLE places ADD COLUMN legacy INTEGER",
-    "INSERT INTO catalog_properties (id, tbl, col, type, deprecated) VALUES ('places.legacy','places','legacy','bool',1)",
+    "INSERT INTO catalog_columns (id, tbl, col, type, deprecated) VALUES ('places.legacy','places','legacy','bool',1)",
     "INSERT INTO places (id, status, name, legacy, updated_at) VALUES ('a','want','A',1,'2026-09-01T00:00:00.000Z')",
   ]) await db.prepare(sql).run();
   const push = (columns, rows) => ROUTES["/v1/rows/push"]({ table: "places", columns, rows }, db);
@@ -421,7 +421,7 @@ test("a deleted table refuses push, insert and row deletes until restored, and s
 test("a link table keeps one live row per pair of ends on push", async () => {
   const db = new D1Shim();
   for (const sql of [
-    `CREATE TABLE catalog_properties (id TEXT PRIMARY KEY, tbl TEXT, col TEXT, sort INTEGER, type TEXT, required INTEGER, default_value TEXT, options TEXT, options_sql TEXT, ref_table TEXT, inverse TEXT, ordered INTEGER, derived_by TEXT, inputs TEXT, immutable INTEGER, deprecated INTEGER, deleted_at TEXT)`,
+    `CREATE TABLE catalog_columns (id TEXT PRIMARY KEY, tbl TEXT, col TEXT, sort INTEGER, type TEXT, required INTEGER, default_value TEXT, options TEXT, options_sql TEXT, ref_table TEXT, inverse TEXT, ordered INTEGER, derived_by TEXT, inputs TEXT, immutable INTEGER, deprecated INTEGER, deleted_at TEXT)`,
     `CREATE TABLE catalog_rules (id TEXT PRIMARY KEY, scope TEXT, tbl TEXT, kind TEXT, enforce INTEGER, sql TEXT, text TEXT, deleted_at TEXT)`,
     `CREATE TABLE links (id TEXT PRIMARY KEY, a TEXT, b TEXT, role TEXT, updated_at TEXT, deleted_at TEXT, hub_at TEXT)`,
     `INSERT INTO catalog_rules VALUES ('link-links','table','links','invariant',1,'SELECT c.id FROM changed c WHERE c.deleted_at IS NULL AND EXISTS (SELECT 1 FROM "links" r WHERE r.deleted_at IS NULL AND r.id <> c.id AND r."a" = c."a" AND r."b" = c."b")','A live links row already links this a and b.',NULL)`,

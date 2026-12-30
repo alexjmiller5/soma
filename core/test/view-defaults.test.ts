@@ -8,16 +8,16 @@ afterEach(()=>{for(const db of opened.splice(0))db.db.close();});
 async function fixture(provision=true) {
  const db=new TestSql();opened.push(db);
  for(const ddl of schema)await db.run(ddl);
- await db.run('ALTER TABLE catalog_properties ADD COLUMN source TEXT');
- await db.run('ALTER TABLE catalog_properties ADD COLUMN source_ref TEXT');
+ await db.run('ALTER TABLE catalog_columns ADD COLUMN source TEXT');
+ await db.run('ALTER TABLE catalog_columns ADD COLUMN source_ref TEXT');
  await db.run('CREATE TABLE catalog_tables(id TEXT PRIMARY KEY,kind TEXT,display TEXT,deleted_at TEXT)');
  await db.run("INSERT INTO catalog_tables(id,kind,display) VALUES ('items','table','name'),('elsewhere','table','name')");
  await db.run('CREATE TABLE elsewhere(id TEXT PRIMARY KEY,name TEXT,updated_at TEXT,deleted_at TEXT)');
- await db.run("INSERT INTO catalog_properties(id,tbl,col,type) VALUES ('items.name','items','name','text'),('elsewhere.name','elsewhere','name','text')");
+ await db.run("INSERT INTO catalog_columns(id,tbl,col,type) VALUES ('items.name','items','name','text'),('elsewhere.name','elsewhere','name','text')");
  for(const storage of [views,...(provision?[defaults]:[])]) {
   for(const ddl of storage.ddl)await db.run(ddl);
   await db.run('INSERT INTO catalog_tables(id,kind,display) VALUES (?,?,?)',[storage.table.id,storage.table.kind,storage.table.display]);
-  for(const property of storage.properties){const keys=Object.keys(property);await db.run(`INSERT INTO catalog_properties(${keys.join(',')}) VALUES (${keys.map(()=>'?')})`,Object.values(property));}
+  for(const property of storage.properties){const keys=Object.keys(property);await db.run(`INSERT INTO catalog_columns(${keys.join(',')}) VALUES (${keys.map(()=>'?')})`,Object.values(property));}
  }
  const view=await core.saveView(db,{table:'items',name:'Everyday',definition:{version:1,columns:['name']}});
  const other=await core.saveView(db,{table:'elsewhere',name:'Other',definition:{version:1}});
@@ -105,7 +105,7 @@ test('related-record preferences have independent storage, revision guards and U
  const storage=await Bun.file(new URL('../schema/related-view-defaults.json',import.meta.url)).json();
  for(const ddl of storage.ddl)await db.run(ddl);
  await db.run('INSERT INTO catalog_tables(id,kind,display) VALUES (?,?,?)',[storage.table.id,storage.table.kind,storage.table.display]);
- for(const p of storage.properties){const keys=Object.keys(p);await db.run(`INSERT INTO catalog_properties(${keys.join(',')}) VALUES (${keys.map(()=>'?')})`,Object.values(p));}
+ for(const p of storage.properties){const keys=Object.keys(p);await db.run(`INSERT INTO catalog_columns(${keys.join(',')}) VALUES (${keys.map(()=>'?')})`,Object.values(p));}
  const ordinary=await handlers.setViewDefault({table:'items',viewId:view.id,expectedUpdatedAt:null});
  const linked=await core.saveView(db,{table:'items',name:'Related',definition:{version:1,filters:[{column:'name',op:'ne',value:'Excluded'}]}});
  const related=await handlers.setRelatedViewDefault({table:'items',viewId:linked.id,expectedUpdatedAt:null});
@@ -178,14 +178,14 @@ test('opening a table reads only the catalog rows of the tables it involves',asy
 
 test('a table opened on a hub replica pushes its new view before the preference that points at it',async()=>{
  const {db,remote,hub}=setup();opened.push(db,remote as unknown as TestSql);
- const ddl=['ALTER TABLE catalog_properties ADD COLUMN source TEXT','ALTER TABLE catalog_properties ADD COLUMN source_ref TEXT',
+ const ddl=['ALTER TABLE catalog_columns ADD COLUMN source TEXT','ALTER TABLE catalog_columns ADD COLUMN source_ref TEXT',
   'CREATE TABLE catalog_tables (id TEXT PRIMARY KEY,kind TEXT,display TEXT,created_at TEXT,updated_at TEXT,deleted_at TEXT,hub_at TEXT)',
   ...views.ddl,...defaults.ddl];
  for(const sql of ddl){remote.db.exec(sql);remote.db.query('INSERT INTO _schema_log(applied_at,ddl) VALUES (?,?)').run(T0,sql);}
  for(const table of [{id:'items',kind:'table',display:'name'},views.table,defaults.table])remote.db.query('INSERT INTO catalog_tables(id,kind,display,updated_at,hub_at) VALUES (?,?,?,?,?)').run(table.id,table.kind,table.display,T0,T1);
  for(const p of [...views.properties,...defaults.properties,{id:'items.name',tbl:'items',col:'name',type:'text'}]){
   const row={...p,updated_at:T0,hub_at:T1};const keys=Object.keys(row);
-  remote.db.query(`INSERT INTO catalog_properties(${keys.join(',')}) VALUES (${keys.map(()=>'?').join(',')})`).run(...(Object.values(row) as never[]));
+  remote.db.query(`INSERT INTO catalog_columns(${keys.join(',')}) VALUES (${keys.map(()=>'?').join(',')})`).run(...(Object.values(row) as never[]));
  }
  await core.sync(db,hub);
  const handlers=core.createCoreHandlers(db,()=>{throw new Error('unused');},'fixture');

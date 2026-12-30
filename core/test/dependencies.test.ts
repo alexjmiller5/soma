@@ -15,7 +15,7 @@ function fixture(rule = rules[0]) {
   const ddl = schema[0].replaceAll('items', 'limits');
   remote.db.exec(ddl);
   remote.db.query('INSERT INTO _schema_log(applied_at,ddl) VALUES (?,?)').run(T0, ddl);
-  for (const [col, type] of [['name','text'],['qty','int']]) remote.db.query('INSERT INTO catalog_properties(id,tbl,col,type,updated_at,hub_at) VALUES (?,?,?,?,?,?)').run(`items.${col}`,'items',col,type,T0,T1);
+  for (const [col, type] of [['name','text'],['qty','int']]) remote.db.query('INSERT INTO catalog_columns(id,tbl,col,type,updated_at,hub_at) VALUES (?,?,?,?,?,?)').run(`items.${col}`,'items',col,type,T0,T1);
   remote.db.query('INSERT INTO catalog_rules(id,tbl,kind,enforce,sql,text,updated_at,hub_at) VALUES (?,?,?,?,?,?,?,?)').run(rule.id,'items','invariant',1,rule.sql,rule.text,T0,T1);
   remote.db.query('INSERT INTO items(id,name,qty,created_at,updated_at,hub_at) VALUES (?,?,?,?,?,?)').run('edited','Initial',2,T0,T0,T1);
   // the row the link-pair case collides with
@@ -142,9 +142,9 @@ test.each(['table', 'view'])('a pre-existing TEMP %s is never adopted or dropped
 test.each(['options', 'default', 'ref', 'multi_ref'])('%s validation dependencies require proof even when an individual patch could avoid the property', async kind => {
   const { db, hub } = fixture();
   await core.sync(db, hub, { tables: { limits: false, history: false } });
-  if (kind === 'options') await db.run("UPDATE catalog_properties SET options_sql='SELECT id FROM limits' WHERE col='name'");
-  else if (kind === 'default') await db.run("UPDATE catalog_properties SET default_value='sql:(SELECT id FROM limits LIMIT 1)' WHERE col='name'");
-  else await db.run("UPDATE catalog_properties SET type=?,ref_table='limits' WHERE col='name'", [kind]);
+  if (kind === 'options') await db.run("UPDATE catalog_columns SET options_sql='SELECT id FROM limits' WHERE col='name'");
+  else if (kind === 'default') await db.run("UPDATE catalog_columns SET default_value='sql:(SELECT id FROM limits LIMIT 1)' WHERE col='name'");
+  else await db.run("UPDATE catalog_columns SET type=?,ref_table='limits' WHERE col='name'", [kind]);
   const calls = inspect(db, kind === 'ref' || kind === 'multi_ref' ? ['items'] : ['items','limits']);
   await blocked(db);
   if (kind === 'options') expect(calls[0]).toContainEqual({ sql: 'SELECT * FROM (SELECT id FROM limits)' });
@@ -158,7 +158,7 @@ test('SQL defaults and options are inspected again after catalog edits, without 
   await core.sync(db, hub, { tables: { history: false, limits: false } });
   const calls = inspect(db);
   expect((await core.writeability(db, { table: 'items' })).writable).toBe(true);
-  await db.run("UPDATE catalog_properties SET default_value='sql:json(''not-json'')',options_sql='SELECT json(''not-json'')' WHERE col='name'");
+  await db.run("UPDATE catalog_columns SET default_value='sql:json(''not-json'')',options_sql='SELECT json(''not-json'')' WHERE col='name'");
   expect((await core.writeability(db, { table: 'items' })).writable).toBe(true);
   expect(calls[1]).toContainEqual({ sql: "SELECT (json('not-json')) AS value" });
   expect(calls[1]).toContainEqual({ sql: "SELECT * FROM (SELECT json('not-json'))" });
@@ -167,7 +167,7 @@ test('SQL defaults and options are inspected again after catalog edits, without 
   expect((await db.all('SELECT count(*) AS n FROM items'))[0].n).toBe(1);
 });
 
-test.each(['items','catalog_properties','catalog_rules','catalog_tables'])('empty metadata cannot bypass mandatory %s proof', async table => {
+test.each(['items','catalog_columns','catalog_rules','catalog_tables'])('empty metadata cannot bypass mandatory %s proof', async table => {
   const { db, hub, remote } = fixture();
   const ddl = schema[0].replaceAll('items', 'catalog_tables');
   remote.db.exec(ddl);
@@ -185,7 +185,7 @@ test('ordinary standalone writes with defaults, options and references do not ac
   await db.run('DELETE FROM _core_coverage');
   await db.run('DELETE FROM _core_state');
   await db.run("DELETE FROM _sync_state WHERE key='hub_url'");
-  await db.run("UPDATE catalog_properties SET type='ref',ref_table='limits',default_value='sql:(SELECT id FROM limits)',options_sql='SELECT id FROM limits' WHERE col='name'");
+  await db.run("UPDATE catalog_columns SET type='ref',ref_table='limits',default_value='sql:(SELECT id FROM limits)',options_sql='SELECT id FROM limits' WHERE col='name'");
   db.readDependencies = async () => { throw new Error('Must not inspect tables without invariants'); };
   expect((await core.writeability(db, { table: 'items' })).writable).toBe(true);
   expect(await core.writeRow(db, 'items', { qty: 4 }, { id: () => 'new' })).toMatchObject({ id: 'new', name: 'cap' });
@@ -296,7 +296,7 @@ test('a reference to a view needs coverage of the tables the view reads, never o
   const ddl = 'CREATE VIEW caps AS SELECT id FROM limits';
   remote.db.exec(ddl);
   remote.db.query('INSERT INTO _schema_log(applied_at,ddl) VALUES (?,?)').run(T0, ddl);
-  remote.db.exec("UPDATE catalog_properties SET type='ref',ref_table='caps' WHERE id='items.name'");
+  remote.db.exec("UPDATE catalog_columns SET type='ref',ref_table='caps' WHERE id='items.name'");
   await core.sync(db, hub, { tables: { history: false, limits: false } });
   const calls = inspect(db, ['items', 'limits']);
   await blocked(db);

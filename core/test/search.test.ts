@@ -26,7 +26,7 @@ async function local(file = false) {
   await db.run('ALTER TABLE items ADD COLUMN private_text TEXT');
   await db.run('CREATE TABLE catalog_tables (id TEXT PRIMARY KEY, display TEXT, deleted_at TEXT)');
   await db.run("INSERT INTO catalog_tables(id,display) VALUES ('items','name')");
-  await db.run("INSERT INTO catalog_properties(id,tbl,col,type) VALUES ('name','items','name','text'),('body','items','body','markdown'),('qty','items','qty','int')");
+  await db.run("INSERT INTO catalog_columns(id,tbl,col,type) VALUES ('name','items','name','text'),('body','items','body','markdown'),('qty','items','qty','int')");
   await db.run('INSERT INTO items(id,name,body,qty,private_text,created_at,updated_at) VALUES (?,?,?,?,?,?,?)',
     ['a', 'Café field guide', '# Offline\n\n**Searching** with [links](https://example.test) and `code`.', 42, 'invisible', T0, T0]);
   return { db, path };
@@ -46,7 +46,7 @@ async function ids(db: core.SqlDriver, text: string) { return (await search(db, 
 
 test('mixed calendar values remain searchable at their stored precision', async () => {
   const { db } = await local();
-  await db.run("UPDATE catalog_properties SET type='date_or_datetime' WHERE col='body'");
+  await db.run("UPDATE catalog_columns SET type='date_or_datetime' WHERE col='body'");
   await db.run("UPDATE items SET body='2032-02-29' WHERE id='a'");
   expect(await ids(db, '2032')).toEqual(['a']);
 });
@@ -70,7 +70,7 @@ test('read-only system table matches follow user records regardless of relevance
   await db.run("ALTER TABLE catalog_tables ADD COLUMN kind TEXT");
   await db.run("UPDATE catalog_tables SET kind='system' WHERE id='audit'");
   await db.run('CREATE TABLE audit (id TEXT PRIMARY KEY, note TEXT, deleted_at TEXT)');
-  await db.run("INSERT INTO catalog_properties(id,tbl,col,type) VALUES ('h.old','history','old','text'),('h.new','history','new','text'),('a.note','audit','note','text')");
+  await db.run("INSERT INTO catalog_columns(id,tbl,col,type) VALUES ('h.old','history','old','text'),('h.new','history','new','text'),('a.note','audit','note','text')");
   // Each system row repeats the term, so plain relevance would rank it first.
   await db.run("INSERT INTO history(id,tbl,row_id,col,old,new) VALUES ('h1','items','a','name','Field guide field','Field guide field field')");
   await db.run("INSERT INTO audit(id,note) VALUES ('s1','field field field field')");
@@ -146,10 +146,10 @@ test('core writes, tombstones and restores keep FTS current while rejected write
 test('index reconciliation follows catalog removal, column rename and table drop', async () => {
   const { db } = await local();
   await ids(db, 'offline');
-  await db.run("UPDATE catalog_properties SET deleted_at=? WHERE col='body'", [T1]);
+  await db.run("UPDATE catalog_columns SET deleted_at=? WHERE col='body'", [T1]);
   expect(await ids(db, 'offline')).toEqual([]);
   await db.run('ALTER TABLE items RENAME COLUMN body TO content');
-  await db.run("UPDATE catalog_properties SET deleted_at=NULL,col='content' WHERE id='body'");
+  await db.run("UPDATE catalog_columns SET deleted_at=NULL,col='content' WHERE id='body'");
   expect(await ids(db, 'offline')).toEqual(['a']);
   await db.run('DROP TABLE items');
   expect(await ids(db, 'offline')).toEqual([]);
@@ -199,7 +199,7 @@ test('table rename reconciles SQLite-rewritten queue triggers and purges the old
   await ids(db, 'offline');
   await db.run('ALTER TABLE items RENAME TO renamed');
   await db.run("UPDATE catalog_tables SET id='renamed' WHERE id='items'");
-  await db.run("UPDATE catalog_properties SET tbl='renamed' WHERE tbl='items'");
+  await db.run("UPDATE catalog_columns SET tbl='renamed' WHERE tbl='items'");
   expect((await search(db, { text: 'offline' })).map(r => r.table)).toEqual(['renamed']);
   await core.writeRow(db, 'renamed', { id: 'a', body: 'after rename' });
   expect(await ids(db, 'after')).toEqual(['a']);
@@ -296,7 +296,7 @@ test('real hub pulls update the index across replicas without syncing local sear
   remote.db.exec(ddl);
   remote.db.query('INSERT INTO _schema_log(applied_at,ddl) VALUES (?,?)').run(T0, ddl);
   remote.db.query("INSERT INTO catalog_tables(id,display,updated_at,hub_at) VALUES ('items','name',?,?)").run(T0, T1);
-  remote.db.query("INSERT INTO catalog_properties(id,tbl,col,type,updated_at,hub_at) VALUES ('name','items','name','text',?,?)").run(T0, T1);
+  remote.db.query("INSERT INTO catalog_columns(id,tbl,col,type,updated_at,hub_at) VALUES ('name','items','name','text',?,?)").run(T0, T1);
   remote.db.query("INSERT INTO items(id,name,updated_at,hub_at) VALUES ('a','original',?,?)").run(T0, T1);
   await core.sync(db, hub);
   expect(await ids(db, 'original')).toEqual(['a']);
@@ -326,7 +326,7 @@ test('nonbinary primary keys do not retain a REPLACE victim under a different sp
   const { db } = await local();
   await db.run('CREATE TABLE folded (id TEXT PRIMARY KEY COLLATE NOCASE, body TEXT, deleted_at TEXT)');
   await db.run("INSERT INTO catalog_tables(id) VALUES ('folded')");
-  await db.run("INSERT INTO catalog_properties(id,tbl,col,type) VALUES ('folded.body','folded','body','text')");
+  await db.run("INSERT INTO catalog_columns(id,tbl,col,type) VALUES ('folded.body','folded','body','text')");
   await db.run("INSERT INTO folded(id,body) VALUES ('lower','oldspelling')");
   expect(await ids(db, 'oldspelling')).toEqual(['lower']);
   await db.run("INSERT OR REPLACE INTO folded(id,body) VALUES ('LOWER','newspelling')");
@@ -338,7 +338,7 @@ test('NOCASE ID aliases across drain batches replace the actual row identity exa
   const { db } = await local();
   await db.run('CREATE TABLE folded (id TEXT PRIMARY KEY COLLATE NOCASE, body TEXT, deleted_at TEXT)');
   await db.run("INSERT INTO catalog_tables(id) VALUES ('folded')");
-  await db.run("INSERT INTO catalog_properties(id,tbl,col,type) VALUES ('folded.body','folded','body','markdown')");
+  await db.run("INSERT INTO catalog_columns(id,tbl,col,type) VALUES ('folded.body','folded','body','markdown')");
   const original = Array.from({ length: 101 }, (_, i) => `key${String(i).padStart(3, '0')}`);
   for (const id of original) await db.run('INSERT INTO folded(id,body) VALUES (?,?)', [id, 'needle']);
   expect((await search(db, { text: 'needle', limit: 200 })).map(r => r.id)).toEqual(original);
@@ -377,7 +377,7 @@ test('global search pages tied scores deterministically and scopes duplicate IDs
   await db.run('CREATE TABLE other (id TEXT PRIMARY KEY, name TEXT, deleted_at TEXT)');
   await db.run("INSERT INTO other(id,name) VALUES ('000','needle')");
   await db.run("INSERT INTO catalog_tables(id,display) VALUES ('other','name')");
-  await db.run("INSERT INTO catalog_properties(id,tbl,col,type) VALUES ('other.name','other','name','text')");
+  await db.run("INSERT INTO catalog_columns(id,tbl,col,type) VALUES ('other.name','other','name','text')");
   expect(await search(db, { text: 'needle' })).toHaveLength(50);
   expect(await search(db, { text: 'needle', limit: 1000 })).toHaveLength(200);
   expect((await search(db, { text: 'needle', limit: 200, offset: 200 })).map(r => [r.table, r.id]))
@@ -463,7 +463,7 @@ test('the ranking bound applies within the searched table and to live records on
   await db.run("INSERT INTO items(id,name) VALUES ('mine','needle')");
   await db.run('CREATE TABLE other (id TEXT PRIMARY KEY, name TEXT, deleted_at TEXT)');
   await db.run("INSERT INTO catalog_tables(id,display) VALUES ('other','name')");
-  await db.run("INSERT INTO catalog_properties(id,tbl,col,type) VALUES ('other.name','other','name','text')");
+  await db.run("INSERT INTO catalog_columns(id,tbl,col,type) VALUES ('other.name','other','name','text')");
   await ids(db, 'needle');
   db.db.query("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?) INSERT INTO other(id,name,deleted_at) SELECT 'o'||i,'needle','2026-01-01T00:00:00.000Z' FROM n").run(core.SEARCH_RANKED_MATCHES);
   expect((await search(db, { text: 'needle' })).map(h => h.id)).toEqual(['mine']);
@@ -497,11 +497,11 @@ test('an unchanged, fully indexed database searches without re-reading catalog p
   expect(statements.length).toBeLessThan(20); // a full reconciliation is a few per table
   db.all = all; db.run = run;
   // Catalog, schema and row changes each still reach the index.
-  await db.run("UPDATE catalog_properties SET type='text' WHERE col='qty'");
+  await db.run("UPDATE catalog_columns SET type='text' WHERE col='qty'");
   expect(await ids(db, '42')).toEqual(['a']);
   await db.run('ALTER TABLE items ADD COLUMN subtitle TEXT');
   await db.run("UPDATE items SET subtitle='appendix' WHERE id='a'");
-  await db.run("INSERT INTO catalog_properties(id,tbl,col,type) VALUES ('subtitle','items','subtitle','text')");
+  await db.run("INSERT INTO catalog_columns(id,tbl,col,type) VALUES ('subtitle','items','subtitle','text')");
   expect(await ids(db, 'appendix')).toEqual(['a']);
   await db.run("UPDATE items SET body='rewritten' WHERE id='a'");
   expect(await ids(db, 'rewritten')).toEqual(['a']);
@@ -510,7 +510,7 @@ test('an unchanged, fully indexed database searches without re-reading catalog p
 async function table(db: core.SqlDriver, name: string, rows: number, text = 'needle') {
   await db.run(`CREATE TABLE ${name} (id TEXT PRIMARY KEY, note TEXT, deleted_at TEXT)`);
   await db.run('INSERT INTO catalog_tables(id) VALUES (?)', [name]);
-  await db.run('INSERT INTO catalog_properties(id,tbl,col,type) VALUES (?,?,?,?)', [`${name}.note`, name, 'note', 'text']);
+  await db.run('INSERT INTO catalog_columns(id,tbl,col,type) VALUES (?,?,?,?)', [`${name}.note`, name, 'note', 'text']);
   await db.run(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?) INSERT INTO ${name}(id,note) SELECT '${name}'||printf('%07d',i),? FROM n`, [rows, text]);
 }
 const docs = async (db: core.SqlDriver, tbl: string) => Number((await db.all('SELECT count(*) AS n FROM _core_search_docs WHERE tbl=?', [tbl]))[0].n);
@@ -680,7 +680,7 @@ test('without a hub count, a rowid span bounds small tables; wide spans and WITH
   await db.run(`INSERT INTO sparse(rowid,id,note) VALUES (?,?,?)`, [core.SEARCH_MAX_ROWS * 3, 'far', 'needle']);
   await db.run('CREATE TABLE clustered (id TEXT PRIMARY KEY, note TEXT, deleted_at TEXT) WITHOUT ROWID');
   await db.run("INSERT INTO catalog_tables(id) VALUES ('clustered')");
-  await db.run("INSERT INTO catalog_properties(id,tbl,col,type) VALUES ('clustered.note','clustered','note','text')");
+  await db.run("INSERT INTO catalog_columns(id,tbl,col,type) VALUES ('clustered.note','clustered','note','text')");
   await db.run("INSERT INTO clustered(id,note) VALUES ('c1','needle'),('c2','needle')");
   await core.searchIndexStep(db, { budgetMs: 0 });
   // Two rows 150,000 rowids apart: counted, not estimated from the span.
@@ -725,7 +725,7 @@ test('source columns named like the cache columns index without ambiguity', asyn
   await db.run('CREATE TABLE ledger (id TEXT PRIMARY KEY, tbl TEXT, row_id TEXT, label TEXT, docid TEXT, trashed TEXT, body TEXT, deleted_at TEXT)');
   await db.run("INSERT INTO catalog_tables(id,display) VALUES ('ledger','label')");
   for (const col of ['tbl', 'row_id', 'label', 'docid', 'trashed', 'body'])
-    await db.run('INSERT INTO catalog_properties(id,tbl,col,type) VALUES (?,?,?,?)', [`ledger.${col}`, 'ledger', col, col === 'body' ? 'markdown' : 'text']);
+    await db.run('INSERT INTO catalog_columns(id,tbl,col,type) VALUES (?,?,?,?)', [`ledger.${col}`, 'ledger', col, col === 'body' ? 'markdown' : 'text']);
   await db.run(`INSERT INTO ledger(id,tbl,row_id,label,docid,trashed,body) VALUES ('l1','tblword','rowword','Ledger label','docword','trashword',?)`, [`See [x](${core.irisHref('row', 'items', 'a')})`]);
   for (const word of ['tblword', 'rowword', 'docword', 'trashword']) expect((await search(db, { text: word })).map(h => [h.id, h.label])).toEqual([['l1', 'Ledger label']]);
   expect((await core.mentionedBy(db, { table: 'items', rowId: 'a' })).rows.map(r => r.id)).toEqual(['l1']);
@@ -814,7 +814,7 @@ test('fingerprints written before indexes were ignored keep a table indexed afte
   expect(await core.searchIndexStep(db, { budgetMs: 0 })).toEqual({ indexing: false, pending: 0, done: true });
   expect(await db.all('SELECT * FROM _core_search_work')).toEqual([]);
   // A definition that did change (a new text column) still re-indexes the table.
-  await db.run("UPDATE catalog_properties SET type='text' WHERE col='qty'");
+  await db.run("UPDATE catalog_columns SET type='text' WHERE col='qty'");
   expect(await ids(db, '42')).toEqual(['a']);
 });
 
@@ -827,7 +827,7 @@ test('searchTables lists every searchable table: indexed or not, why, records an
   // No text property: nothing to index, so nothing to choose.
   await db.run('CREATE TABLE counts (id TEXT PRIMARY KEY, n INTEGER, deleted_at TEXT)');
   await db.run("INSERT INTO catalog_tables(id) VALUES ('counts')");
-  await db.run("INSERT INTO catalog_properties(id,tbl,col,type) VALUES ('counts.n','counts','n','int')");
+  await db.run("INSERT INTO catalog_columns(id,tbl,col,type) VALUES ('counts.n','counts','n','int')");
   await db.run("INSERT INTO _core_state(key,value) VALUES ('hub_stats',?)", [JSON.stringify({ at: T0, tables: { items: 1, provenance: 3, big: core.SEARCH_MAX_ROWS + 1 } })]);
   const bytes = (text: string) => new TextEncoder().encode(text).length;
   expect(await core.searchTables(db, {})).toEqual({ sizeLimit: core.SEARCH_MAX_ROWS, tables: [

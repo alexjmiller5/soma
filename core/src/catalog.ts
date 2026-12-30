@@ -14,6 +14,12 @@ export function decodeProperty(row: Row): Property {
   return decoded;
 }
 
+/** Columns as their table saves them. One without a saved place comes last, newest at the end. */
+const savedOrder=(a:Property,b:Property):number=>{
+  const text=(x:unknown,y:unknown)=>String(x ?? '')<String(y ?? '') ? -1 : String(x ?? '')>String(y ?? '') ? 1 : 0;
+  return text(a.tbl,b.tbl) || Number(a.sort==null)-Number(b.sort==null) || Number(a.sort ?? 0)-Number(b.sort ?? 0) || text((a as Row).created_at,(b as Row).created_at);
+};
+
 const ADDED_BY_TABLES=`SELECT m.name FROM main.sqlite_master AS m JOIN pragma_table_info(m.name) AS p
   WHERE m.type='table' AND m.sql LIKE '%added_by%' AND substr(m.name,1,1)!='_' AND p.name='added_by' ORDER BY m.name`;
 
@@ -23,7 +29,7 @@ export async function readCatalog(db: SqlDriver, tables?: readonly string[]): Pr
   const existing=new Set((await db.all("SELECT name FROM sqlite_master WHERE type='table'")).map(r=>r.name));
   const scope=tables===undefined ? [] : [JSON.stringify([...new Set(tables)])];
   const read=(table:string,key:string)=>existing.has(table) ? db.all(`SELECT * FROM ${qident(table)} WHERE deleted_at IS NULL${scope.length?` AND ${key} IN (SELECT value FROM json_each(?))`:''} ORDER BY id`,scope) : Promise.resolve([]);
-  const properties=(await read('catalog_properties','tbl')).map(decodeProperty);
+  const properties=(await read('catalog_columns','tbl')).map(decodeProperty).sort(savedOrder);
   if(existing.has('catalog_history_dates') && existing.has('_core_date_sources') && existing.has('_core_date_events')){
     const ready=await db.all('SELECT tbl,col FROM _core_date_sources');
     for(const d of await read('catalog_history_dates','tbl')){
@@ -43,7 +49,7 @@ export async function readCatalog(db: SqlDriver, tables?: readonly string[]): Pr
       if(lender.deprecated || !views.has(view) || !existing.has(table))continue;
       const taken=await names(table), offered=await names(view);
       if(!offered.has('id'))continue;
-      const own=(await db.all('SELECT * FROM catalog_properties WHERE deleted_at IS NULL AND tbl=? ORDER BY id',[view])).map(decodeProperty);
+      const own=(await db.all('SELECT * FROM catalog_columns WHERE deleted_at IS NULL AND tbl=? ORDER BY id',[view])).map(decodeProperty);
       for(const p of own){
         if(p.deprecated || !offered.has(p.col) || taken.has(p.col) || properties.some(q=>q.tbl===table && q.col===p.col))continue;
         properties.push({...p,id:`${table}.${p.col}`,tbl:table,immutable:1,derived_by:`view:${view}`});
@@ -70,7 +76,7 @@ export async function catalogRevision(db: SqlDriver): Promise<CatalogRevision> {
 
 /** The SQL expression behind catalogRevision, so callers can compare it inside SQLite. */
 export async function catalogRevisionSQL(db: SqlDriver): Promise<string> {
-  const names=['catalog_tables','catalog_properties','catalog_rules','catalog_history_dates'];
+  const names=['catalog_tables','catalog_columns','catalog_rules','catalog_history_dates'];
   const columns=new Map<string,string[]>();
   for(const r of await db.all(`SELECT m.name AS tbl,p.name AS col FROM sqlite_master AS m JOIN pragma_table_info(m.name) AS p
     WHERE m.type='table' AND m.name IN ('${names.join("','")}')`)) columns.set(String(r.tbl),[...columns.get(String(r.tbl))??[],String(r.col)]);

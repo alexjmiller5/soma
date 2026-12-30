@@ -19,7 +19,7 @@ async function local() {
   for (const ddl of schema) await db.run(ddl);
   await db.run('CREATE TABLE catalog_tables(id TEXT PRIMARY KEY,kind TEXT,display TEXT,deleted_at TEXT)');
   await db.run("INSERT INTO catalog_tables(id,kind,display) VALUES ('items','table','name')");
-  await db.run("INSERT INTO catalog_properties(id,tbl,col,type) VALUES ('items.name','items','name','text'),('items.qty','items','qty','int')");
+  await db.run("INSERT INTO catalog_columns(id,tbl,col,type) VALUES ('items.name','items','name','text'),('items.qty','items','qty','int')");
   await db.run('INSERT INTO items(id,name,qty,created_at,updated_at) VALUES (?,?,?,?,?)', ['a','Before',3,T0,T0]);
   return { db, h: handlers(db) };
 }
@@ -67,7 +67,7 @@ test('edit undo restores actual SQLite values and journals a new validated revis
 
 test('create undo trashes the new row and keeps its defaults, creation stamp and identity', async () => {
   const { db, h } = await local();
-  await db.run("UPDATE catalog_properties SET default_value='7' WHERE col='qty'");
+  await db.run("UPDATE catalog_columns SET default_value='7' WHERE col='qty'");
   const created = await h.write({ table: 'items', patch: { name: 'Created' } });
   const receipt = await action(h);
   expect(receipt.kind).toBe('create');
@@ -139,10 +139,10 @@ test('failed writes retain the previous receipt and leave database state unchang
 });
 
 test.each([
-  ["UPDATE catalog_properties SET immutable=1 WHERE col='name'", 'immutable'],
-  ["UPDATE catalog_properties SET derived_by='fixture' WHERE col='name'", 'derived'],
-  ["UPDATE catalog_properties SET type='select',options='[\"After\"]' WHERE col='name'", 'catalog'],
-  ["UPDATE catalog_properties SET type='select',options='[{\"v\":\"After\"}]' WHERE col='name'", 'options'],
+  ["UPDATE catalog_columns SET immutable=1 WHERE col='name'", 'immutable'],
+  ["UPDATE catalog_columns SET derived_by='fixture' WHERE col='name'", 'derived'],
+  ["UPDATE catalog_columns SET type='select',options='[\"After\"]' WHERE col='name'", 'catalog'],
+  ["UPDATE catalog_columns SET type='select',options='[{\"v\":\"After\"}]' WHERE col='name'", 'options'],
   ["INSERT INTO catalog_rules(id,tbl,kind,enforce,sql) VALUES ('r','items','invariant',1,'SELECT id FROM changed WHERE 0')", 'coverage'],
 ])('undo rechecks changed catalog: %s', async (sql, rule) => {
   const { db, h } = await local();
@@ -181,7 +181,7 @@ test('undo does not restore untouched fields that become immutable after the edi
   const { db, h } = await local();
   await edit(h, { name: 'After', qty: '03' });
   const receipt = await action(h);
-  await db.run("UPDATE catalog_properties SET immutable=1 WHERE col='qty'");
+  await db.run("UPDATE catalog_columns SET immutable=1 WHERE col='qty'");
   expect(await h.undo({ receiptId: receipt.receiptId })).toMatchObject({ name: 'Before', qty: 3 });
 });
 
@@ -229,14 +229,14 @@ test('normal search queues reflect inverse writes and do not make receipts stale
 });
 
 async function provisionViews(db: TestSql) {
-  await db.run('ALTER TABLE catalog_properties ADD COLUMN source TEXT');
-  await db.run('ALTER TABLE catalog_properties ADD COLUMN source_ref TEXT');
+  await db.run('ALTER TABLE catalog_columns ADD COLUMN source TEXT');
+  await db.run('ALTER TABLE catalog_columns ADD COLUMN source_ref TEXT');
   for (const ddl of manifest.ddl) await db.run(ddl);
   const t = manifest.table;
   await db.run('INSERT INTO catalog_tables(id,kind,display) VALUES (?,?,?)', [t.id,t.kind,t.display]);
   for (const p of manifest.properties) {
     const keys = Object.keys(p);
-    await db.run(`INSERT INTO catalog_properties(${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')})`, Object.values(p) as core.Value[]);
+    await db.run(`INSERT INTO catalog_columns(${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')})`, Object.values(p) as core.Value[]);
   }
 }
 
@@ -353,7 +353,7 @@ test('concurrent undo and write cannot consume the newer receipt or nest transac
 test('queued arguments are snapshotted before awaiting, including nested JSON input', async () => {
   const { db, h } = await local();
   await db.run('ALTER TABLE items ADD COLUMN payload TEXT');
-  await db.run("INSERT INTO catalog_properties(id,tbl,col,type) VALUES ('items.payload','items','payload','json')");
+  await db.run("INSERT INTO catalog_columns(id,tbl,col,type) VALUES ('items.payload','items','payload','json')");
   const entered = gate(), release = gate();
   const transaction = db.transaction.bind(db);
   let first = true;
@@ -385,8 +385,8 @@ test('undo receipt revision and after-image reject changes without a proper revi
 async function synced(rule?: string) {
   const fixture = setup(); databases.push(fixture.db.db, fixture.remote.db);
   const { db, hub, remote } = fixture;
-  remote.db.query('INSERT INTO catalog_properties(id,tbl,col,type,updated_at,hub_at) VALUES (?,?,?,?,?,?)').run('items.name','items','name','text',T0,T1);
-  remote.db.query('INSERT INTO catalog_properties(id,tbl,col,type,updated_at,hub_at) VALUES (?,?,?,?,?,?)').run('items.qty','items','qty','int',T0,T1);
+  remote.db.query('INSERT INTO catalog_columns(id,tbl,col,type,updated_at,hub_at) VALUES (?,?,?,?,?,?)').run('items.name','items','name','text',T0,T1);
+  remote.db.query('INSERT INTO catalog_columns(id,tbl,col,type,updated_at,hub_at) VALUES (?,?,?,?,?,?)').run('items.qty','items','qty','int',T0,T1);
   remote.db.query('INSERT INTO items(id,name,qty,created_at,updated_at,hub_at) VALUES (?,?,?,?,?,?)').run('a','Before',3,T0,T0,T1);
   if (rule) remote.db.query('INSERT INTO catalog_rules(id,tbl,kind,enforce,sql,updated_at,hub_at) VALUES (?,?,?,?,?,?,?)').run('r','items','invariant',1,rule,T0,T1);
   await core.sync(db, hub);
@@ -448,7 +448,7 @@ test('another client may update hub_at bookkeeping without invalidating the capt
 test('cataloged __proto__ column is inverted as ordinary data', async () => {
   const { db, h } = await local();
   await db.run('ALTER TABLE items ADD COLUMN "__proto__" TEXT');
-  await db.run("INSERT INTO catalog_properties(id,tbl,col,type) VALUES ('items.proto','items','__proto__','text')");
+  await db.run("INSERT INTO catalog_columns(id,tbl,col,type) VALUES ('items.proto','items','__proto__','text')");
   await db.run('UPDATE items SET "__proto__"=?', ['Before']);
   await edit(h, JSON.parse('{"__proto__":"After"}'));
   const receipt = await action(h);
@@ -493,7 +493,7 @@ test('closing and reopening a persisted workspace starts with no receipt but kee
   db.db = new Database(path);
   try {
     for (const ddl of schema) await db.run(ddl);
-    await db.run("INSERT INTO catalog_properties(id,tbl,col,type) VALUES ('items.name','items','name','text')");
+    await db.run("INSERT INTO catalog_columns(id,tbl,col,type) VALUES ('items.name','items','name','text')");
     let h = handlers(db);
     const row = await h.write({ table: 'items', patch: { name: 'Created' } });
     await h.write({ table: 'items', patch: { id: row.id, name: 'Edited' } });
@@ -583,7 +583,7 @@ test('saved-view undo rejects a now-invalid definition without consuming the act
   const view=await h.saveView({table:'items',name:'Filtered',definition:{version:1,filters:[{column:'qty',op:'eq',value:3}]}});
   await h.deleteView({id:view.id,expectedUpdatedAt:view.updated_at!});
   const previous=await action(h);
-  await db.run("DELETE FROM catalog_properties WHERE col='qty'");
+  await db.run("DELETE FROM catalog_columns WHERE col='qty'");
   await expect(h.undo({receiptId:previous.receiptId})).rejects.toThrow();
   expect(await action(h)).toEqual(previous);
   expect((await db.all('SELECT deleted_at FROM views WHERE id=?',[view.id]))[0]!.deleted_at).not.toBeNull();

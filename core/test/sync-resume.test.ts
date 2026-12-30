@@ -160,7 +160,7 @@ test('page progress restarts when the table gained a column between attempts', a
 
 test('a completed round with rejected rows still records its completion time', async () => {
   const { db, remote, hub } = setup();
-  remote.db.query('INSERT INTO catalog_properties(id,tbl,col,type,required,updated_at,hub_at) VALUES (?,?,?,?,?,?,?)').run('items.name', 'items', 'name', 'text', 1, T0, T1);
+  remote.db.query('INSERT INTO catalog_columns(id,tbl,col,type,required,updated_at,hub_at) VALUES (?,?,?,?,?,?,?)').run('items.name', 'items', 'name', 'text', 1, T0, T1);
   await sync(db, hub);
   const before = (await syncStatus(db)).lastSuccessfulSync;
   await db.run('INSERT INTO items(id,updated_at) VALUES (?,?)', ['bad', new Date().toISOString()]);

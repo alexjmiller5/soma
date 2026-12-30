@@ -213,7 +213,7 @@ test('preview compares the backup with the live replica; CLI-synced files are re
 test('handlers clear undo after a restore and validate hub backup listings', async () => {
   const db = await replica();
   for (const ddl of schema.slice(1)) db.db.exec(ddl);
-  db.db.exec("INSERT INTO catalog_properties(id,tbl,col,type) VALUES ('items.name','items','name','text')");
+  db.db.exec("INSERT INTO catalog_columns(id,tbl,col,type) VALUES ('items.name','items','name','text')");
   const files = memoryFiles({ backup: await dumpOf(db) });
   const handlers = createCoreHandlers(db, () => { throw new Error('offline'); }, 'test', null, files);
   await handlers.write({ table: 'items', patch: { id: 'a', name: 'Edited' }, expectedUpdatedAt: T2 });

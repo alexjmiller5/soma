@@ -3,6 +3,7 @@ import type { SqlDriver, Hub } from './driver.ts';
 import { qident, validEditTimestamp, type Row } from './validate.ts';
 import { COVERAGE_VERSION, coverageProblem, coverageSchema, incrementalProof, initCoverage, redefineCoverage } from './coverage.ts';
 import type { SyncSettings, SyncResult } from './contract.generated.ts';
+import { adoptReplica, currentDDL } from './columns-table.ts';
 import { evictWindow, initWindow, windowFloor } from './window.ts';
 // Mirrors _schema_key (Python) and schemaKey (hub): entries before the cutoff are
 // matched by text alone, newer ones by (applied_at, ddl) so a repeated statement replays.
@@ -32,6 +33,7 @@ export async function initCore(db: SqlDriver): Promise<void> {
   await db.run('CREATE TABLE IF NOT EXISTS _core_pull_marks (tbl TEXT PRIMARY KEY, n INTEGER NOT NULL)');
   await initCoverage(db);
   await initWindow(db);
+  await adoptReplica(db);
 }
 
 const active = new WeakSet<SqlDriver>();
@@ -59,8 +61,8 @@ export async function sync(db: SqlDriver, hub: Hub, options: SyncOptions = {}): 
 /** Walk order: each table after the tables its catalog refs point at, so a new row and a
  * reference to it reach the hub in one round. Catalogs stay first; cycles keep name order. */
 async function refOrder(db: SqlDriver, tables: string[]): Promise<string[]> {
-  const cataloged=(await db.all("SELECT 1 FROM main.sqlite_master WHERE type='table' AND name='catalog_properties'")).length>0;
-  const refs=cataloged ? await db.all("SELECT tbl,ref_table FROM main.catalog_properties WHERE deleted_at IS NULL AND type IN ('ref','multi_ref') AND ref_table IS NOT NULL AND ref_table<>tbl") : [];
+  const cataloged=(await db.all("SELECT 1 FROM main.sqlite_master WHERE type='table' AND name='catalog_columns'")).length>0;
+  const refs=cataloged ? await db.all("SELECT tbl,ref_table FROM main.catalog_columns WHERE deleted_at IS NULL AND type IN ('ref','multi_ref') AND ref_table IS NOT NULL AND ref_table<>tbl") : [];
   const needs=new Map<string,Set<string>>();
   for(const {tbl,ref_table} of refs) if(tables.includes(String(tbl)) && tables.includes(String(ref_table)) && !String(ref_table).startsWith('catalog_'))
     needs.set(String(tbl),(needs.get(String(tbl)) ?? new Set()).add(String(ref_table)));
@@ -75,7 +77,7 @@ async function refOrder(db: SqlDriver, tables: string[]): Promise<string[]> {
 /** Tables an edit of `table` checks against: its reference targets and every table its
  * enforced rules name. Only pull order depends on this, so a word match is enough. */
 async function editReads(db: SqlDriver, table: string, tables: string[]): Promise<string[]> {
-  const words=new Set((await db.all(`SELECT ref_table AS text FROM main.catalog_properties WHERE tbl=? AND deleted_at IS NULL AND ref_table IS NOT NULL
+  const words=new Set((await db.all(`SELECT ref_table AS text FROM main.catalog_columns WHERE tbl=? AND deleted_at IS NULL AND ref_table IS NOT NULL
     UNION ALL SELECT sql FROM main.catalog_rules WHERE tbl=? AND kind='invariant' AND enforce!=0 AND deleted_at IS NULL`,[table,table]))
     .flatMap(r=>String(r.text ?? '').match(/\w+/g) ?? []));
   return tables.filter(t=>words.has(t));
@@ -169,7 +171,7 @@ async function syncLocked(db: SqlDriver, hub: Hub, options: SyncOptions): Promis
     await db.transaction(async () => {
       await db.run("INSERT OR REPLACE INTO _core_state(key,value) VALUES ('coverage_phase','refreshing')");
       const before=await tableDefinitions();
-      try { await db.run(entry.ddl); }
+      try { await db.run(currentDDL(entry.ddl,before.has('catalog_columns') && !before.has('catalog_properties'))); }
       catch (error) {
         const message=String(error).toLowerCase();
         const droppedView=message.includes('no such view') && /^\s*DROP\s+VIEW\b/i.test(entry.ddl);
@@ -300,7 +302,7 @@ async function syncLocked(db: SqlDriver, hub: Hub, options: SyncOptions): Promis
     const focus=focused(), key=JSON.stringify([focus,!catalogs.size,!tables.includes('sidebar_pins',from)]);
     if(key===arranged) return;
     arranged=key;
-    const known=['catalog_properties','catalog_rules'].every(t=>allTables.includes(t));
+    const known=['catalog_columns','catalog_rules'].every(t=>allTables.includes(t));
     const pins=allTables.includes('sidebar_pins') ? (await db.all('SELECT tbl FROM main.sidebar_pins WHERE deleted_at IS NULL ORDER BY position,id')).map(r=>String(r.tbl)) : [];
     const order:string[]=[];
     for(const table of [...focus,...(focus.length ? ['sidebar_pins',...pins] : [])]) order.push(table,...(known ? await editReads(db,table,tables) : []));

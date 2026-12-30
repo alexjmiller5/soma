@@ -10,7 +10,7 @@ async function replica(count = 5) {
   const fixture = setup();
   cleanup.push(() => fixture.db.db.close(), () => fixture.remote.db.close());
   for (const [col, type, required] of [['name', 'text', 1], ['qty', 'int', 0]]) {
-    fixture.remote.db.query('INSERT INTO catalog_properties(id,tbl,col,type,required,updated_at,hub_at) VALUES (?,?,?,?,?,?,?)')
+    fixture.remote.db.query('INSERT INTO catalog_columns(id,tbl,col,type,required,updated_at,hub_at) VALUES (?,?,?,?,?,?,?)')
       .run(`items.${col}`, 'items', col, type, required, T0, T1);
   }
   const ddl = 'CREATE TABLE catalog_tables(id TEXT PRIMARY KEY, display TEXT, kind TEXT, updated_at TEXT, deleted_at TEXT, hub_at TEXT)';

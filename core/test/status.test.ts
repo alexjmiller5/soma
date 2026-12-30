@@ -20,7 +20,7 @@ async function replica(path?: string, collation?: string) {
   if (path) { fixture.db.db.close(); fixture.db.db = new Database(path); }
   cleanup.push(() => fixture.db.db.close(), () => fixture.remote.db.close());
   for (const [col, type, required] of [['name', 'text', 1], ['qty', 'int', 0]]) {
-    fixture.remote.db.query('INSERT INTO catalog_properties(id,tbl,col,type,required,updated_at,hub_at) VALUES (?,?,?,?,?,?,?)')
+    fixture.remote.db.query('INSERT INTO catalog_columns(id,tbl,col,type,required,updated_at,hub_at) VALUES (?,?,?,?,?,?,?)')
       .run(`items.${col}`, 'items', col, type, required, T0, T1);
   }
   await core.sync(fixture.db, fixture.hub);
@@ -54,7 +54,7 @@ test.each(['offline', 'lost receipt', 'malformed receipt', 'rejection'])('pendin
   const before = await core.syncStatus(db);
   const row = await core.writeRow(db, 'items', { name: 'Offline edit' }, { id: () => 'a' });
   if (failure === 'rejection') {
-    remote.db.query("UPDATE catalog_properties SET required=1,updated_at=?,hub_at=? WHERE col='qty'").run(T1, new Date().toISOString());
+    remote.db.query("UPDATE catalog_columns SET required=1,updated_at=?,hub_at=? WHERE col='qty'").run(T1, new Date().toISOString());
   }
   const transport: Hub = { ...hub, async post(route, body) {
     if (route === '/v1/rows/push' && body.table === 'items') {
@@ -276,7 +276,7 @@ test('acknowledging one table never clears another table marker with the same ro
   const ddl = schema[0]!.replace('CREATE TABLE items', 'CREATE TABLE peers');
   remote.db.exec(ddl);
   remote.db.query('INSERT INTO _schema_log(applied_at,ddl) VALUES (?,?)').run(T0, ddl);
-  remote.db.query('INSERT INTO catalog_properties(id,tbl,col,type,updated_at,hub_at) VALUES (?,?,?,?,?,?)')
+  remote.db.query('INSERT INTO catalog_columns(id,tbl,col,type,updated_at,hub_at) VALUES (?,?,?,?,?,?)')
     .run('peers.name', 'peers', 'name', 'text', T0, new Date().toISOString());
   await core.sync(db, hub, { tables: { peers: true } });
   const stamp = new Date();
@@ -352,13 +352,13 @@ test.each([false, true])('completed pulls publish changed skips and completion t
   const { db, remote, hub } = fixture;
   cleanup.push(() => db.db.close(), () => remote.db.close());
   for (const ddl of schema) await db.run(ddl);
-  await db.run("INSERT INTO catalog_properties(id,tbl,col,type,required) VALUES ('items.name','items','name','text',1),('items.qty','items','qty','int',0)");
+  await db.run("INSERT INTO catalog_columns(id,tbl,col,type,required) VALUES ('items.name','items','name','text',1),('items.qty','items','qty','int',0)");
   // The hub already requires qty; a skipped initial pull must not make the UI
   // marker disappear. The next round receives this rule and rejects the edit.
   for (const [col, type] of [['name','text'],['qty','int']]) {
-    remote.db.query('INSERT INTO catalog_properties(id,tbl,col,type,required,updated_at,hub_at) VALUES (?,?,?,?,?,?,?)').run(`items.${col}`,'items',col,type,1,T0,T1);
+    remote.db.query('INSERT INTO catalog_columns(id,tbl,col,type,required,updated_at,hub_at) VALUES (?,?,?,?,?,?,?)').run(`items.${col}`,'items',col,type,1,T0,T1);
   }
-  await db.run("UPDATE catalog_properties SET required=0 WHERE col='qty'");
+  await db.run("UPDATE catalog_columns SET required=0 WHERE col='qty'");
   await core.writeRow(db, 'items', { name: 'Missing qty' });
   // A skipped table refuses new edits, so the edit is queued before its skipped round.
   if (previousSuccess) await core.sync(db, hub, { tables: { items: false } });

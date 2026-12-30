@@ -194,10 +194,10 @@ async function catchingUp(db: SqlDriver): Promise<boolean> {
  * settings. It only records work (purges and backfills); the index step does it in chunks. */
 /** Just the catalog columns describing tables needs: each value read crosses a host bridge. */
 async function searchCatalog(db: SqlDriver): Promise<Catalog> {
-  const names = new Set((await db.all("SELECT name FROM main.sqlite_master WHERE type='table' AND name IN ('catalog_tables','catalog_properties')")).map(r => r.name));
+  const names = new Set((await db.all("SELECT name FROM main.sqlite_master WHERE type='table' AND name IN ('catalog_tables','catalog_columns')")).map(r => r.name));
   return {
     tables: names.has('catalog_tables') ? await db.all('SELECT * FROM catalog_tables WHERE deleted_at IS NULL ORDER BY id') : [],
-    properties: names.has('catalog_properties') ? await db.all('SELECT tbl,col,type FROM catalog_properties WHERE deleted_at IS NULL ORDER BY id') as Catalog['properties'] : [],
+    properties: names.has('catalog_columns') ? await db.all('SELECT tbl,col,type FROM catalog_columns WHERE deleted_at IS NULL ORDER BY id') as Catalog['properties'] : [],
     rules: [],
   };
 }

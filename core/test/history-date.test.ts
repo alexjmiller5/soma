@@ -80,7 +80,7 @@ test('large history sync is scoped, atomic, resumable and includes offline edits
   remote.db.exec(ddl);
   remote.db.query('INSERT INTO _schema_log(applied_at,ddl) VALUES (?,?)').run(T0,ddl);
   remote.db.exec(`
-    INSERT INTO catalog_properties(id,tbl,col,type,updated_at,hub_at) VALUES ('items.name','items','name','text','${T0}','${T1}');
+    INSERT INTO catalog_columns(id,tbl,col,type,updated_at,hub_at) VALUES ('items.name','items','name','text','${T0}','${T1}');
     INSERT INTO catalog_history_dates(id,tbl,col,source_col,label,transition,match_values,updated_at,hub_at)
       VALUES ('a','items','finished','name','Finished','entered','["done"]','${T0}','${T1}');
     INSERT INTO items(id,name,updated_at,hub_at) VALUES ('a','done','${T0}','${T1}');

@@ -42,13 +42,13 @@ test('real hub rejection survives reopen and local repair until an accepted sync
   const { db, remote, hub } = setup();
   db.db.close(); db.db = new Database(path);
   cleanup.push(() => db.db.close(), () => remote.db.close());
-  remote.db.query('INSERT INTO catalog_properties(id,tbl,col,type,required,updated_at,hub_at) VALUES (?,?,?,?,?,?,?)')
+  remote.db.query('INSERT INTO catalog_columns(id,tbl,col,type,required,updated_at,hub_at) VALUES (?,?,?,?,?,?,?)')
     .run('items.name', 'items', 'name', 'text', 1, T0, T1);
-  remote.db.query('INSERT INTO catalog_properties(id,tbl,col,type,required,updated_at,hub_at) VALUES (?,?,?,?,?,?,?)')
+  remote.db.query('INSERT INTO catalog_columns(id,tbl,col,type,required,updated_at,hub_at) VALUES (?,?,?,?,?,?,?)')
     .run('items.qty', 'items', 'qty', 'int', 0, T0, T1);
   await core.sync(db, hub);
   const submitted = await core.writeRow(db, 'items', { name: 'Needs correction' }, { id: () => 'e\u0301' });
-  remote.db.query("UPDATE catalog_properties SET required=1,updated_at=?,hub_at=? WHERE col='qty'")
+  remote.db.query("UPDATE catalog_columns SET required=1,updated_at=?,hub_at=? WHERE col='qty'")
     .run(T1, new Date().toISOString());
   const result = await core.sync(db, hub);
   expect(result.rejected.length).toBeGreaterThan(0);

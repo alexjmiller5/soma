@@ -6,13 +6,13 @@ const T0 = '2025-01-01T00:00:00.000Z', T1 = '2025-01-02T00:00:00.000Z';
 function fresh() {
   const db = new D1Shim();
   db.db.exec(`CREATE TABLE items(id TEXT PRIMARY KEY, name TEXT DEFAULT 'default', status TEXT, qty INTEGER DEFAULT 4, label TEXT, updated_at TEXT, deleted_at TEXT, hub_at TEXT);
-    CREATE TABLE catalog_properties(id TEXT PRIMARY KEY,tbl TEXT,col TEXT,type TEXT,required INTEGER,sort INTEGER,options TEXT,options_sql TEXT,ref_table TEXT,derived_by TEXT,inputs TEXT,deleted_at TEXT);
+    CREATE TABLE catalog_columns(id TEXT PRIMARY KEY,tbl TEXT,col TEXT,type TEXT,required INTEGER,sort INTEGER,options TEXT,options_sql TEXT,ref_table TEXT,derived_by TEXT,inputs TEXT,deleted_at TEXT);
     CREATE TABLE catalog_rules(id TEXT PRIMARY KEY,tbl TEXT,col TEXT,kind TEXT,enforce INTEGER,sql TEXT,text TEXT,deleted_at TEXT);
     CREATE TABLE history(id TEXT PRIMARY KEY,tbl TEXT,row_id TEXT,col TEXT,old TEXT,new TEXT,origin TEXT,created_at TEXT,updated_at TEXT,deleted_at TEXT,hub_at TEXT);
     CREATE TABLE provenance(id TEXT PRIMARY KEY,to_kind TEXT,to_ref TEXT,field TEXT,from_kind TEXT,from_ref TEXT,rel TEXT,asserted_by TEXT,inputs_hash TEXT,value_hash TEXT,produced_at TEXT,updated_at TEXT,deleted_at TEXT,hub_at TEXT);
-    INSERT INTO catalog_properties(id,tbl,col,type,required) VALUES ('name','items','name','text',1);
-    INSERT INTO catalog_properties(id,tbl,col,type,options) VALUES ('status','items','status','select','[{"v":"saved"},{"v":"new"}]');
-    INSERT INTO catalog_properties(id,tbl,col,type) VALUES ('qty','items','qty','int');`);
+    INSERT INTO catalog_columns(id,tbl,col,type,required) VALUES ('name','items','name','text',1);
+    INSERT INTO catalog_columns(id,tbl,col,type,options) VALUES ('status','items','status','select','[{"v":"saved"},{"v":"new"}]');
+    INSERT INTO catalog_columns(id,tbl,col,type) VALUES ('qty','items','qty','int');`);
   return db;
 }
 const body = rows => ({table:'items',columns:[...new Set(rows.flatMap(Object.keys))],rows});
@@ -131,8 +131,8 @@ test('a suppressed insert cannot become a false inserted or existing receipt', a
 
 test('only actual insertions can trigger derivations', async () => {
   const db = fresh();
-  db.db.exec(`UPDATE catalog_properties SET derived_by=NULL; ALTER TABLE provenance ADD COLUMN detail TEXT;
-    INSERT INTO catalog_properties(id,tbl,col,type,derived_by,inputs) VALUES ('label','items','label','text','http:label','["name"]');
+  db.db.exec(`UPDATE catalog_columns SET derived_by=NULL; ALTER TABLE provenance ADD COLUMN detail TEXT;
+    INSERT INTO catalog_columns(id,tbl,col,type,derived_by,inputs) VALUES ('label','items','label','text','http:label','["name"]');
     INSERT INTO items(id,name,updated_at) VALUES ('existing','saved','${T0}');`);
   const calls = [], pending = [];
   const fetch = spyOn(globalThis,'fetch').mockImplementation(async (url,options) => {
@@ -179,7 +179,7 @@ test('a concurrent catalog change cannot admit an invalid new row', async () => 
   db.batch = async statements => {
     if (!changed && statements.some(s => s.sql.includes('life_write_conflict'))) {
       changed = true;
-      db.db.query("UPDATE catalog_properties SET options=? WHERE id='status'").run('[{"v":"saved"}]');
+      db.db.query("UPDATE catalog_columns SET options=? WHERE id='status'").run('[{"v":"saved"}]');
     }
     return batch(statements);
   };

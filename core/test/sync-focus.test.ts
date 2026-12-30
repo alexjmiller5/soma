@@ -26,7 +26,7 @@ function estate({ rule = true, log = 5 } = {}) {
     fixture.remote.db.query('INSERT INTO _schema_log(applied_at,ddl) VALUES (?,?)').run(T0, ddl);
   }
   for (const table of ['items', 'places', 'projects', 'zebras', 'provenance']) fixture.remote.db.query('INSERT INTO catalog_tables VALUES (?,?,?,?,?,?)').run(table, 'name', 'table', T0, null, T1);
-  const property = fixture.remote.db.query('INSERT INTO catalog_properties(id,tbl,col,type,ref_table,updated_at,hub_at) VALUES (?,?,?,?,?,?,?)');
+  const property = fixture.remote.db.query('INSERT INTO catalog_columns(id,tbl,col,type,ref_table,updated_at,hub_at) VALUES (?,?,?,?,?,?,?)');
   for (const table of ['items', 'places', 'projects', 'zebras']) property.run(`${table}.name`, table, 'name', 'text', null, T0, T1);
   property.run('places.project', 'places', 'project', 'ref', 'projects', T0, T1);
   if (rule) fixture.remote.db.query('INSERT INTO catalog_rules(id,tbl,kind,enforce,sql,text,updated_at,hub_at) VALUES (?,?,?,?,?,?,?,?)').run('evidence', 'places', 'invariant', 1, RULE, 'Needs evidence', T0, T1);
@@ -96,13 +96,13 @@ test('a table over the size rule is refused as not synced while the first round 
   await expect(core.sync(db, { ...hub, async post(route, body) {
     if (route === '/v1/rows/pull' && body.table === 'zebras') throw new Error('offline');
     return hub.post(route, body);
-  } }, { maxRows: 2, tables: { provenance: true, catalog_properties: true } })).rejects.toThrow('offline');
+  } }, { maxRows: 2, tables: { provenance: true, catalog_columns: true } })).rejects.toThrow('offline');
   expect((await core.writeability(db, { table: 'items' })).reason?.rule).toBe('not_synced');
 });
 
 test('a table over the size rule waits at its cursor until it is focused', async () => {
   const { db, hub, evidence, row, requests } = estate();
-  const options = { maxRows: 4, tables: { catalog_properties: true, provenance: true } };
+  const options = { maxRows: 4, tables: { catalog_columns: true, provenance: true } };
   const waiting = { ...hub, focus: () => ['items'] };
   await core.sync(db, waiting, options);
   expect(await db.all('SELECT count(*) AS n FROM provenance')).toEqual([{ n: 5 }]);
@@ -162,7 +162,7 @@ test('a rule over complete tables is still checked before the write', async () =
 
 test('opening a view brings the waiting tables it reads up to date, through other views', async () => {
   const { db, hub, evidence } = estate();
-  const options = { maxRows: 4, tables: { catalog_properties: true, provenance: true } };
+  const options = { maxRows: 4, tables: { catalog_columns: true, provenance: true } };
   await core.sync(db, { ...hub, focus: () => [] }, options);
   await db.run('CREATE VIEW feed AS SELECT id,to_ref FROM provenance');
   await db.run('CREATE VIEW recent_feed AS SELECT * FROM feed');

@@ -114,7 +114,7 @@ def test_engine_and_system_tables_cannot_be_deleted(db):
     set_table(db, "ledger", kind="system")
     for name in (
         "catalog_tables",
-        "catalog_properties",
+        "catalog_columns",
         "history",
         "provenance",
         "_schema_log",

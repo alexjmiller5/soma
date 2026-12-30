@@ -494,7 +494,7 @@ const schemaReads = (table, insertOnly) => [[SCHEMA, [], false], [RULES_EXIST, [
 function rowReads(table, names, rows, history, insertOnly) {
   const ids = [...new Set(rows.map(row => row.id))];
   return [...pushRowReads(table, names, ids), ...(names.has('catalog_rules') ? [[RULES, [table], false]] : []),
-    ...(insertOnly ? [] : [...historyRowReads(table, names, new Set(ids), history), ...(names.has('catalog_properties') ? pairedReads(table) : [])])];
+    ...(insertOnly ? [] : [...historyRowReads(table, names, new Set(ids), history), ...(names.has('catalog_columns') ? pairedReads(table) : [])])];
 }
 
 async function pushAttempt(db, table, rows, upsertSql, stamping, history, probe, insertOnly, policy, audit, bases, schema, writer) {
@@ -508,7 +508,7 @@ async function pushAttempt(db, table, rows, upsertSql, stamping, history, probe,
   if (schema) lastNames.set(schema.db, names);
   await view.prefetch(rowReads(table, names, rows, history, insertOnly));
   const merged = await reconcileEdits(view,table,rows,bases,history);
-  const properties = insertOnly ? [] : await propertiesFor(view,table,names.has('catalog_properties'));
+  const properties = insertOnly ? [] : await propertiesFor(view,table,names.has('catalog_columns'));
   // rows/insert never changes a stored row, and a new row claims its cells in full.
   const claimed = insertOnly ? merged.rows
     : await claimPaired(view,table,merged.rows,new Map(rows.filter(row=>bases.has(row.id)).map(row=>[row.id,row])),history,

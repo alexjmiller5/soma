@@ -14,11 +14,11 @@ async function fixture(settings={}) {
   db.db.exec(`
     CREATE TABLE events(id TEXT PRIMARY KEY,title TEXT,date TEXT,end TEXT,updated_at TEXT,deleted_at TEXT,hub_at TEXT);
     CREATE TABLE catalog_tables(id TEXT PRIMARY KEY,kind TEXT,deleted_at TEXT);
-    CREATE TABLE catalog_properties(id TEXT PRIMARY KEY,tbl TEXT,col TEXT,type TEXT,required INTEGER,sort INTEGER,options TEXT,options_sql TEXT,ref_table TEXT,default_value TEXT,derived_by TEXT,inputs TEXT,deleted_at TEXT);
+    CREATE TABLE catalog_columns(id TEXT PRIMARY KEY,tbl TEXT,col TEXT,type TEXT,required INTEGER,sort INTEGER,options TEXT,options_sql TEXT,ref_table TEXT,default_value TEXT,derived_by TEXT,inputs TEXT,deleted_at TEXT);
     CREATE TABLE catalog_rules(id TEXT PRIMARY KEY,tbl TEXT,col TEXT,kind TEXT,enforce INTEGER,scope TEXT,sql TEXT,text TEXT,deleted_at TEXT);
     CREATE TABLE history(id TEXT PRIMARY KEY,tbl TEXT,row_id TEXT,col TEXT,old TEXT,new TEXT,origin TEXT,created_at TEXT,updated_at TEXT,deleted_at TEXT,hub_at TEXT);
     INSERT INTO catalog_tables VALUES ('events','table',NULL);
-    INSERT INTO catalog_properties(id,tbl,col,type,required) VALUES ('title','events','title','text',1);
+    INSERT INTO catalog_columns(id,tbl,col,type,required) VALUES ('title','events','title','text',1);
     INSERT INTO catalog_rules(id,tbl,kind,enforce,scope,sql) VALUES
       ('live-shape','events','invariant',1,'table','SELECT id FROM changed WHERE deleted_at IS NULL AND (date IS NULL OR title IS NULL OR length(trim(title)) NOT BETWEEN 1 AND 200 OR (end IS NOT NULL AND end < date))');
     INSERT INTO events VALUES ('a','Original','2025-01-01',NULL,'${initial}',NULL,'${initial}');

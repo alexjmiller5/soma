@@ -26,13 +26,13 @@ const ENV = {
 
 async function seed(db) {
   for (const sql of [
-    `CREATE TABLE catalog_properties (id TEXT PRIMARY KEY, tbl TEXT, col TEXT, label TEXT, sort INTEGER, type TEXT, required INTEGER, default_value TEXT, options TEXT, options_sql TEXT, min_items INTEGER, max_items INTEGER, pattern TEXT, ref_table TEXT, derived_by TEXT, inputs TEXT, immutable INTEGER, deprecated INTEGER, description TEXT, source TEXT, source_ref TEXT, created_at TEXT DEFAULT (${NOW}), updated_at TEXT DEFAULT (${NOW}), deleted_at TEXT)`,
+    `CREATE TABLE catalog_columns (id TEXT PRIMARY KEY, tbl TEXT, col TEXT, label TEXT, sort INTEGER, type TEXT, required INTEGER, default_value TEXT, options TEXT, options_sql TEXT, min_items INTEGER, max_items INTEGER, pattern TEXT, ref_table TEXT, derived_by TEXT, inputs TEXT, immutable INTEGER, deprecated INTEGER, description TEXT, source TEXT, source_ref TEXT, created_at TEXT DEFAULT (${NOW}), updated_at TEXT DEFAULT (${NOW}), deleted_at TEXT)`,
     `CREATE TABLE provenance (id TEXT PRIMARY KEY, from_kind TEXT, from_ref TEXT, to_kind TEXT, to_ref TEXT, rel TEXT, field TEXT, detail TEXT, asserted_by TEXT, inputs_hash TEXT, value_hash TEXT, produced_at TEXT, created_at TEXT DEFAULT (${NOW}), updated_at TEXT DEFAULT (${NOW}), deleted_at TEXT, hub_at TEXT)`,
     `CREATE TABLE movies (id TEXT PRIMARY KEY, title TEXT, genres TEXT, blurb TEXT, status TEXT, created_at TEXT DEFAULT (${NOW}), updated_at TEXT DEFAULT (${NOW}), deleted_at TEXT)`,
-    `INSERT INTO catalog_properties (id, tbl, col, sort, type, required, immutable) VALUES ('movies.id','movies','id',0,'text',1,1)`,
-    `INSERT INTO catalog_properties (id, tbl, col, sort, type, pattern, derived_by, inputs) VALUES ('movies.title','movies','title',1,'text','[A-Za-z0-9 ]+','http:tmdb_movie','["id"]')`,
-    `INSERT INTO catalog_properties (id, tbl, col, sort, type, derived_by, inputs) VALUES ('movies.genres','movies','genres',2,'json','http:tmdb_movie','["id"]')`,
-    `INSERT INTO catalog_properties (id, tbl, col, sort, type, options) VALUES ('movies.status','movies','status',3,'select','[{"v":"Not Started"},{"v":"Finished"}]')`,
+    `INSERT INTO catalog_columns (id, tbl, col, sort, type, required, immutable) VALUES ('movies.id','movies','id',0,'text',1,1)`,
+    `INSERT INTO catalog_columns (id, tbl, col, sort, type, pattern, derived_by, inputs) VALUES ('movies.title','movies','title',1,'text','[A-Za-z0-9 ]+','http:tmdb_movie','["id"]')`,
+    `INSERT INTO catalog_columns (id, tbl, col, sort, type, derived_by, inputs) VALUES ('movies.genres','movies','genres',2,'json','http:tmdb_movie','["id"]')`,
+    `INSERT INTO catalog_columns (id, tbl, col, sort, type, options) VALUES ('movies.status','movies','status',3,'select','[{"v":"Not Started"},{"v":"Finished"}]')`,
     `INSERT INTO movies (id, status, updated_at) VALUES ('78','Not Started','2026-09-04T00:00:00.000Z')`,
   ])
     await db.prepare(sql).run();
@@ -107,7 +107,7 @@ test("an endpoint without _source_ref leaves the inputs hash as the ref", async 
 
 test("a derivation without inputs hashes them as [null], as catalog.py does", async () => {
   const db = await fresh();
-  db.db.exec(`UPDATE catalog_properties SET inputs = '[]' WHERE derived_by = 'http:tmdb_movie'`);
+  db.db.exec(`UPDATE catalog_columns SET inputs = '[]' WHERE derived_by = 'http:tmdb_movie'`);
   await deriveRows(db, ENV, "movies", ["78"], { fetchImpl: stub({ body: { title: "Blade Runner" } }).fetchImpl });
   const p = await db.prepare("SELECT inputs_hash FROM provenance WHERE id='movies:78:title'").first();
   expect(p.inputs_hash).toBe(await hex("[null]"));
@@ -159,7 +159,7 @@ test("a value failing its property check is not written; siblings still are", as
 test("an unconfigured derivation name fails softly", async () => {
   const db = await fresh();
   await db.prepare(
-    `INSERT INTO catalog_properties (id, tbl, col, sort, type, derived_by, inputs) VALUES ('movies.blurb','movies','blurb',4,'text','http:nope','["status"]')`,
+    `INSERT INTO catalog_columns (id, tbl, col, sort, type, derived_by, inputs) VALUES ('movies.blurb','movies','blurb',4,'text','http:nope','["status"]')`,
   ).run();
   const { calls, fetchImpl } = stub({ body: { title: "Blade Runner" } });
 
@@ -173,7 +173,7 @@ test("an unconfigured derivation name fails softly", async () => {
 test("sweep derives underived rows, skips fresh ones, and re-derives on changed inputs", async () => {
   const db = await fresh();
   await db.prepare(
-    `INSERT INTO catalog_properties (id, tbl, col, sort, type, derived_by, inputs) VALUES ('movies.blurb','movies','blurb',4,'text','http:blurb','["status"]')`,
+    `INSERT INTO catalog_columns (id, tbl, col, sort, type, derived_by, inputs) VALUES ('movies.blurb','movies','blurb',4,'text','http:blurb','["status"]')`,
   ).run();
   const replies = {
     "https://derivations.example/movie": { body: { title: "Blade Runner", genres: ["Sci-Fi"] } },
@@ -209,7 +209,7 @@ test("sweep derives underived rows, skips fresh ones, and re-derives on changed 
 test("POST /v1/derive: guarded identifier, capped ids, col narrows the work", async () => {
   const db = await fresh();
   await db.prepare(
-    `INSERT INTO catalog_properties (id, tbl, col, sort, type, derived_by, inputs) VALUES ('movies.blurb','movies','blurb',4,'text','http:blurb','["status"]')`,
+    `INSERT INTO catalog_columns (id, tbl, col, sort, type, derived_by, inputs) VALUES ('movies.blurb','movies','blurb',4,'text','http:blurb','["status"]')`,
   ).run();
 
   await expect(ROUTES["/v1/derive"]({ table: "movies; DROP TABLE x", ids: [] }, db, ENV)).rejects.toThrow("unsafe identifier");
@@ -234,7 +234,7 @@ test("sweep on a hub with no catalog is a no-op", async () => {
 test("a derivation reading another's output hashes the fresh value, so it settles", async () => {
   const db = await fresh();
   await db.prepare(
-    `INSERT INTO catalog_properties (id, tbl, col, sort, type, derived_by, inputs) VALUES ('movies.blurb','movies','blurb',4,'text','http:blurb','["title"]')`,
+    `INSERT INTO catalog_columns (id, tbl, col, sort, type, derived_by, inputs) VALUES ('movies.blurb','movies','blurb',4,'text','http:blurb','["title"]')`,
   ).run();
   const replies = {
     "https://derivations.example/movie": { body: { title: "Blade Runner", genres: ["Sci-Fi"] } },
@@ -552,7 +552,7 @@ test("cooldowns use endpoint name and URL, survive header rotation, and remain i
     env.DERIVATIONS = JSON.stringify(endpoints);
     await request("/v1/derive", { table: "movies", ids: ["78"] });
     expect(upstream).toHaveBeenCalledTimes(2);
-    db.db.exec("UPDATE catalog_properties SET derived_by='http:renamed' WHERE derived_by='http:tmdb_movie'");
+    db.db.exec("UPDATE catalog_columns SET derived_by='http:renamed' WHERE derived_by='http:tmdb_movie'");
     endpoints.renamed = endpoints.tmdb_movie;
     env.DERIVATIONS = JSON.stringify(endpoints);
     await request("/v1/derive", { table: "movies", ids: ["78"] });
@@ -725,8 +725,8 @@ async function withYears(db) {
   for (const sql of [
     "ALTER TABLE movies ADD COLUMN year INTEGER",
     "ALTER TABLE movies ADD COLUMN decade INTEGER",
-    "INSERT INTO catalog_properties (id, tbl, col, sort, type) VALUES ('movies.year','movies','year',5,'int')",
-    `INSERT INTO catalog_properties (id, tbl, col, sort, type, derived_by, inputs) VALUES ('movies.decade','movies','decade',6,'int','http:blurb','["year"]')`,
+    "INSERT INTO catalog_columns (id, tbl, col, sort, type) VALUES ('movies.year','movies','year',5,'int')",
+    `INSERT INTO catalog_columns (id, tbl, col, sort, type, derived_by, inputs) VALUES ('movies.decade','movies','decade',6,'int','http:blurb','["year"]')`,
     "UPDATE movies SET year = 1999 WHERE id = '78'",
   ]) await db.prepare(sql).run();
   return db;
@@ -768,7 +768,7 @@ test("proofs hashed in the earlier REAL rendering stay fresh: no re-derive, and 
 
 test("a sparse push of an unrelated column does not re-derive from inputs it omitted", async () => {
   const db = await fresh();
-  await db.prepare(`INSERT INTO catalog_properties (id, tbl, col, sort, type, derived_by, inputs) VALUES ('movies.blurb','movies','blurb',4,'text','http:blurb','["title"]')`).run();
+  await db.prepare(`INSERT INTO catalog_columns (id, tbl, col, sort, type, derived_by, inputs) VALUES ('movies.blurb','movies','blurb',4,'text','http:blurb','["title"]')`).run();
   const replies = {
     "https://derivations.example/movie": { body: { title: "Blade Runner", genres: [] } },
     "https://derivations.example/blurb": { body: { blurb: "a blurb" } },
@@ -789,11 +789,11 @@ test("a sparse push of an unrelated column does not re-derive from inputs it omi
 // A wide derivation: one ISRC lookup producing `outputs` columns, 50 rows.
 async function tracks(outputs) {
   const db = new D1Shim(), cols = Array.from({ length: outputs }, (_, i) => `o${i}`);
-  db.db.exec(`CREATE TABLE catalog_properties (id TEXT PRIMARY KEY, tbl TEXT, col TEXT, label TEXT, sort INTEGER, type TEXT, required INTEGER, default_value TEXT, options TEXT, options_sql TEXT, min_items INTEGER, max_items INTEGER, pattern TEXT, ref_table TEXT, derived_by TEXT, inputs TEXT, immutable INTEGER, deprecated INTEGER, description TEXT, source TEXT, source_ref TEXT, created_at TEXT, updated_at TEXT, deleted_at TEXT)`);
+  db.db.exec(`CREATE TABLE catalog_columns (id TEXT PRIMARY KEY, tbl TEXT, col TEXT, label TEXT, sort INTEGER, type TEXT, required INTEGER, default_value TEXT, options TEXT, options_sql TEXT, min_items INTEGER, max_items INTEGER, pattern TEXT, ref_table TEXT, derived_by TEXT, inputs TEXT, immutable INTEGER, deprecated INTEGER, description TEXT, source TEXT, source_ref TEXT, created_at TEXT, updated_at TEXT, deleted_at TEXT)`);
   db.db.exec(`CREATE TABLE provenance (id TEXT PRIMARY KEY, from_kind TEXT, from_ref TEXT, to_kind TEXT, to_ref TEXT, rel TEXT, field TEXT, detail TEXT, asserted_by TEXT, inputs_hash TEXT, value_hash TEXT, produced_at TEXT, created_at TEXT, updated_at TEXT, deleted_at TEXT, hub_at TEXT)`);
   db.db.exec(`CREATE TABLE tracks (id TEXT PRIMARY KEY, isrc TEXT, ${cols.map((c) => `${c} TEXT`).join(", ")}, created_at TEXT, updated_at TEXT, deleted_at TEXT, hub_at TEXT)`);
-  db.db.exec("INSERT INTO catalog_properties (id, tbl, col, sort, type) VALUES ('tracks.isrc','tracks','isrc',0,'text')");
-  cols.forEach((c, i) => db.db.exec(`INSERT INTO catalog_properties (id, tbl, col, sort, type, derived_by, inputs) VALUES ('tracks.${c}','tracks','${c}',${i + 1},'text','http:isrc','["isrc"]')`));
+  db.db.exec("INSERT INTO catalog_columns (id, tbl, col, sort, type) VALUES ('tracks.isrc','tracks','isrc',0,'text')");
+  cols.forEach((c, i) => db.db.exec(`INSERT INTO catalog_columns (id, tbl, col, sort, type, derived_by, inputs) VALUES ('tracks.${c}','tracks','${c}',${i + 1},'text','http:isrc','["isrc"]')`));
   const ids = Array.from({ length: 50 }, (_, i) => `t${String(i).padStart(2, "0")}`);
   for (const id of ids) db.db.query("INSERT INTO tracks (id, isrc, updated_at) VALUES (?, ?, '2026-01-01T00:00:00.000Z')").run(id, `ISRC${id}`);
   const fetchImpl = async () => Response.json(Object.fromEntries(cols.map((c) => [c, "v"])));
@@ -809,7 +809,7 @@ test("nine derived outputs on a wide table fit D1's expression depth, including 
     for (let i = 0; i < 32; i++) await db.prepare(`ALTER TABLE movies ADD COLUMN extra${i} TEXT`).run();
     for (let i = 0; i < 7; i++) {
       await db.prepare(`ALTER TABLE movies ADD COLUMN output${i} ${i === 0 ? "REAL" : "TEXT"}`).run();
-      await db.prepare(`INSERT INTO catalog_properties (id,tbl,col,sort,type,derived_by,inputs)
+      await db.prepare(`INSERT INTO catalog_columns (id,tbl,col,sort,type,derived_by,inputs)
         VALUES (?,?,?,?,?,'http:tmdb_movie','["id"]')`)
         .bind(`movies.output${i}`, "movies", `output${i}`, i + 10, i === 0 ? "number" : "text").run();
     }
@@ -914,12 +914,12 @@ test("a sweep whose scan share runs out says so and the next one resumes after i
 // A summary listed before its producer: first_year reads the year deezer derives.
 async function songs() {
   const db = new D1Shim();
-  db.db.exec(`CREATE TABLE catalog_properties (id TEXT PRIMARY KEY, tbl TEXT, col TEXT, label TEXT, sort INTEGER, type TEXT, required INTEGER, default_value TEXT, options TEXT, options_sql TEXT, min_items INTEGER, max_items INTEGER, pattern TEXT, ref_table TEXT, derived_by TEXT, inputs TEXT, immutable INTEGER, deprecated INTEGER, description TEXT, source TEXT, source_ref TEXT, created_at TEXT, updated_at TEXT, deleted_at TEXT)`);
+  db.db.exec(`CREATE TABLE catalog_columns (id TEXT PRIMARY KEY, tbl TEXT, col TEXT, label TEXT, sort INTEGER, type TEXT, required INTEGER, default_value TEXT, options TEXT, options_sql TEXT, min_items INTEGER, max_items INTEGER, pattern TEXT, ref_table TEXT, derived_by TEXT, inputs TEXT, immutable INTEGER, deprecated INTEGER, description TEXT, source TEXT, source_ref TEXT, created_at TEXT, updated_at TEXT, deleted_at TEXT)`);
   db.db.exec(`CREATE TABLE provenance (id TEXT PRIMARY KEY, from_kind TEXT, from_ref TEXT, to_kind TEXT, to_ref TEXT, rel TEXT, field TEXT, detail TEXT, asserted_by TEXT, inputs_hash TEXT, value_hash TEXT, produced_at TEXT, created_at TEXT, updated_at TEXT, deleted_at TEXT, hub_at TEXT)`);
   db.db.exec("CREATE TABLE songs (id TEXT PRIMARY KEY, isrc TEXT, first_year INTEGER, year INTEGER, created_at TEXT, updated_at TEXT, deleted_at TEXT, hub_at TEXT)");
-  db.db.exec(`INSERT INTO catalog_properties (id, tbl, col, sort, type) VALUES ('songs.isrc','songs','isrc',0,'text')`);
-  db.db.exec(`INSERT INTO catalog_properties (id, tbl, col, sort, type, derived_by, inputs) VALUES ('songs.first_year','songs','first_year',1,'int','http:first_year','["year"]')`);
-  db.db.exec(`INSERT INTO catalog_properties (id, tbl, col, sort, type, derived_by, inputs) VALUES ('songs.year','songs','year',2,'int','http:deezer','["isrc"]')`);
+  db.db.exec(`INSERT INTO catalog_columns (id, tbl, col, sort, type) VALUES ('songs.isrc','songs','isrc',0,'text')`);
+  db.db.exec(`INSERT INTO catalog_columns (id, tbl, col, sort, type, derived_by, inputs) VALUES ('songs.first_year','songs','first_year',1,'int','http:first_year','["year"]')`);
+  db.db.exec(`INSERT INTO catalog_columns (id, tbl, col, sort, type, derived_by, inputs) VALUES ('songs.year','songs','year',2,'int','http:deezer','["isrc"]')`);
   db.db.exec("INSERT INTO songs (id, isrc, updated_at) VALUES ('s1', 'ISRC1', '2026-01-01T00:00:00.000Z')");
   const env = { DERIVATIONS: JSON.stringify({ deezer: { url: "https://derivations.example/deezer" }, first_year: { url: "https://derivations.example/first_year" } }) };
   const source = { year: 1999 };
@@ -1008,7 +1008,7 @@ test("refresh is bounded: no-data proofs after no_data_refresh_days, value proof
 test("one table's backlog cannot take every later table's share of a sweep", async () => {
   const { db, env, fetchImpl } = await tracks(2);
   db.db.exec("CREATE TABLE zz (id TEXT PRIMARY KEY, isrc TEXT, label TEXT, created_at TEXT, updated_at TEXT, deleted_at TEXT, hub_at TEXT)");
-  db.db.exec(`INSERT INTO catalog_properties (id, tbl, col, sort, type, derived_by, inputs) VALUES ('zz.label','zz','label',1,'text','http:isrc','["isrc"]')`);
+  db.db.exec(`INSERT INTO catalog_columns (id, tbl, col, sort, type, derived_by, inputs) VALUES ('zz.label','zz','label',1,'text','http:isrc','["isrc"]')`);
   db.db.exec("INSERT INTO zz (id, isrc, updated_at) VALUES ('z1', 'ISRCz', '2026-01-01T00:00:00.000Z')");
   const out = await sweep(db, env, { fetchImpl: async (url, init) => JSON.parse(init.body).tbl === "zz" ? Response.json({ label: "v" }) : fetchImpl(url, init) });
   expect(out.failed.some((f) => f.id && f.id.startsWith("t"))).toBe(true); // tracks still has a backlog
@@ -1078,10 +1078,10 @@ const ONLINE_TITLE = "Transient upstream title";
 async function onlineTitleFixture() {
   const db = await fresh();
   db.db.exec(`
-    DELETE FROM catalog_properties WHERE tbl='movies';
+    DELETE FROM catalog_columns WHERE tbl='movies';
     CREATE TABLE media (id TEXT PRIMARY KEY, source_id TEXT, title TEXT, status TEXT, provider_title TEXT, updated_at TEXT, deleted_at TEXT);
-    INSERT INTO catalog_properties (id,tbl,col,type) VALUES ('media.source_id','media','source_id','text');
-    INSERT INTO catalog_properties (id,tbl,col,type,derived_by,inputs) VALUES
+    INSERT INTO catalog_columns (id,tbl,col,type) VALUES ('media.source_id','media','source_id','text');
+    INSERT INTO catalog_columns (id,tbl,col,type,derived_by,inputs) VALUES
       ('media.provider_title','media','provider_title','text','http:video','["source_id"]');
   `);
   const env = { DB: db, AUTH_DB: new D1Shim(), HUB_TOKEN: "online-test-token", DERIVATIONS: JSON.stringify({
@@ -1200,10 +1200,10 @@ test("online title never serves the previous identity after a race, failure, or 
 test("catalog derivation eligibility applies to pushes, the sweep, and direct reads", async () => {
   const {db, env, post} = await onlineTitleFixture();
   db.db.exec(`
-    ALTER TABLE catalog_properties ADD COLUMN derive_when TEXT;
+    ALTER TABLE catalog_columns ADD COLUMN derive_when TEXT;
     ALTER TABLE media ADD COLUMN enrolled INTEGER;
-    UPDATE catalog_properties SET derive_when='enrolled' WHERE id='media.provider_title';
-    INSERT INTO catalog_properties (id,tbl,col,type) VALUES ('media.enrolled','media','enrolled','bool');
+    UPDATE catalog_columns SET derive_when='enrolled' WHERE id='media.provider_title';
+    INSERT INTO catalog_columns (id,tbl,col,type) VALUES ('media.enrolled','media','enrolled','bool');
     INSERT INTO media (id,source_id,enrolled,updated_at) VALUES ('pilot','abcABCD12_-',0,'2026-09-01T00:00:00.000Z');
   `);
   const upstream = spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({provider_title:ONLINE_TITLE,_source_ref:ONLINE_REF}));
@@ -1230,11 +1230,11 @@ test("catalog derivation eligibility applies to pushes, the sweep, and direct re
 test("online structured metadata limits the approved cohort and stores only a null proof", async () => {
   const {db, env, post, insert} = await onlineTitleFixture();
   db.db.exec(`
-    ALTER TABLE catalog_properties ADD COLUMN derive_when TEXT;
+    ALTER TABLE catalog_columns ADD COLUMN derive_when TEXT;
     ALTER TABLE media ADD COLUMN enrolled INTEGER NOT NULL DEFAULT 1;
     ALTER TABLE media ADD COLUMN provider_metadata TEXT;
-    DELETE FROM catalog_properties WHERE id='media.provider_title';
-    INSERT INTO catalog_properties (id,tbl,col,type,derived_by,inputs,derive_when) VALUES
+    DELETE FROM catalog_columns WHERE id='media.provider_title';
+    INSERT INTO catalog_columns (id,tbl,col,type,derived_by,inputs,derive_when) VALUES
       ('media.provider_metadata','media','provider_metadata','json','http:video','["source_id"]','enrolled');
   `);
   const derivations = JSON.parse(env.DERIVATIONS);

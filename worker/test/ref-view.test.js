@@ -12,14 +12,14 @@ function hub() {
   const db = new D1Shim();
   db.db.exec(`
     CREATE TABLE catalog_tables (id TEXT PRIMARY KEY, kind TEXT, deleted_at TEXT);
-    CREATE TABLE catalog_properties (id TEXT PRIMARY KEY, tbl TEXT, col TEXT, sort INTEGER, type TEXT, required INTEGER, default_value TEXT, options TEXT, options_sql TEXT, ref_table TEXT, derived_by TEXT, inputs TEXT, ${sync});
+    CREATE TABLE catalog_columns (id TEXT PRIMARY KEY, tbl TEXT, col TEXT, sort INTEGER, type TEXT, required INTEGER, default_value TEXT, options TEXT, options_sql TEXT, ref_table TEXT, derived_by TEXT, inputs TEXT, ${sync});
     CREATE TABLE history (id TEXT PRIMARY KEY, tbl TEXT, row_id TEXT, col TEXT, old TEXT, new TEXT, origin TEXT, ${sync});
     CREATE TABLE txns_bank (id TEXT PRIMARY KEY, source_id TEXT, ${sync});
     CREATE VIEW finance_txns AS SELECT 'bank:' || source_id AS id FROM txns_bank WHERE deleted_at IS NULL;
     CREATE VIEW all_txns AS SELECT 'bank:' || source_id AS id, deleted_at FROM txns_bank;
     CREATE TABLE notes (id TEXT PRIMARY KEY, txn TEXT, txns TEXT, any_txn TEXT, ${sync});
     INSERT INTO catalog_tables(id,kind) VALUES ('notes','table'),('txns_bank','table');
-    INSERT INTO catalog_properties(id,tbl,col,type,ref_table) VALUES
+    INSERT INTO catalog_columns(id,tbl,col,type,ref_table) VALUES
       ('notes.txn','notes','txn','ref','finance_txns'),
       ('notes.txns','notes','txns','multi_ref','finance_txns'),
       ('notes.any_txn','notes','any_txn','ref','all_txns'),
@@ -98,7 +98,7 @@ test("a token scoped to one table cannot write a reference to a view, and a broa
   expect([broad.status, (await broad.json()).rejected]).toEqual([200, []]);
   expect(stored(db)).toEqual(["n1"]);
   // the same narrow token writes once every target is a table it can inspect
-  db.db.exec("UPDATE catalog_properties SET ref_table='txns_bank' WHERE tbl='notes'");
+  db.db.exec("UPDATE catalog_columns SET ref_table='txns_bank' WHERE tbl='notes'");
   const tabled = await call("/v1/rows/push", { ...body("n2", ["txn"]), rows: [{ id: "n2", txn: "r1", updated_at: at(1) }] }, narrow);
   expect([tabled.status, (await tabled.json()).rejected]).toEqual([200, []]);
 });

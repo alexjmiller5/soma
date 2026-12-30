@@ -11,11 +11,11 @@ const ENV = { DERIVATIONS: JSON.stringify({ blurb: { url: "https://derivations.e
 
 async function seed(db) {
   for (const sql of [
-    `CREATE TABLE catalog_properties (id TEXT PRIMARY KEY, tbl TEXT, col TEXT, label TEXT, sort INTEGER, type TEXT, required INTEGER, default_value TEXT, options TEXT, options_sql TEXT, min_items INTEGER, max_items INTEGER, pattern TEXT, ref_table TEXT, derived_by TEXT, inputs TEXT, immutable INTEGER, deprecated INTEGER, description TEXT, source TEXT, source_ref TEXT, created_at TEXT DEFAULT (${NOW}), updated_at TEXT DEFAULT (${NOW}), deleted_at TEXT, hub_at TEXT)`,
+    `CREATE TABLE catalog_columns (id TEXT PRIMARY KEY, tbl TEXT, col TEXT, label TEXT, sort INTEGER, type TEXT, required INTEGER, default_value TEXT, options TEXT, options_sql TEXT, min_items INTEGER, max_items INTEGER, pattern TEXT, ref_table TEXT, derived_by TEXT, inputs TEXT, immutable INTEGER, deprecated INTEGER, description TEXT, source TEXT, source_ref TEXT, created_at TEXT DEFAULT (${NOW}), updated_at TEXT DEFAULT (${NOW}), deleted_at TEXT, hub_at TEXT)`,
     `CREATE TABLE provenance (id TEXT PRIMARY KEY, from_kind TEXT, from_ref TEXT, to_kind TEXT, to_ref TEXT, rel TEXT, field TEXT, detail TEXT, asserted_by TEXT, inputs_hash TEXT, value_hash TEXT, produced_at TEXT, created_at TEXT DEFAULT (${NOW}), updated_at TEXT DEFAULT (${NOW}), deleted_at TEXT, hub_at TEXT)`,
     `CREATE TABLE people (id TEXT PRIMARY KEY, name TEXT, blurb TEXT, created_at TEXT DEFAULT (${NOW}), updated_at TEXT DEFAULT (${NOW}), deleted_at TEXT, hub_at TEXT)`,
-    `INSERT INTO catalog_properties (id, tbl, col, sort, type) VALUES ('people.name','people','name',1,'text')`,
-    `INSERT INTO catalog_properties (id, tbl, col, sort, type, derived_by, inputs) VALUES ('people.blurb','people','blurb',2,'text','http:blurb','["name"]')`,
+    `INSERT INTO catalog_columns (id, tbl, col, sort, type) VALUES ('people.name','people','name',1,'text')`,
+    `INSERT INTO catalog_columns (id, tbl, col, sort, type, derived_by, inputs) VALUES ('people.blurb','people','blurb',2,'text','http:blurb','["name"]')`,
   ])
     await db.prepare(sql).run();
   return db;
@@ -316,12 +316,12 @@ test("cursor asks the database in batches, not once per table", async () => {
     }
     return stmt;
   };
-  await ROUTES["/v1/cursor"]({ tables: ["people", "provenance", "catalog_properties"] }, db);
-  await ROUTES["/v1/cursor"]({ tables: ["people", "provenance", "catalog_properties"] }, db);
+  await ROUTES["/v1/cursor"]({ tables: ["people", "provenance", "catalog_columns"] }, db);
+  await ROUTES["/v1/cursor"]({ tables: ["people", "provenance", "catalog_columns"] }, db);
   // after the one-time index and column passes, a cursor read is one batch and no per-table round trips
   expect(batches).toBeGreaterThanOrEqual(2);
   const warm = { batches, singles };
-  await ROUTES["/v1/cursor"]({ tables: ["people", "provenance", "catalog_properties"] }, db);
+  await ROUTES["/v1/cursor"]({ tables: ["people", "provenance", "catalog_columns"] }, db);
   expect(batches - warm.batches).toBe(1);
   expect(singles - warm.singles).toBe(0);
 });
@@ -359,9 +359,9 @@ test("a fresh isolate ensures every hub_at index in batches", async () => {
     }
     return stmt;
   };
-  await ROUTES["/v1/cursor"]({ tables: ["people", "provenance", "catalog_properties"] }, db);
+  await ROUTES["/v1/cursor"]({ tables: ["people", "provenance", "catalog_columns"] }, db);
   expect(singles).toBe(1); // the table list; everything per-table is batched
   expect(batches).toBe(4); // table_info + create index, the arrival-column probe, then the cursor
   const made = await prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE '%_hub_at'").all();
-  expect(made.results.map((r) => r.name).sort()).toEqual(["catalog_properties_hub_at", "people_hub_at", "provenance_hub_at", "provenance_slice_hub_at"]);
+  expect(made.results.map((r) => r.name).sort()).toEqual(["catalog_columns_hub_at", "people_hub_at", "provenance_hub_at", "provenance_slice_hub_at"]);
 });
