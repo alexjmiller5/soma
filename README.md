@@ -404,10 +404,13 @@ it is a complete backup. Never put the data dir inside a file-sync folder
   `added_by` names the app or machine that added the row and never changes;
   `soma table added-by` gives it to tables made before it existed.
   Repeat `--description COLUMN=TEXT` to document each supplied column.
+  `--label` gives the table its title, stored in `catalog_tables` and shown by
+  clients in place of the id; without it the title is the name in title case.
+  `soma table set TABLE --label` changes the title later and leaves the id alone.
   The table, timestamp trigger, catalog definitions and schema log commit
   together; a rejected definition leaves none of them behind.
 - **Catalog policy is data.** Enforced table invariants on
-  `catalog_columns` apply to `soma column set`, raw metadata writes and
+  `catalog_tables` and `catalog_columns` apply to `soma column set`, raw metadata writes and
   hub pushes. A rule using `changed` can require descriptions on new or edited
   definitions while leaving ordinary data edits available for older tables.
   `soma check` evaluates `changed` against the full table to report existing

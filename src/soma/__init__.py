@@ -247,10 +247,21 @@ def table_ddl(name: str, columns: list[str]) -> list[str]:
 EXACT_TABLES = {"views", "view_defaults", "related_view_defaults", "sidebar_pins"}
 
 
+def default_title(name: str) -> str:
+    """The title a table gets when its creator names none: tv_shows -> Tv Shows."""
+    return " ".join(w[:1].upper() + w[1:] for w in name.split("_") if w)
+
+
 def create_table(
-    path: Path, name: str, columns: list[str], *, descriptions: dict[str, str] | None = None
+    path: Path,
+    name: str,
+    columns: list[str],
+    *,
+    descriptions: dict[str, str] | None = None,
+    label: str | None = None,
 ) -> None:
-    """Create a table plus a `catalog_columns` row per column.
+    """Create a table plus its titled `catalog_tables` row and a `catalog_columns`
+    row per column, so an enforced rule on either refuses the whole table.
 
     Each column is `col:type[!][(a|b|c)]`: `type` is a catalog type (mapped
     to its SQLite storage via `catalog.STORAGE`) or a raw SQLite type used
@@ -272,6 +283,9 @@ def create_table(
         for statement in (ddl, trigger):
             conn.execute(statement)
             conn.execute("INSERT INTO _schema_log (ddl) VALUES (?)", (statement,))
+        if name not in catalog.CATALOG_TABLES:
+            title = default_title(name) if label is None else label
+            catalog._upsert_in(conn, "catalog_tables", name, {"label": title})
         if name not in catalog.ENGINE_TABLES:
             for col, fields in _column_properties(columns):
                 if col in descriptions:
@@ -280,7 +294,7 @@ def create_table(
                     conn, "catalog_columns", f"{name}.{col}", {"tbl": name, "col": col, **fields}
                 )
 
-    catalog.write(path, run, ddl=True, only={"catalog_columns"})
+    catalog.write(path, run, ddl=True, only={"catalog_tables", "catalog_columns"})
 
 
 def _column_properties(columns: list[str]):
@@ -2452,6 +2466,7 @@ def main(argv: list[str] | None = None) -> int:
         metavar="COLUMN=TEXT",
         help="describe a column in the creation transaction (repeatable)",
     )
+    p_create.add_argument("--label", help="the table's title (default: its name in title case)")
     t_rename = t_sub.add_parser(
         "rename", help="rename a table and every catalog/provenance/history reference to it"
     )
@@ -2480,6 +2495,7 @@ def main(argv: list[str] | None = None) -> int:
     t_set = t_sub.add_parser("set", help="describe a table in the catalog")
     t_set.add_argument("name")
     for f in (
+        "label",
         "kind",
         "purpose",
         "id_semantics",
@@ -2798,7 +2814,7 @@ def _dispatch(args: argparse.Namespace, path: Path) -> int:
                 if not separator or col in descriptions:
                     raise ValueError("each description must be a distinct COLUMN=TEXT")
                 descriptions[col] = description
-            create_table(path, args.name, args.columns, descriptions=descriptions)
+            create_table(path, args.name, args.columns, descriptions=descriptions, label=args.label)
             print(f"created table {args.name}")
         elif args.table_command == "rename":
             rename_table(path, args.old, args.new)
@@ -2830,6 +2846,7 @@ def _dispatch(args: argparse.Namespace, path: Path) -> int:
                 for k, v in vars(args).items()
                 if k
                 in (
+                    "label",
                     "kind",
                     "purpose",
                     "id_semantics",

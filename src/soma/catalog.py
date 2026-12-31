@@ -17,6 +17,8 @@ from pathlib import Path
 
 CATALOG_TABLES = {
     "catalog_tables": [
+        # the table's title in a UI; the id stays what SQL, grants and links use
+        "label:text",
         "kind:text",
         "purpose:text",
         "id_semantics:text",
@@ -1010,9 +1012,9 @@ def _validated_tables(conn: sqlite3.Connection) -> list[str]:
             and _table_exists(conn, r["id"])
             and _has_sync_cols(conn, r["id"])
         }
-    # Catalog properties are editable definitions, so explicit table invariants
+    # Table and column definitions are editable, so explicit table invariants
     # must cover their changes too. Other engine-managed rows stay excluded.
-    return sorted(named - (ENGINE_TABLES - {"catalog_columns"}))
+    return sorted(named - (ENGINE_TABLES - {"catalog_tables", "catalog_columns"}))
 
 
 def _statement_write_tables(conn: sqlite3.Connection, statement: str) -> set[str] | None:
@@ -2795,6 +2797,8 @@ def doc(conn: sqlite3.Connection, tbl: str | None = None) -> str:
         lines += [f"### {t}{' (deleted)' if meta.get('deprecated') else ''}", ""]
         if meta.get("purpose"):
             lines += [meta["purpose"], ""]
+        if meta.get("label"):
+            lines.append(f"- **Title:** {meta['label']}")
         for k, label in (
             ("id_semantics", "Row id"),
             ("provenance", "From"),

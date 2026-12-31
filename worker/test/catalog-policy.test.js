@@ -41,3 +41,22 @@ test('metadata rules reject undocumented changes without blocking legacy data ed
   })).upserted).toBe(0);
   db.db.close();
 });
+
+test('the hub enforces a title rule on pushed table definitions', async () => {
+  const db = new D1Shim();
+  db.db.exec(`
+    CREATE TABLE catalog_tables (id TEXT PRIMARY KEY, label TEXT, updated_at TEXT, deleted_at TEXT, hub_at TEXT);
+    CREATE TABLE catalog_rules (id TEXT PRIMARY KEY, tbl TEXT, kind TEXT, enforce INTEGER,
+      sql TEXT, text TEXT, deleted_at TEXT);
+  `);
+  db.db.query('INSERT INTO catalog_rules(id,tbl,kind,enforce,sql,text) VALUES (?,?,?,?,?,?)').run(
+    'titles','catalog_tables','invariant',1,
+    "SELECT id FROM changed WHERE deleted_at IS NULL AND label GLOB 'Tv *'", 'Write TV in capitals.');
+  const push = (label, updated_at) => ROUTES['/v1/rows/push']({table:'catalog_tables',
+    columns:['id','label','updated_at'],rows:[{id:'tv_shows',label,updated_at}]}, db);
+  expect((await push('Tv Shows','2026-01-02T00:00:00.000Z')).rejected).toHaveLength(1);
+  expect((await push('TV Shows','2026-01-02T00:00:00.000Z')).rejected).toEqual([]);
+  expect((await push('Tv Shows','2026-01-03T00:00:00.000Z')).upserted).toBe(0);
+  expect(db.db.query('SELECT label FROM catalog_tables').get().label).toBe('TV Shows');
+  db.db.close();
+});
