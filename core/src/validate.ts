@@ -87,7 +87,7 @@ export function validateRow(
     const fail = (rule: string, message: string) => out.push({ col, rule, message });
 
     if (touched && !touched.has(col)) {
-      if (p.required && empty(v)) fail("required", `${label} is required.`);
+      if (p.required && !p.deprecated && empty(v)) fail("required", `${label} is required.`);
       continue;
     }
     // Preserve retired values, including when a client tries to clear them.

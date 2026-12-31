@@ -771,7 +771,7 @@ def validate_row(
         label = p.get("label") or col
 
         if touched is not None and col not in touched:
-            if p.get("required") and _empty(v):
+            if p.get("required") and not p.get("deprecated") and _empty(v):
                 fail(col, "required", f"{label} is required.")
             continue
         # Preserve retired values, including when a client tries to clear them.
