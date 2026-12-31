@@ -390,12 +390,12 @@ const rejectAll = (rows, rule, message) => ({accepted:[],rejected:rows.map(row=>
 // D1 rolls back a failed batch. Replicas split budget rejections and keep
 // a failing singleton pending while still pushing other tables.
 function budgetRejections(rows, error) {
-  if (String(error).includes('D1_ERROR: too many terms in compound SELECT')) {
-    const out = rejectAll(rows, 'write-budget', 'D1 compound SELECT limit reached. Retry in a smaller batch.');
-    for (const r of out.rejected) r.retryable = true;
-    return out;
-  }
-  if (String(error).includes('life_write_budget')) return rejectAll(rows,'write-budget','Write budget reached; retry this row in a smaller batch.');
+  const message = String(error).includes('D1_ERROR: too many terms in compound SELECT') ? 'D1 compound SELECT limit reached. Retry in a smaller batch.'
+    : String(error).includes('life_write_budget') ? 'Write budget reached; retry this row in a smaller batch.' : null;
+  if (!message) return;
+  const out = rejectAll(rows, 'write-budget', message);
+  for (const r of out.rejected) r.retryable = true;
+  return out;
 }
 
 // A push's known reads, started while the route still reads something else,

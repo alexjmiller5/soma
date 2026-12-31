@@ -112,7 +112,8 @@ test('F1: native history planning stays bulk and budget exhaustion leaves no wri
     const out = await ROUTES['/v1/rows/push'](body,queryBudget(db,limit));
     expect(out.upserted).toBe(0);
     expect(out.rejected.length).toBe(500);
-    expect(out.rejected.every(r=>r.rule==='write-budget')).toBe(true);
+    // A narrow token sees only retryable, so it must be there for the sender to split the batch.
+    expect(out.rejected.every(r=>r.rule==='write-budget'&&r.retryable===true)).toBe(true);
     expect(db.db.query('SELECT DISTINCT qty FROM items').all()).toEqual([{qty:1e-7}]);
     expect(db.db.query('SELECT * FROM history').all()).toEqual([]);
     expect(db.db.query("SELECT name FROM sqlite_master WHERE name GLOB '_life_write_*'").all()).toEqual([]);
