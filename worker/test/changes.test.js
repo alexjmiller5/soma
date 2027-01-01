@@ -282,7 +282,8 @@ async function socketHub(scopes) {
   const open = (headers) => worker.fetch(new Request("https://hub.test/v1/changes", {
     headers: { Upgrade: "websocket", ...headers },
   }), env, ctx);
-  return { token, open, CHANGES };
+  const ticket = (headers) => worker.fetch(new Request("https://hub.test/v1/changes", { method: "POST", headers }), env, ctx);
+  return { token, open, ticket, CHANGES, env, ctx };
 }
 
 test("GET /v1/changes upgrades a reader to a socket; browsers authenticate with the token subprotocol", async () => {
@@ -298,6 +299,43 @@ test("GET /v1/changes upgrades a reader to a socket; browsers authenticate with 
   expect(CHANGES.accepted).toHaveLength(2);
   expect((await open({ "Sec-WebSocket-Protocol": "soma-changes-v1, soma-token.wrong" })).status).toBe(403);
   expect((await open({})).status).toBe(403);
+});
+
+test("a browser trades its token for a short-lived ticket that opens the socket and nothing else", async () => {
+  const { token, open, ticket, env, ctx } = await socketHub("full");
+  const issue = async (bearer) => (await (await ticket({ Authorization: `Bearer ${bearer}` })).json()).ticket;
+  const offer = (value) => ({ "Sec-WebSocket-Protocol": `soma-changes-v1, soma-ticket.${value}` });
+  const value = await issue(token);
+  expect(value).not.toContain(token);
+  const socket = await open(offer(value));
+  expect(socket.status).toBe(101);
+  expect(socket.headers.get("Sec-WebSocket-Protocol")).toBe("soma-changes-v1");
+  expect((await open(offer(await issue("operator")))).status).toBe(101);
+  // Changing the identity, the expiry or the signature voids it.
+  const [hash, expires, mac] = value.split(".");
+  for (const forged of [
+    [hash.replace(/^./, (c) => (c === "0" ? "1" : "0")), expires, mac],
+    [hash, Number(expires) + 60_000, mac],
+    [hash, expires, "0".repeat(64)],
+    [hash, expires],
+  ]) expect((await open(offer(forged.join(".")))).status).toBe(403);
+  // It is no bearer token, and it cannot buy another ticket.
+  expect((await ticket({ Authorization: `Bearer ${value}` })).status).toBe(403);
+  expect((await ticket({ Upgrade: "websocket", ...offer(value) })).status).toBe(403);
+  const now = Date.now;
+  Date.now = () => now() + 61_000;
+  try { expect((await open(offer(value))).status).toBe(403); } finally { Date.now = now; }
+  const fresh = await issue(token);
+  await worker.fetch(new Request("https://hub.test/v1/tokens/revoke", {
+    method: "POST", headers: { Authorization: "Bearer operator" }, body: JSON.stringify({ name: "replica" }),
+  }), env, ctx);
+  expect((await open(offer(fresh))).status).toBe(403);
+});
+
+test("a ticket needs table read access", async () => {
+  const { token, ticket } = await socketHub("streams:append");
+  expect((await ticket({ Authorization: `Bearer ${token}` })).status).toBe(403);
+  expect((await ticket({})).status).toBe(403);
 });
 
 test("the socket needs table read access, like the long poll", async () => {

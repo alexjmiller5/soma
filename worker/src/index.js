@@ -38,7 +38,7 @@ import {configuration as governanceConfiguration,limits as governanceLimits} fro
 import {ensureProposalStorage} from './governance-proposals.js';
 import { isMultipart, multipartFile, putFile, deleteFile, rehomeFile, fileHeaders, listFiles, privateStreamKey } from "./files.js";
 import { ensureUsage, notify } from "./usage.js";
-import { changesRoute, markChanged, socketToken, withChangeSignal } from "./changes.js";
+import { changesRoute, issueTicket, markChanged, socketTicket, socketToken, withChangeSignal } from "./changes.js";
 import { backup } from "./backup.js";
 import { backupsAllowed, handleBackups } from "./backups.js";
 import { handleLogin, loginPath } from "./login.js";
@@ -108,7 +108,7 @@ function authenticate(request, env, ctx) {
 
 async function resolveTenant(request, env, ctx) {
   const header = request.headers.get("Authorization") || "";
-  let token = "";
+  let token = "", ticketHash = "";
   if (header.startsWith("Bearer ")) {
     token = header.slice(7);
   } else if (header.startsWith("Basic ")) {
@@ -118,18 +118,19 @@ async function resolveTenant(request, env, ctx) {
       return null;
     }
   } else if (new URL(request.url).pathname === "/v1/changes") {
+    if (env.HUB_TOKEN) ticketHash = await socketTicket(request, env.HUB_TOKEN);
     token = socketToken(request);
   }
-  if (!token || !env.HUB_TOKEN) return null;
-  if (tokensMatch(token, env.HUB_TOKEN)) {
-    return { db: env.DB, authDb: env.AUTH_DB, archive: env.ARCHIVE, scopes: ["admin"], name: "admin", admin: true, governance:null, hash:env.EDIT_AUDIT_KEYS===undefined ? undefined : await hashToken(token) };
+  if (!(token || ticketHash) || !env.HUB_TOKEN) return null;
+  if (ticketHash ? ticketHash === await hashToken(env.HUB_TOKEN) : tokensMatch(token, env.HUB_TOKEN)) {
+    return { db: env.DB, authDb: env.AUTH_DB, archive: env.ARCHIVE, scopes: ["admin"], name: "admin", admin: true, governance:null, hash:env.EDIT_AUDIT_KEYS===undefined ? undefined : await hashToken(env.HUB_TOKEN) };
   }
   if (!env.AUTH_DB) return null;
   const preview=governanceOperation(request)?.preview;
   if (preview) {
     if (!await env.AUTH_DB.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='_tokens'").first()) return null;
   } else await ensureAuthReady(env.AUTH_DB);
-  const hash = await hashToken(token);
+  const hash = ticketHash || await hashToken(token);
   const lookup = env.AUTH_DB.prepare("SELECT * FROM _tokens WHERE hash = ? AND revoked_at IS NULL").bind(hash);
   // An initialized registry answers the token and its governance authority in
   // one round trip; a preview may not initialize it, so it reads them apart.
@@ -219,7 +220,7 @@ function allowed(pathname, method, scopes) {
     pathname === "/v1/rows/pull" ||
     pathname === "/v1/cursor" ||
     pathname === "/v1/views/snapshot" ||
-    (method === "GET" && pathname === "/v1/changes") ||
+    (["GET", "POST"].includes(method) && pathname === "/v1/changes") ||
     pathname === "/v1/catalog" ||
     pathname === "/v1/stats" ||
     ((method === "GET" || method === "HEAD") &&
@@ -1530,6 +1531,8 @@ async function handle(request, env, ctx, url) {
       if (url.searchParams.getAll('table').some(table=>restrictedColumns(restricted,table))) throw new ScopeDenied();
       return await changesRoute(env, url, request, [...restricted.keys()]);
     }
+    if (url.pathname === "/v1/changes" && request.method === "POST")
+      return json({ ticket: await issueTicket(env.HUB_TOKEN, tenant.hash ?? await hashToken(env.HUB_TOKEN)) });
     if (
       url.pathname.startsWith("/v1/archive/") &&
       (request.method === "GET" || request.method === "HEAD")

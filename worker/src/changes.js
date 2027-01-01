@@ -14,6 +14,8 @@ export const FLUSH_MS = 100; // one socket message per burst of commits
 export const PUSH_GAP_MS = 20 * 60_000;
 const PROTOCOL = "soma-changes-v1";
 const TOKEN_PROTOCOL = "soma-token.";
+const TICKET_PROTOCOL = "soma-ticket.";
+const TICKET_MS = 60_000;
 
 const offered = (request) =>
   (request.headers.get("Sec-WebSocket-Protocol") ?? "").split(",").map((p) => p.trim());
@@ -26,6 +28,29 @@ export function socketToken(request) {
   const protocols = offered(request);
   if (!protocols.includes(PROTOCOL)) return "";
   return protocols.find((p) => p.startsWith(TOKEN_PROTOCOL))?.slice(TOKEN_PROTOCOL.length) ?? "";
+}
+
+const ticketKey = (secret) =>
+  crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
+const ticketBytes = (hash, expires) => new TextEncoder().encode(`soma-change-ticket:${hash}.${expires}`);
+
+// Request logs keep the protocols a socket offers, so a browser offers this
+// signed stand-in for its token: good for one minute, and only for the socket.
+export async function issueTicket(secret, hash) {
+  const expires = Date.now() + TICKET_MS;
+  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", await ticketKey(secret), ticketBytes(hash, expires)));
+  return `${hash}.${expires}.${[...mac].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
+}
+
+// The token hash a valid ticket stands for, or "".
+export async function socketTicket(request, secret) {
+  if (request.method !== "GET" || !isUpgrade(request)) return "";
+  const protocols = offered(request);
+  const ticket = protocols.includes(PROTOCOL) && protocols.find((p) => p.startsWith(TICKET_PROTOCOL));
+  const [, hash, expires, mac] = /^([0-9a-f]{64})\.(\d{1,16})\.([0-9a-f]{64})$/.exec(ticket ? ticket.slice(TICKET_PROTOCOL.length) : "") ?? [];
+  if (!mac || Number(expires) < Date.now()) return "";
+  const signature = Uint8Array.from(mac.match(/../g), (pair) => parseInt(pair, 16));
+  return (await crypto.subtle.verify("HMAC", await ticketKey(secret), signature, ticketBytes(hash, expires))) ? hash : "";
 }
 
 export class ChangeSignal {

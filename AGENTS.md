@@ -1050,8 +1050,10 @@ UI clients hold the WebSocket form instead: `GET /v1/changes` with `Upgrade:
 websocket` passes the same auth and table-read scope as the long poll, then the
 Worker hands the upgrade to the object, which accepts it through the Hibernation
 API. Native clients send their Bearer header; a browser cannot set headers on a
-WebSocket, so it offers `soma-changes-v1` plus `soma-token.<token>` as
-subprotocols and only `soma-changes-v1` is echoed. The object coalesces bumps
+WebSocket, and request logs keep the subprotocols it offers, so it first trades its token
+for a one-minute signed ticket (`POST /v1/changes`) that opens only this socket,
+then offers `soma-changes-v1` plus `soma-ticket.<ticket>`; only
+`soma-changes-v1` is echoed. Never accept a credential in a URL or subprotocol. The object coalesces bumps
 into one `{seq, tables}` message per 100 ms burst. Clients send `ping` and the
 runtime answers `pong` without waking the object. A message costs no D1 round
 trip, the object holds no per-device state and never retries: every client
