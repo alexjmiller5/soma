@@ -211,9 +211,9 @@ test("a socket gets one coalesced message per burst naming every changed table",
   const { state, accepted, loaded } = socketState();
   const s = new ChangeSignal(state);
   await loaded();
-  const response = await upgrade(s, "soma-changes-v1, soma-token.secret");
+  const response = await upgrade(s, "soma-changes-v1, soma-ticket.secret");
   expect(response.status).toBe(101);
-  // The selected protocol is echoed; the token never is.
+  // The selected protocol is echoed; the ticket never is.
   expect(response.headers.get("Sec-WebSocket-Protocol")).toBe("soma-changes-v1");
   expect(accepted).toHaveLength(1);
   await bumpTables(s, ["people"]);
@@ -286,18 +286,20 @@ async function socketHub(scopes) {
   return { token, open, ticket, CHANGES, env, ctx };
 }
 
-test("GET /v1/changes upgrades a reader to a socket; browsers authenticate with the token subprotocol", async () => {
-  const { token, open, CHANGES } = await socketHub("full");
+test("GET /v1/changes upgrades a reader to a socket; browsers authenticate with a ticket", async () => {
+  const { token, open, ticket, CHANGES } = await socketHub("full");
   const native = await open({ Authorization: `Bearer ${token}` });
   expect(native.status).toBe(101);
-  // A browser cannot set headers on a WebSocket: the token rides as a subprotocol.
-  const browser = await open({ Origin: "https://app.test", "Sec-WebSocket-Protocol": `soma-changes-v1, soma-token.${token}` });
+  const { ticket: value } = await (await ticket({ Authorization: `Bearer ${token}` })).json();
+  const browser = await open({ Origin: "https://app.test", "Sec-WebSocket-Protocol": `soma-changes-v1, soma-ticket.${value}` });
   expect(browser.status).toBe(101);
   expect(browser.headers.get("Sec-WebSocket-Protocol")).toBe("soma-changes-v1");
   // CORS never rewraps the upgrade: a copied 101 would lose its socket.
   expect(browser.headers.get("Access-Control-Allow-Origin")).toBeNull();
   expect(CHANGES.accepted).toHaveLength(2);
-  expect((await open({ "Sec-WebSocket-Protocol": "soma-changes-v1, soma-token.wrong" })).status).toBe(403);
+  expect((await open({ "Sec-WebSocket-Protocol": "soma-changes-v1, soma-ticket.wrong" })).status).toBe(403);
+  // A token in a subprotocol would end up in request logs: it opens nothing.
+  expect((await open({ "Sec-WebSocket-Protocol": `soma-changes-v1, soma-token.${token}` })).status).toBe(403);
   expect((await open({})).status).toBe(403);
 });
 

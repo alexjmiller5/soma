@@ -38,7 +38,7 @@ import {configuration as governanceConfiguration,limits as governanceLimits} fro
 import {ensureProposalStorage} from './governance-proposals.js';
 import { isMultipart, multipartFile, putFile, deleteFile, rehomeFile, fileHeaders, listFiles, privateStreamKey } from "./files.js";
 import { ensureUsage, notify } from "./usage.js";
-import { changesRoute, issueTicket, markChanged, socketTicket, socketToken, withChangeSignal } from "./changes.js";
+import { changesRoute, issueTicket, markChanged, socketTicket, withChangeSignal } from "./changes.js";
 import { backup } from "./backup.js";
 import { backupsAllowed, handleBackups } from "./backups.js";
 import { handleLogin, loginPath } from "./login.js";
@@ -117,9 +117,8 @@ async function resolveTenant(request, env, ctx) {
     } catch {
       return null;
     }
-  } else if (new URL(request.url).pathname === "/v1/changes") {
-    if (env.HUB_TOKEN) ticketHash = await socketTicket(request, env.HUB_TOKEN);
-    token = socketToken(request);
+  } else if (env.HUB_TOKEN && new URL(request.url).pathname === "/v1/changes") {
+    ticketHash = await socketTicket(request, env.HUB_TOKEN);
   }
   if (!(token || ticketHash) || !env.HUB_TOKEN) return null;
   if (ticketHash ? ticketHash === await hashToken(env.HUB_TOKEN) : tokensMatch(token, env.HUB_TOKEN)) {

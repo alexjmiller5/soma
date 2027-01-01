@@ -13,7 +13,6 @@ export const FLUSH_MS = 100; // one socket message per burst of commits
 // Apple throttles apps sent more than a few background pushes an hour.
 export const PUSH_GAP_MS = 20 * 60_000;
 const PROTOCOL = "soma-changes-v1";
-const TOKEN_PROTOCOL = "soma-token.";
 const TICKET_PROTOCOL = "soma-ticket.";
 const TICKET_MS = 60_000;
 
@@ -21,20 +20,12 @@ const offered = (request) =>
   (request.headers.get("Sec-WebSocket-Protocol") ?? "").split(",").map((p) => p.trim());
 const isUpgrade = (request) => request.headers.get("Upgrade")?.toLowerCase() === "websocket";
 
-// A browser cannot set headers on a WebSocket, so it offers its device token as
-// a second subprotocol beside PROTOCOL. Only PROTOCOL is ever echoed back.
-export function socketToken(request) {
-  if (!isUpgrade(request)) return "";
-  const protocols = offered(request);
-  if (!protocols.includes(PROTOCOL)) return "";
-  return protocols.find((p) => p.startsWith(TOKEN_PROTOCOL))?.slice(TOKEN_PROTOCOL.length) ?? "";
-}
-
 const ticketKey = (secret) =>
   crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
 const ticketBytes = (hash, expires) => new TextEncoder().encode(`soma-change-ticket:${hash}.${expires}`);
 
-// Request logs keep the protocols a socket offers, so a browser offers this
+// A browser cannot set headers on a WebSocket, and request logs keep the
+// protocols it offers. So beside PROTOCOL, the only one echoed, it offers this
 // signed stand-in for its token: good for one minute, and only for the socket.
 export async function issueTicket(secret, hash) {
   const expires = Date.now() + TICKET_MS;
