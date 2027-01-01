@@ -968,6 +968,16 @@
         "unread_count"
       ]
     },
+    "StatusArgs": {
+      "type": "object",
+      "properties": {
+        "table": {
+          "type": "string",
+          "description": "The windowed table whose local rows to count. Other windowed tables return a null `local`."
+        }
+      },
+      "required": []
+    },
     "EmptyArgs": {
       "type": "object",
       "properties": {},
@@ -6089,7 +6099,15 @@
           "type": "string"
         },
         "local": {
-          "$ref": "#/$defs/Count"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Count"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Rows on this device, counted only for the table the status request names; otherwise null."
         },
         "total": {
           "anyOf": [
@@ -6482,7 +6500,7 @@
     },
     "status": {
       "args": {
-        "$ref": "#/$defs/EmptyArgs"
+        "$ref": "#/$defs/StatusArgs"
       },
       "result": {
         "$ref": "#/$defs/SyncStatus"

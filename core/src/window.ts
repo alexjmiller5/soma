@@ -51,14 +51,15 @@ export async function windowFloor(db: SqlDriver, table: string, budget: number):
   return row ? String(row.created_at ?? '') : '';
 }
 
-export async function windowedTables(db: SqlDriver): Promise<WindowedTable[]> {
+/** Counting a window reads a whole index, so only the table named in `counted` is counted. */
+export async function windowedTables(db: SqlDriver, counted?: string): Promise<WindowedTable[]> {
   const names = await windowedTableNames(db);
   if (!names.length) return [];
   let counts: Record<string, unknown> = {};
   try { counts = JSON.parse(String((await db.all("SELECT value FROM _core_state WHERE key='hub_stats'"))[0]?.value ?? 'null'))?.tables ?? {}; } catch {}
   const out: WindowedTable[] = [];
   for (const table of names) {
-    const local = Number((await db.all(`SELECT count(*) AS n FROM ${qident(table)}`))[0]?.n ?? 0);
+    const local = table === counted ? Number((await db.all(`SELECT count(*) AS n FROM ${qident(table)}`))[0]?.n ?? 0) : null;
     const total = Number.isSafeInteger(counts[table]) ? counts[table] as number : null;
     out.push({ table, local, total });
   }

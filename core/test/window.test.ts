@@ -32,7 +32,7 @@ test('a table over the size rule keeps its newest rows by created_at instead of 
   const result = await core.sync(db, hub, { maxRows: 3, windowRows: 2 });
   expect(result.skipped).toEqual([]);
   expect(await ids(db)).toEqual(['r4', 'r5']);
-  expect(await core.syncStatus(db)).toMatchObject({ skippedTables: [], windowedTables: [{ table: 'items', local: 2, total: 5 }] });
+  expect(await core.syncStatus(db, { table: 'items' })).toMatchObject({ skippedTables: [], windowedTables: [{ table: 'items', local: 2, total: 5 }] });
   // Without a window budget the old size rule still skips the table.
   const other = await replica();
   expect((await core.sync(other.db, other.hub, { maxRows: 3 })).skipped).toEqual(['items']);
@@ -54,7 +54,21 @@ test('the window rolls: new hub rows evict the oldest, pinned and fetched rows s
   await recount(fixture);
   await core.sync(db, hub, { maxRows: 3, windowRows: 2 });
   expect(await ids(db)).toEqual(['r1', 'r4', 'r6', 'r7']);
-  expect((await core.syncStatus(db)).windowedTables).toEqual([{ table: 'items', local: 4, total: 7 }]);
+  expect((await core.syncStatus(db, { table: 'items' })).windowedTables).toEqual([{ table: 'items', local: 4, total: 7 }]);
+});
+
+test('status counts local rows only for the table it is asked about', async () => {
+  const { db, hub } = await replica();
+  await core.sync(db, hub, { maxRows: 3, windowRows: 2 });
+  const read: string[] = [];
+  const all = db.all.bind(db);
+  db.all = async (sql, params) => { read.push(sql); return all(sql, params); };
+  const expected = [{ table: 'items', local: null, total: 5 }];
+  expect((await core.syncStatus(db)).windowedTables).toEqual(expected);
+  expect((await core.syncStatus(db, { table: 'history' })).windowedTables).toEqual(expected);
+  expect(read.filter(sql => sql.includes('"items"'))).toEqual([]);
+  const handlers = core.createCoreHandlers(db, () => hub as never);
+  expect((await handlers.status({ table: 'items' })).windowedTables).toEqual([{ table: 'items', local: 2, total: 5 }]);
 });
 
 test('windowed rows are editable, push normally, and a local unpushed edit wins over a hub fetch', async () => {

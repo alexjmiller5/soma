@@ -1,7 +1,7 @@
 import { syncDateEvents } from './history-sync.ts';
 import type { SqlDriver, Hub } from './driver.ts';
 import { qident, validEditTimestamp, type Row } from './validate.ts';
-import { COVERAGE_VERSION, coverageProblem, coverageSchema, incrementalProof, initCoverage, redefineCoverage } from './coverage.ts';
+import { certificate, certifiedSchema, COVERAGE_VERSION, coverageProblem, coverageSchema, incrementalProof, initCoverage, redefineCoverage, validCoverage, type CoverageSchema } from './coverage.ts';
 import type { SyncSettings, SyncResult } from './contract.generated.ts';
 import { adoptReplica, currentDDL } from './columns-table.ts';
 import { evictWindow, initWindow, windowFloor } from './window.ts';
@@ -254,15 +254,16 @@ async function syncLocked(db: SqlDriver, hub: Hub, options: SyncOptions): Promis
   const states=new Map((await db.all('SELECT * FROM _core_sync')).map(r=>[String(r.tbl),r]));
   const proofs=new Map((await db.all('SELECT * FROM _core_coverage')).map(r=>[String(r.tbl),r]));
   const pullSince=new Map<string,string>();
-  let coverageSignature='';
+  let coverageSignature='', schemaId='', definitions:CoverageSchema['definitions']=new Map();
   const columns=new Map<string,string[]>();
   let checkpoint='';
   await db.transaction(async()=>{
-    coverageSignature=(await coverageSchema(db)).signature;
+    ({signature:coverageSignature,definitions}=await coverageSchema(db));
+    schemaId=await certifiedSchema(db,coverageSignature);
     // Persist exclusions and invalidated cursors even if this round fails. A
     // schema change elsewhere leaves a table's cursor valid; validation trust
     // still needs this round's signature (coverageProblem).
-    for(const proof of proofs.values()) if(!tables.includes(String(proof.tbl)) || !incrementalProof(proof,hub.endpoint,coverageSignature,states.get(String(proof.tbl))?.pull)) {
+    for(const proof of proofs.values()) if(!tables.includes(String(proof.tbl)) || !incrementalProof(proof,hub.endpoint,definitions,states.get(String(proof.tbl))?.pull)) {
       await db.run('DELETE FROM _core_coverage WHERE tbl=?',[String(proof.tbl)]);
     }
     checkpoint=(options.now?.() ?? new Date()).toISOString();
@@ -270,7 +271,7 @@ async function syncLocked(db: SqlDriver, hub: Hub, options: SyncOptions): Promis
     await db.run("UPDATE _core_sync SET push='' WHERE push > ?",[checkpoint]);
     for(const state of states.values()) if(String(state.push)>checkpoint) state.push='';
     for(const table of tables) {
-      pullSince.set(table,endpoint && incrementalProof(proofs.get(table),hub.endpoint,coverageSignature,states.get(table)?.pull) ? String(states.get(table)!.pull) : '');
+      pullSince.set(table,endpoint && incrementalProof(proofs.get(table),hub.endpoint,definitions,states.get(table)?.pull) ? String(states.get(table)!.pull) : '');
       columns.set(table,(await db.all(`PRAGMA table_info(${qident(table)})`)).map(r=>String(r.name)));
       const push=String(states.get(table)?.push??'');
       const since=endpoint && push<=checkpoint ? push : '';
@@ -385,7 +386,7 @@ async function syncLocked(db: SqlDriver, hub: Hub, options: SyncOptions): Promis
     let {mark,after}=walks.get(table)!;
     // Nothing to receive or send, and its certificate stands: no local work either. A window
     // still moves its push checkpoint, so rows fetched into it from the hub are not sent back.
-    if(quiet && !frozen.has(table) && !windowed.has(table) && proofs.get(table)?.schema===coverageSignature) {
+    if(quiet && !frozen.has(table) && !windowed.has(table) && validCoverage(proofs.get(table),hub.endpoint,schemaId,states.get(table)?.pull)) {
       if(catalogs.delete(table) && !catalogs.size) await certify();
       continue;
     }
@@ -529,7 +530,7 @@ async function syncLocked(db: SqlDriver, hub: Hub, options: SyncOptions): Promis
       await db.run('INSERT OR REPLACE INTO _core_sync(tbl,pull,push) VALUES (?,?,?)',[table,pull,rejected ? String(states.get(table)?.push??'') : checkpoint]);
       // A deferred bootstrap has no complete proof. An incremental deferral
       // retains only the already validated proof at its unchanged checkpoint.
-      if(!deferred.has(table)) await db.run('INSERT OR REPLACE INTO _core_coverage(tbl,endpoint,schema,pull,version) VALUES (?,?,?,?,?)',[table,hub.endpoint,coverageSignature,pull,COVERAGE_VERSION]);
+      if(!deferred.has(table)) await db.run('INSERT OR REPLACE INTO _core_coverage(tbl,endpoint,schema,pull,version) VALUES (?,?,?,?,?)',[table,hub.endpoint,certificate(definitions.get(table),schemaId),pull,COVERAGE_VERSION]);
       await db.run('DELETE FROM _core_pull_progress WHERE tbl=?',[table]);
       if(windowed.has(table)) await evictWindow(db,table,budget);
       if(catalogs.delete(table) && !catalogs.size) await certify();

@@ -83,8 +83,8 @@ source imports no platform modules. Inject a `SqlDriver` and a `Hub`.
   coverage, a view target requires coverage of the tables the view reads
   (reported by `readDependencies`), never of the view. `referenceSources`
   needs its target to have a `catalog_tables` entry.
-- `syncStatus(driver)` returns `{ lastSuccessfulSync, pendingUiEdits, rejected, skippedTables, skippedDetails }`
-  from local durable state. The timestamp is the last completed core round's
+- `syncStatus(driver, { table }?)` returns `{ lastSuccessfulSync, pendingUiEdits, rejected, skippedTables, skippedDetails, windowedTables }`
+  from local durable state. Only the windowed `table` it names gets a `local` row count; the others return null. The timestamp is the last completed core round's
   checkpoint, or `null`; rejected rows do not hold it back. Counts are pending UI-written rows and rows in the
   rejection inbox. Pending UI edits await this core's own valid receipt even
   if Python has already pushed them; this is not the entire CLI sync queue.

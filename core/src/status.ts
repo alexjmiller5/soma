@@ -3,7 +3,7 @@ import { initCore } from './sync.ts';
 import { qident } from './validate.ts';
 import { windowedTables } from './window.ts';
 
-import type { SkippedTableDetail, SyncStatus } from './contract.generated.ts';
+import type { SkippedTableDetail, StatusArgs, SyncStatus } from './contract.generated.ts';
 export type { SyncStatus } from './contract.generated.ts';
 
 function parseSkipped(value: unknown): string[] {
@@ -48,7 +48,7 @@ async function details(db: SqlDriver, tables: string[]): Promise<SkippedTableDet
   return out;
 }
 
-export async function syncStatus(db: SqlDriver): Promise<SyncStatus> {
+export async function syncStatus(db: SqlDriver, args: StatusArgs = {}): Promise<SyncStatus> {
   await initCore(db);
   // One SQLite statement gives all fields the same committed snapshot.
   const row = (await db.all(`SELECT
@@ -63,6 +63,6 @@ export async function syncStatus(db: SqlDriver): Promise<SyncStatus> {
     rejected: Number(row.rejected),
     skippedTables,
     skippedDetails: await details(db, skippedTables),
-    windowedTables: await windowedTables(db),
+    windowedTables: await windowedTables(db, args.table),
   };
 }

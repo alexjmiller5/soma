@@ -112,7 +112,7 @@ export function createCoreHandlers(db: SqlDriver, hub: (endpoint: string) => Ser
     undo: writes.undo,
     undoStatus: writes.undoStatus,
     writeability: args => writeability(db, args),
-    status: () => syncStatus(db),
+    status: args => syncStatus(db, args),
     rejections: args => readRejections(db, args),
     sync: args => sync(db, hub(args.endpoint), { maxRows: args.maxRows, tables: args.tables, windowRows: args.windowRows }),
     serviceUsage: args => readUsage(hub(args.endpoint)),

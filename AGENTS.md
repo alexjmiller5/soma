@@ -397,7 +397,8 @@ reads never provision either store or rewrite saved definitions.
   cached (`fetchWindowRows`/`fetchWindowRow`, newest 500 per table), pending and
   rejected rows. Windowed tables are writable. A ref to a row the window lacks,
   and any rule on another table that reads a windowed table or one waiting for `focus()`, is left to
-  the hub, which validates the push. `syncStatus.windowedTables` gives local and last-known hub counts. A
+  the hub, which validates the push. `syncStatus.windowedTables` gives last-known hub counts, and the local
+  count only of the table passed as `{ table }`, because counting a window reads a whole index. A
   window that fits the size rule again pulls in full. `_core_window*` is
   plumbing. The hub owns an unlogged `<table>_created_at` index
   (`created_at IS NULL, created_at DESC`, ensured with the arrival indexes) so
@@ -421,7 +422,8 @@ reads never provision either store or rewrite saved definitions.
   Adapters must allow read-only `main/temp.foreign_key_list` introspection.
   `core/src/coverage.ts` owns local `_core_coverage` certificates: successful
   full pulls and certified incrementals only, endpoint/schema/cursor/version
-  bound. Unchanged incremental refreshes retain prior proof across interruption;
+  bound. A certificate stores only its own table's definition and a schema id;
+  the whole schema text is kept once, in `_core_state` `coverage_schema`. Unchanged incremental refreshes retain prior proof across interruption;
   schema/catalog changes revoke metadata trust before application and stay
   blocked until complete certification. A pull cursor survives schema changes
   to other tables (only replayed DDL touching a table forces its full pull);
