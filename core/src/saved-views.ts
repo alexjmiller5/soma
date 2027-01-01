@@ -293,7 +293,8 @@ async function requireUniqueName(db: SqlDriver, table: string, name: string, id:
 // writeRow retains every guard/history/outbox step under our existing writer
 // reservation. Only its inner transaction wrapper is elided, never the outer.
 function inTransaction(db: SqlDriver): SqlDriver {
-  return { all: db.all.bind(db), run: db.run.bind(db), transaction: body => body() };
+  return { all: db.all.bind(db), run: db.run.bind(db), transaction: body => body(),
+    ...(db.readDependencies ? { readDependencies: db.readDependencies.bind(db) } : {}) };
 }
 
 export async function saveView(db: SqlDriver, args: SaveViewArgs, options: { origin?: string } = {}, capture?: (value: WriteCapture) => void): Promise<SavedViewRecord> {

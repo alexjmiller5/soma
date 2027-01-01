@@ -380,7 +380,8 @@ test('every malformed definition stays per-view unavailable while driver failure
   await expect(list(db)).rejects.toThrow('disk failure');
 });
 
-test.each([1, 2])('version %s shared views round-trip through the real hub with history, own receipts and no provisioning DDL', async version => {
+/** A hub that already holds the views storage, its catalog and the items table. */
+function sharedViews() {
   const { db, remote, hub, requests } = setup(); databases.push(db.db, remote.db);
   const ddl = [
     'ALTER TABLE catalog_columns ADD COLUMN source TEXT',
@@ -398,6 +399,11 @@ test.each([1, 2])('version %s shared views round-trip through the real hub with 
     const keys = Object.keys(row);
     remote.db.query(`INSERT INTO catalog_columns(${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')})`).run(...Object.values(row));
   }
+  return { db, remote, hub, requests };
+}
+
+test.each([1, 2])('version %s shared views round-trip through the real hub with history, own receipts and no provisioning DDL', async version => {
+  const { db, hub, requests } = sharedViews();
   await core.sync(db, hub);
   const handlers = core.createCoreHandlers(db, () => { throw new Error('unused'); }, 'fixture');
   const created = await handlers.saveView({ table: 'items', name: 'Shared', definition: { version, columns: ['name'], ...(version === 2 ? { timeZone: 'Europe/Berlin', dayStartMinutes: 180 } : {}) } });
@@ -417,6 +423,17 @@ test.each([1, 2])('version %s shared views round-trip through the real hub with 
   expect((await core.listViews(other, { table: 'items' })).views).toEqual([]);
   expect((await other.all("SELECT col FROM history WHERE tbl='views' ORDER BY col"))).toEqual([{ col: 'definition' }, { col: 'deleted_at' }, { col: 'name' }]);
   expect(requests.filter(r => r.route === '/v1/schema/push')).toEqual([]);
+});
+
+test('an enforced naming rule checks saved views on a device that skipped history', async () => {
+  const { db, remote, hub } = sharedViews();
+  remote.db.query('INSERT INTO catalog_rules(id,tbl,kind,enforce,sql,text,updated_at,hub_at) VALUES (?,?,?,?,?,?,?,?)').run('view-titles','views','invariant',1,"SELECT id FROM changed WHERE deleted_at IS NULL AND name GLOB '[a-z]*'",'Start with a capital.',T0,T1);
+  await core.sync(db, hub, { tables: { history: false } });
+  Object.assign(db, { readDependencies: async () => ({ tables: ['views'] }) });
+  const saved = await save(db, { table: 'items', name: 'Shared', definition: { version: 1 } });
+  await expect(save(db, { table: 'items', name: 'shared by month', definition: { version: 1 } })).rejects.toMatchObject({ violations: [{ rule: 'view-titles', message: 'Start with a capital.' }] });
+  await core.deleteView(db, { id: saved.id, expectedUpdatedAt: saved.updated_at! });
+  expect((await core.listViews(db, { table: 'items' })).views).toEqual([]);
 });
 
 test('presentation settings round-trip independently of SQL projections', async () => {
