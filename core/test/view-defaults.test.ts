@@ -123,7 +123,7 @@ test('opening a table without a preference creates one catalog default view and 
  const {db,view}=await fixture();
  const handlers=core.createCoreHandlers(db,()=>{throw Error('No network allowed');});
  const opened=await handlers.ensureDefaultView({table:'items'});
- expect(opened.view?.definition).toEqual({version:1});expect(opened.view?.name).toBe('Default view');
+ expect(opened.view?.definition).toEqual({version:1});expect(opened.view?.name).toBe('Default View');
  expect(opened.viewId).toBe(opened.view!.id);expect(opened.unavailable).toBeNull();
  expect(await handlers.ensureDefaultView({table:'items'})).toEqual(opened);
  expect(await handlers.getViewDefault({table:'items'})).toEqual(opened);
@@ -151,7 +151,7 @@ test('a deleted default view is restored; an unavailable preference keeps its no
 test('default views are created without preference storage and never provision either store',async()=>{
  const {db}=await fixture(false);
  const opened=await core.ensureDefaultView(db,{table:'items'});
- expect(opened.view?.name).toBe('Default view');expect(opened.unavailable).toMatch(/provision/i);
+ expect(opened.view?.name).toBe('Default View');expect(opened.unavailable).toMatch(/provision/i);
  expect((await core.ensureDefaultView(db,{table:'items'})).view?.id).toBe(opened.view!.id);
  expect(await db.all("SELECT name FROM sqlite_master WHERE name='view_defaults'")).toEqual([]);
  await db.run('DROP TABLE views');
@@ -190,7 +190,7 @@ test('a table opened on a hub replica pushes its new view before the preference 
  await core.sync(db,hub);
  const handlers=core.createCoreHandlers(db,()=>{throw new Error('unused');},'fixture');
  const shown=await handlers.ensureDefaultView({table:'items'});
- expect(shown.view?.name).toBe('Default view');
+ expect(shown.view?.name).toBe('Default View');
  const round=await core.sync(db,hub);
  expect(round.rejected).toEqual([]);
  expect(await db.all('SELECT * FROM _core_rejected')).toEqual([]);

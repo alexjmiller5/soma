@@ -86,7 +86,7 @@ export async function ensureDefaultView(db:SqlDriver,input:GetViewDefaultArgs,op
   let view=list.views.find(v=>v.id===id);
   if(!view){
    const [row]=await tx.all('SELECT updated_at,deleted_at FROM main.views WHERE id=?',[id]);
-   const fresh={name:'Default view',tbl:table,definition:{version:1}};
+   const fresh={name:'Default View',tbl:table,definition:{version:1}};
    if(row&&row.deleted_at===null)return state; // another table owns this ID; never adopt it
    await commitWrite(tx,'views',row?{id,...fresh,deleted_at:null}:fresh,row?{origin,expectedUpdatedAt:String(row.updated_at)}:{origin,id:()=>id});
    view=(await listViews(tx,{table})).views.find(v=>v.id===id);
