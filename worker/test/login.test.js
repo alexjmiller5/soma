@@ -364,6 +364,10 @@ test("device management describes API-token revocation and separate browser auth
   expect(html).toContain("Revoke API token");
   expect(html).toContain("Browser sessions are separate");
   expect(html).toContain("Approval code: <code>eeeeeeee</code>");
+  // Phones stack each device's cells: four columns are wider than the screen.
+  expect(html).toMatch(/@media\(max-width:36rem\)\{[^@]*td\{display:block/);
+  expect(html).toContain('<td data-label="Created">');
+  expect(html).toContain('<td data-label="Token status">Active</td>');
   const revoked = await worker.fetch(
     request("/login/devices", "POST", new URLSearchParams({ name }).toString(), formHeaders),
     env,

@@ -46,6 +46,7 @@ main{border:1px solid #d1d5db;border-radius:12px;padding:2rem} h1{display:flex;a
 h1 img{flex:none;border-radius:7px}
 code{overflow-wrap:anywhere} button{font:inherit;padding:.6rem 1rem;border-radius:8px;border:1px solid #6b7280;background:#111827;color:white;cursor:pointer}
 label{display:block;margin:.8rem 0 .25rem} table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:.5rem;border-bottom:1px solid #e5e7eb}
+@media(max-width:36rem){body{margin:1rem auto}main{padding:1rem}thead{display:none}tr,td{display:block}tr{padding:.75rem 0;border-bottom:1px solid #e5e7eb}td{padding:.25rem 0;border:0;overflow-wrap:anywhere}td[data-label]::before{content:attr(data-label) ": "}td:empty{display:none}}
 </style></head><body><main><h1><img src="/favicon.svg" width="32" height="32" alt=""> ${escapeHtml(title)}</h1>${content}</main></body></html>`,
     {
       status,
@@ -177,7 +178,7 @@ async function devicesPage(env) {
   const rows = devices
     .map(
       (device) =>
-        `<tr><td>${escapeHtml(device.label || device.name)}<br>Approval code: <code>${escapeHtml(device.name.slice(7, 15))}</code></td><td>${escapeHtml(device.created_at || "")}</td><td>${device.revoked_at ? "Revoked" : "Active"}</td><td>${device.revoked_at ? "" : `<form method="post" action="/login/devices"><input type="hidden" name="name" value="${escapeHtml(device.name)}"><button type="submit">Revoke API token</button></form>`}</td></tr>`,
+        `<tr><td>${escapeHtml(device.label || device.name)}<br>Approval code: <code>${escapeHtml(device.name.slice(7, 15))}</code></td><td data-label="Created">${escapeHtml(device.created_at || "")}</td><td data-label="Token status">${device.revoked_at ? "Revoked" : "Active"}</td><td>${device.revoked_at ? "" : `<form method="post" action="/login/devices"><input type="hidden" name="name" value="${escapeHtml(device.name)}"><button type="submit">Revoke API token</button></form>`}</td></tr>`,
     )
     .join("");
   return page(
