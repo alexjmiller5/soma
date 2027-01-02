@@ -6,10 +6,11 @@
 // keys are column names to write, plus an optional `_source_ref`. Keys that
 // are not derived columns of that derivation are ignored; a non-2xx reply or
 // bad JSON leaves the cell underived and is reported in `failed`. A 2xx reply
-// is a completed lookup; a value that fails its column's checks, or references
-// a row that is not there, leaves that one cell underived: a derived column it omits gets a no-data proof (the
+// is a completed lookup: a derived column it omits gets a no-data proof (the
 // stored value is kept, never cleared), refreshed after `no_data_refresh_days`
 // (default 7). `refresh_days` (default never) refreshes ordinary proofs too.
+// A value that fails its column's checks, or references a row that is not
+// there, leaves that one cell underived and is reported in `failed`.
 //
 // A write is one D1 batch: the value UPDATE plus a provenance upsert per
 // column, so a replica pulling the row also pulls the provenance that proves
