@@ -1267,3 +1267,31 @@ test("online structured metadata limits the approved cohort and stores only a nu
     expect((await post("/v1/derive/online", request)).status).toBe(404);
   } finally { upstream.mockRestore(); env.AUTH_DB.db.close(); db.db.close(); }
 });
+
+test("a derived reference to a row that is not there leaves only that cell underived", async () => {
+  const db = await fresh();
+  db.db.exec(`CREATE TABLE providers (id TEXT PRIMARY KEY, created_at TEXT, updated_at TEXT, deleted_at TEXT);
+    INSERT INTO providers (id) VALUES ('8');
+    ALTER TABLE movies ADD COLUMN provider_ids TEXT;
+    ALTER TABLE movies ADD COLUMN provider_id TEXT;
+    INSERT INTO catalog_columns (id, tbl, col, sort, type, ref_table, derived_by, inputs) VALUES
+      ('movies.provider_ids','movies','provider_ids',4,'multi_ref','providers','http:tmdb_movie','["id"]'),
+      ('movies.provider_id','movies','provider_id',5,'ref','providers','http:tmdb_movie','["id"]')`);
+  const reply = { title: "Blade Runner", provider_ids: ["8", "2430"], provider_id: "2430" };
+  const { fetchImpl } = stub({ body: reply });
+
+  const out = await deriveRows(db, ENV, "movies", ["78"], { fetchImpl });
+  expect(out.derived).toBe(1);
+  expect(out.failed.map((f) => [f.id, f.col])).toEqual([["78", "provider_ids"], ["78", "provider_id"]]);
+  expect(out.failed[0].error).toContain("2430");
+  const row = await db.prepare("SELECT title, provider_ids, provider_id FROM movies WHERE id = '78'").first();
+  expect(row).toEqual({ title: "Blade Runner", provider_ids: null, provider_id: null });
+  const { results } = await db.prepare("SELECT field FROM provenance ORDER BY field").all();
+  expect(results.map((r) => r.field)).toEqual(["genres", "title"]);
+
+  // Once the target rows exist, the same lookup fills the cells.
+  db.db.exec(`INSERT INTO providers (id) VALUES ('2430')`);
+  expect(await deriveRows(db, ENV, "movies", ["78"], { fetchImpl })).toEqual({ derived: 1, failed: [] });
+  const filled = await db.prepare("SELECT provider_ids, provider_id FROM movies WHERE id = '78'").first();
+  expect(filled).toEqual({ provider_ids: '["8","2430"]', provider_id: "2430" });
+});

@@ -6,7 +6,8 @@
 // keys are column names to write, plus an optional `_source_ref`. Keys that
 // are not derived columns of that derivation are ignored; a non-2xx reply or
 // bad JSON leaves the cell underived and is reported in `failed`. A 2xx reply
-// is a completed lookup: a derived column it omits gets a no-data proof (the
+// is a completed lookup; a value that fails its column's checks, or references
+// a row that is not there, leaves that one cell underived: a derived column it omits gets a no-data proof (the
 // stored value is kept, never cleared), refreshed after `no_data_refresh_days`
 // (default 7). `refresh_days` (default never) refreshes ordinary proofs too.
 //
@@ -17,7 +18,7 @@
 import { markChanged } from "./changes.js";
 import { historyPlan } from "./history.js";
 import { checkedReads, commitChecked, enforcedRules, queryBudget } from "./write.js";
-import { canonicalSql, ident, legacySql, literal, proofHashes, propertiesFor, qident, sha256hex, validateRow, storageRow } from "./validate.js";
+import { canonicalSql, ident, legacySql, literal, liveRef, proofHashes, propertiesFor, qident, sha256hex, validateRow, storageRow } from "./validate.js";
 
 // A hung endpoint would otherwise stall the whole sequential sweep.
 const ENDPOINT_TIMEOUT_MS = 60_000;
@@ -349,6 +350,17 @@ export async function deriveRows(db, env, table, ids, { fetchImpl = fetch, names
         for (const v of viol) {
           delete values[v.col];
           out.failed.push({ id, col: v.col, error: v.message });
+        }
+        // A reference to a row that is not there yet would abort the whole
+        // commit: leave that cell underived and write its siblings.
+        for (const p of cols) {
+          const v = values[p.col];
+          if (!p.ref_table || !["ref", "multi_ref"].includes(p.type) || v == null || v === "") continue;
+          const { results } = await view.prepare(`SELECT j.value AS id FROM json_each(?) AS j WHERE NOT ${liveRef(p.ref_table, "j.value")}`)
+            .bind(p.type === "ref" ? JSON.stringify([v]) : v).all();
+          if (!results.length) continue;
+          delete values[p.col];
+          out.failed.push({ id, col: p.col, error: `no ${p.ref_table} row for ${results.map((r) => r.id).join(", ")}` });
         }
 
         const written = Object.entries(values);
